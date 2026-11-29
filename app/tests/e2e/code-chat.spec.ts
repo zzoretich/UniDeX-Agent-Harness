@@ -1511,6 +1511,8 @@ test.describe("the Code sidebar lists recent conversations (C6)", () => {
     // index already lists it).
     await expect(tide).toHaveCount(0);
     const active = C(win).locator(".aos-tl-row.aos-term-tab-active");
+    // The fixture's claude stub echoes and exits: wait for that, or × rightly asks first while the agent still runs.
+    await expect(active.locator(".aos-tl-end")).toHaveText("✓ Done", { timeout: 10_000 });
     await active.hover();
     await active.locator(".aos-tl-close").click();
     await expect(tide).toBeVisible();
