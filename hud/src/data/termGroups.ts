@@ -131,6 +131,9 @@ export interface SidebarGroup {
   open: number;
   needs: number;
   opened: boolean;
+  /** Every closed and past conversation in it, shown or behind Show more, by `<host>:<id lowercased>`: what Hide past
+   *  sessions here hides (D6). */
+  past: string[];
 }
 
 const DAY_MS = 86_400_000;
@@ -248,6 +251,7 @@ export function groupSidebar(open: TermRowInput[], history: HistoryRow[], o: Sid
       folded: !q && !!o.folded?.has(key), open: live.length,
       needs: live.filter((i) => i.row.kind === "open" && i.row.status.status === "needs").length,
       opened: g.opened,
+      past: rest.flatMap((i) => (i.row.kind === "past" ? [i.row.history.key] : i.row.row.sessionId ? [convoKey(i.row.row.host, i.row.row.sessionId)] : [])),
     });
   }
   folderLabels(out);

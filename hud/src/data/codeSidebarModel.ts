@@ -188,7 +188,7 @@ export class CodeSidebarModel {
     if (!scope) return groups;
     const only = groups.filter((g) => g.key === scope.key);
     // A scoped workspace with nothing running keeps its group, so its + and Open workspace still show.
-    if (!only.length && !filter.trim()) only.push({ key: scope.key, label: scope.label, place: scope.place, rows: [], more: 0, folded: false, open: 0, needs: 0, opened: false });
+    if (!only.length && !filter.trim()) only.push({ key: scope.key, label: scope.label, place: scope.place, rows: [], more: 0, folded: false, open: 0, needs: 0, opened: false, past: [] });
     return only;
   }
 

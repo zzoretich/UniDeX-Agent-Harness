@@ -100,6 +100,7 @@ test("sidebar: hidden past and closed rows are left out; an open terminal on tha
   const closedRow = { ...row("c", ws("kite"), NOW - 60_000, { exited: true, exitCode: 0 }), sessionId: "S1" };
   assert.deepEqual(sb([], [hist("s1", ws("kite"), 1000), hist("s2", ws("kite"), 2000)], { hidden }).flatMap(ids), ["s2"]);
   assert.deepEqual(sb([], [], { closed: [closedRow], hidden }).length, 0, "the closed row's key folds case");
+  assert.deepEqual(sb([], [], { closed: [closedRow] })[0].past, ["claude:s1"], "a closed row's key in past, lowercased");
   assert.deepEqual(sb([], [hist("s1", ws("kite"), 1000, { lastAt: MOVED })], { hidden }).flatMap(ids), ["s1"], "it moved: it shows");
   const live = { ...row("o", ws("kite"), NOW), sessionId: "s1" };
   assert.deepEqual(sb([live], [hist("s1", ws("kite"), 1000)], { hidden }).flatMap(ids), ["o"]);
@@ -126,6 +127,8 @@ test("sidebar: past rows are cut at perGroup with the rest counted in more; extr
   assert.equal(sb([], hs, { perGroup: 3 })[0].more, 22);
   const withOpen = sb([row("o", ws("kite"), NOW)], hs);
   assert.equal(withOpen[0].rows.length, 6, "an open row never counts against the cut");
+  assert.equal(withOpen[0].past.length, 25, "past lists every past conversation, the ones behind Show more too");
+  assert.equal(withOpen[0].past[0], "claude:h0");
 });
 
 test("sidebar: a conversation closed in this app stays until the index has its id; an open terminal's conversation is not listed twice", () => {
