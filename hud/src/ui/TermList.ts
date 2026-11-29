@@ -248,13 +248,16 @@ export class TermList {
 
   /** A closed or past row's Resume (off with why while its host cannot) and Hide (code-sidebar D6, D10). */
   private pastActions(el: HTMLElement, title: string, resume: { state: "on" | "off"; hint: string } | null, hideKey: string | null, run: (() => void) | null): void {
+    if (!resume && !(hideKey && this.actions.hide)) return;
+    // Laid over the row's right end on hover or focus, so the title keeps the row's width the rest of the time.
+    const box = el.createSpan({ cls: "aos-tl-actions" });
     if (resume) {
-      const b = el.createEl("button", { cls: "aos-tl-resume", text: "Resume", attr: { type: "button", title: resume.hint, "aria-label": `Resume ${title}` } });
+      const b = box.createEl("button", { cls: "aos-tl-resume", text: "Resume", attr: { type: "button", title: resume.hint, "aria-label": `Resume ${title}` } });
       if (resume.state === "off" || !run) b.disabled = true;
       else b.addEventListener("click", (e) => { e.stopPropagation(); run(); });
     }
     if (hideKey && this.actions.hide) {
-      const x = el.createEl("button", { cls: "aos-tl-close aos-tl-hide", text: "×", attr: { type: "button", "aria-label": `Hide ${title}`, title: "Hide (History keeps it)" } });
+      const x = box.createEl("button", { cls: "aos-tl-close aos-tl-hide", text: "×", attr: { type: "button", "aria-label": `Hide ${title}`, title: "Hide (History keeps it)" } });
       x.addEventListener("click", (e) => { e.stopPropagation(); this.actions.hide?.([hideKey]); });
     }
   }
