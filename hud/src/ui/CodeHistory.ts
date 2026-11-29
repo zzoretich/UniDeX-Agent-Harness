@@ -15,6 +15,10 @@ export interface CodeHistoryHost {
   resume(r: HistoryRow): void;
   /** Close: back to the selected terminal. */
   close(): void;
+  /** Whether a row is hidden from Code's sidebar, and Unhide (code-sidebar D6); `hiddenSig` changes when they do. */
+  hidden?(r: HistoryRow): boolean;
+  unhide?(r: HistoryRow): void;
+  hiddenSig?(): string;
 }
 
 export const NO_HOST_TEXT = "No host is ready: History lists the past sessions on this Mac. Set up or sign in to Claude Code or Codex to resume one.";
@@ -25,7 +29,7 @@ export class CodeHistory {
   private query = "";
   private shownRows = HISTORY_PAGE;
   /** What the list last drew, so a sidebar render that changed nothing here redraws nothing (and keeps focus). */
-  private drawn: { rows: HistoryRow[]; loaded: boolean; error: string | null; ready: boolean; query: string; shown: number } | null = null;
+  private drawn: { rows: HistoryRow[]; loaded: boolean; error: string | null; ready: boolean; query: string; shown: number; hidden: string } | null = null;
 
   constructor(private readonly host: CodeHistoryHost) {}
 
@@ -84,9 +88,10 @@ export class CodeHistory {
     const el = this.els;
     if (!el || !this.shown) return;
     const { rows, loaded, error, hostReady: ready } = this.host.history();
+    const hidden = this.host.hiddenSig?.() ?? "";
     const d = this.drawn;
-    if (d && d.rows === rows && d.loaded === loaded && d.error === error && d.ready === ready && d.query === this.query && d.shown === this.shownRows) return;
-    this.drawn = { rows, loaded, error, ready, query: this.query, shown: this.shownRows };
+    if (d && d.rows === rows && d.loaded === loaded && d.error === error && d.ready === ready && d.query === this.query && d.shown === this.shownRows && d.hidden === hidden) return;
+    this.drawn = { rows, loaded, error, ready, query: this.query, shown: this.shownRows, hidden };
     el.note.toggleClass("is-hidden", ready);
     el.count.setText(loaded ? historyCount(rows) : "");
     const now = document.activeElement;
@@ -127,7 +132,12 @@ export class CodeHistory {
     row.createSpan({ cls: `aos-ch-hostdot is-${r.host}`, attr: { role: "img", title: r.hostLabel, "aria-label": r.hostLabel } });
     const body = row.createDiv({ cls: "aos-ch-body" });
     body.createDiv({ cls: "aos-ch-title", text: r.title, attr: { title: r.title } });
-    body.createDiv({ cls: "aos-ch-meta", text: [r.time, r.hostLabel, r.where].filter(Boolean).join(" · ") });
+    const meta = body.createDiv({ cls: "aos-ch-meta", text: [r.time, r.hostLabel, r.where].filter(Boolean).join(" · ") });
+    if (this.host.hidden?.(r)) {
+      meta.createSpan({ cls: "aos-ch-hidden", text: "Hidden", attr: { title: "Hidden from Code's list; it comes back there when it moves again" } });
+      const un = meta.createEl("button", { cls: "aos-ch-unhide", text: "Unhide", attr: { type: "button", "data-focus": `unhide:${r.key}`, "aria-label": `Unhide ${r.title} in Code's list` } });
+      un.addEventListener("click", () => this.host.unhide?.(r));
+    }
     if (r.summary) body.createDiv({ cls: "aos-ch-summary", text: r.summary });
     const res = r.resume;
     if (res.state === "none") return;

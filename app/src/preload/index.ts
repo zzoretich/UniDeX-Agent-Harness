@@ -125,6 +125,7 @@ const api: AosBridge = {
     view: (req) => invoke(CH.codeView, req),
     git: (req) => invoke(CH.codeGit, req),
     saveImage: (req) => invoke(CH.codeSaveImage, req),
+    chooseFolder: () => invoke(CH.codeChooseFolder, {}),
   },
   proposals: {
     preview: (name) => invoke(CH.proposalPreview, { name }),

@@ -4,6 +4,13 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 
 ## [Unreleased]
 
+### Added
+- **Fold, hide and right-click in Code's list.** Click a group's name to fold it (it stays folded, and still shows how many terminals are open and whether one needs you). A past session's **×** hides it from the list until it moves again, and **Resume** on its row reopens it in one click; History marks hidden sessions with **Unhide**. Right-click a row or a group (or use a group's **⋯**) for its menu. <!-- tour: code.list -->
+- **Open folder… and Close folder in Code.** The folder button at the top of Code's list adds any folder to it, even with nothing in it, or reopens one you closed; a group's **Close folder** ends its terminals (asking first when an agent is still running) and takes it out of the list, while History keeps its sessions. <!-- tour: code.folders -->
+
+### Changed
+- **Other folders is split.** Code's list has a group for the vault, for home and for each other folder, so each one folds, opens and closes on its own. A group lists its 5 most recent past sessions from the last 7 days (it was 10 from 14); Show more and All history reach the rest. <!-- tour: code.list -->
+
 ## [2.9.1] — 2026-11-27
 
 ### Fixed

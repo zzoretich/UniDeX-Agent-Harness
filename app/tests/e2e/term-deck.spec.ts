@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { FX, closeNotes, command, content, notePath, openTab, resizeHud, terminalText, useApp } from "./harness";
 
 // The Term deck (spec 2026-10-08-term-agent-deck T1): terminals grouped by where they run, the selected one's header,
@@ -29,7 +31,7 @@ test("Spaces' Resume in Code types `claude --resume <id>` in the workspace's pla
   expect(s).toEqual({ cwd: FX.v("workspaces/harbor-map"), host: "claude", origin: "Spaces", sessionId: "c1a0de00-0000-4000-8000-000000000001", workspace: "harbor-map" });
   const groups = C().locator(".aos-tl-group");
   await expect(groups.first()).toHaveAttribute("data-group", "ws:harbor-map");
-  await expect(C().locator(".aos-tl-group[data-group='other']")).toHaveCount(1);
+  await expect(C().locator(".aos-tl-group[data-group='vault']")).toHaveCount(1);
   await expect(C().locator(".aos-tl-row.aos-term-tab-active .aos-tl-origin")).toHaveText("from Spaces");
   await expect(C().locator(".aos-term-head .aos-term-place")).toContainText("harbor-map");
   await expect(C().locator(".aos-term-head .aos-term-chip").first()).toContainText("Claude Code");
@@ -72,7 +74,7 @@ test("the selection survives a tab switch; ⇧⌘[ and ⇧⌘] walk the list; �
   expect(await command(win, "agentic-os:term-previous")).toBe(true);
   expect(await selected()).toBe(first);
   // Select the vault shell and close it: a shell needs no confirmation.
-  await C().locator(".aos-tl-group[data-group='other'] ~ .aos-tl-row[data-host='shell']").first().click();
+  await C().locator(".aos-tl-group[data-group='vault'] ~ .aos-tl-row[data-host='shell']").first().click();
   const shells = await C().locator(".aos-tl-row[data-host='shell']").count();
   expect(await command(win, "agentic-os:term-close")).toBe(true);
   await expect(C().locator(".aos-tl-row[data-host='shell']")).toHaveCount(shells - 1);
@@ -323,4 +325,134 @@ test("Code fits its pane: no page scroll at 1480×920 or 960×600, the composer 
   } finally {
     await resizeHud(h.app, { width: 1480, height: 920 });
   }
+});
+
+// ── folders in Code's list (spec 2026-11-29-code-sidebar-folders) ──
+// Last in this file: Close folder ends the vault's terminals, which the tests above use. Nothing is written in the vault;
+// the list's state goes to the app's own settings.
+
+type Pool = { list(): Array<{ id: string; cwd: string; meta: { host: string; place: { kind: string } | null } }>; get(id: string): { meta: { host: string } } | undefined };
+type PoolWindow = { aosHost: { plugin: { terminalPool: Pool } } };
+// The terminals in the Vault's group, as the list groups them: by the place a launch recorded, else by the folder (the vault
+// itself, or a folder in it outside workspaces/).
+const vaultIds = () => app().win.evaluate((roots) => (window as unknown as PoolWindow).aosHost.plugin.terminalPool.list().filter((s) => {
+  if (s.meta.place) return s.meta.place.kind === "vault";
+  return roots.some((v) => s.cwd === v || (s.cwd.startsWith(`${v}/`) && !s.cwd.startsWith(`${v}/workspaces/`)));
+}).map((s) => s.id), [FX.vault, fs.realpathSync(FX.vault)]);
+
+test("a group folds from its name and stays folded across a tab switch and in saved settings; search shows its rows; selecting a terminal in it unfolds it (code-sidebar D3)", async () => {
+  const { win } = app();
+  expect(await command(win, "agentic-os:new-terminal-shell")).toBe(true);
+  await openTab(win, "term");
+  const id = await selected();
+  const vault = C().locator(".aos-tl-group[data-group='vault']");
+  await expect(vault.locator(".aos-tl-grouplabel")).toHaveText("Vault");
+  await vault.locator(".aos-tl-fold").click();
+  await expect(vault).toHaveClass(/is-folded/);
+  await expect(vault.locator(".aos-tl-fold")).toHaveAttribute("aria-expanded", "false");
+  await expect(vault.locator(".aos-tl-folded")).toHaveText(/^\d+ open$/);
+  await expect(C().locator(`.aos-tl-row[data-session="${id}"]`)).toHaveCount(0);
+  await openTab(win, "spaces");
+  await openTab(win, "term");
+  await expect(vault).toHaveClass(/is-folded/);
+  expect(await win.evaluate(async () => ((await (window as unknown as { aosHost: { plugin: { loadData(): Promise<{ codeSidebar: { folded: string[] } }> } } }).aosHost.plugin.loadData()).codeSidebar.folded))).toContain("vault");
+  // A search shows the rows inside a folded group, and folding waits until it is cleared; clearing it folds the group
+  // again.
+  await C().locator(".aos-tl-filter").fill("shell");
+  await expect(C().locator(`.aos-tl-row[data-session="${id}"]`)).toBeVisible();
+  await expect(vault.locator(".aos-tl-fold")).toHaveAttribute("aria-disabled", "true");
+  await vault.locator(".aos-tl-fold").click({ force: true });
+  await expect(vault).not.toHaveClass(/is-folded/);
+  await C().locator(".aos-tl-filter").fill("");
+  await expect(vault).toHaveClass(/is-folded/);
+  // A new terminal there is selected, so its group unfolds.
+  expect(await command(win, "agentic-os:new-terminal-shell")).toBe(true);
+  await expect(vault).not.toHaveClass(/is-folded/);
+  await expect(C().locator(".aos-tl-row.aos-term-tab-active")).toBeVisible();
+});
+
+test("a group's menu opens by keyboard and closes with Esc, the focus back on its name (code-sidebar D10)", async () => {
+  const { win } = app();
+  await openTab(win, "term");
+  const fold = C().locator(".aos-tl-group[data-group='vault'] .aos-tl-fold");
+  await fold.focus();
+  await win.keyboard.press("Shift+F10");
+  const menu = C().locator(".aos-lm");
+  await expect(menu).toHaveAttribute("role", "menu");
+  await expect(menu.locator(".aos-lm-item")).toContainText(["New terminal here", "Fold", "Hide past sessions here", "Copy path", "Close folder and its"]);
+  await expect(menu.locator(".aos-lm-item[data-item='new']")).toBeFocused();
+  await win.keyboard.press("ArrowDown");
+  await expect(menu.locator(".aos-lm-item[data-item='fold']")).toBeFocused();
+  await win.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(fold).toBeFocused();
+});
+
+test("Close folder asks once while an agent runs there, ends every terminal in it and moves the selection; Open folder reopens it (code-sidebar D7, D8)", async () => {
+  const { win } = app();
+  await openTab(win, "term");
+  expect(await command(win, "agentic-os:new-terminal-shell")).toBe(true);
+  const ids = await vaultIds();
+  expect(ids.length).toBeGreaterThan(1);
+  // The fixture's agents exit at once, so one vault shell stands in for a running agent: Close folder decides by the
+  // terminal's host and whether it ended.
+  await win.evaluate((id) => { const s = (window as unknown as PoolWindow).aosHost.plugin.terminalPool.get(id); if (s) s.meta.host = "claude"; }, ids[0]);
+  const vault = C().locator(".aos-tl-group[data-group='vault']");
+  await vault.click({ button: "right" });
+  const close = C().locator(".aos-lm .aos-lm-item[data-item='close-folder']");
+  await expect(close).toHaveText(new RegExp(`^Close folder and its ${ids.length} terminals…$`));
+  await close.click();
+  const modal = win.locator(".aos-confirm-modal");
+  await expect(modal.locator("h3")).toHaveText("Close Vault?");
+  await modal.getByRole("button", { name: "Close" }).click();
+  await expect(vault).toHaveCount(0);
+  expect(await vaultIds()).toEqual([]);
+  const sel = await selected();
+  expect(ids).not.toContain(sel);
+  // Open folder ▸ Closed folders reopens it: in the list again, with nothing in it.
+  await C().locator(".aos-tl-openfolder").click();
+  await expect(C().locator(".aos-lm .aos-lm-head")).toContainText(["Closed folders"]);
+  await C().locator(".aos-lm .aos-lm-item[data-item='reopen:vault']").click();
+  await expect(vault).toHaveCount(1);
+  await expect(C().locator(".aos-tl-group[data-group='vault'] + .aos-tl-empty")).toHaveText("No terminal in Vault yet: + starts one.");
+});
+
+test("Open folder ▸ Choose folder… adds a folder outside the vault, whose + starts there; Cancel changes nothing; a folder in the vault opens the Vault's group (code-sidebar D8, D9)", async () => {
+  const h = app();
+  const { win } = h;
+  await openTab(win, "term");
+  const dir = path.join(FX.root, "elsewhere", "chart-tools");
+  fs.mkdirSync(dir, { recursive: true });
+  const real = fs.realpathSync(dir);
+  // main's folder dialog answers as the test says: the folder, then Cancel.
+  const answer = (p: string | null) => h.app.evaluate(({ ipcMain }, picked) => {
+    ipcMain.removeHandler("code:choose-folder");
+    ipcMain.handle("code:choose-folder", () => ({ ok: true, data: { path: picked } }));
+  }, p);
+  const groups = () => C().locator(".aos-tl-group").count();
+  await answer(null);
+  const before = await groups();
+  await C().locator(".aos-tl-openfolder").click();
+  await C().locator(".aos-lm .aos-lm-item[data-item='choose']").click();
+  await expect(C().locator(".aos-lm")).toHaveCount(0);
+  expect(await groups()).toBe(before);
+  // A search that would hide the new folder is cleared, so the folder shows.
+  await answer(real);
+  await C().locator(".aos-tl-filter").fill("nothing matches this");
+  await C().locator(".aos-tl-openfolder").click();
+  await C().locator(".aos-lm .aos-lm-item[data-item='choose']").click();
+  await expect(C().locator(".aos-tl-filter")).toHaveValue("");
+  const g = C().locator(`.aos-tl-group[data-group="dir:${real}"]`);
+  await expect(g.locator(".aos-tl-grouplabel")).toHaveText("chart-tools");
+  const plus = g.locator(".aos-tl-plus:not(.aos-tl-openws):not(.aos-tl-menu)");
+  await expect(plus).toHaveAttribute("aria-label", "New terminal in chart-tools");
+  await g.hover();
+  await plus.click();
+  await expect.poll(() => win.evaluate((d) => (window as unknown as PoolWindow).aosHost.plugin.terminalPool.list().some((s) => s.cwd === d), real)).toBe(true);
+  // A folder inside the vault opens the Vault's group and says so.
+  await answer(FX.v("brain"));
+  await C().locator(".aos-tl-openfolder").click();
+  await C().locator(".aos-lm .aos-lm-item[data-item='choose']").click();
+  await expect(win.locator(".notice-container")).toContainText("brain is in Vault");
+  await expect(C().locator(".aos-tl-group[data-group='vault']")).toHaveCount(1);
 });

@@ -1,10 +1,13 @@
-// termGroups.ts — the Term deck's list (spec 2026-10-08-term-agent-deck T1). Pure: terminals grouped by where they run,
-// each group in order of the last launch there (as Sessions orders its workspaces), with the vault, home and other
-// folders last; each row's end state; the filter; and the scope another tab opens Code with (spaces-redesign D12).
+// termGroups.ts — the Term deck's list (spec 2026-10-08-term-agent-deck T1; code-sidebar-folders). Pure: terminals and
+// past conversations grouped by where they run, one group per place, newest activity first; each row's end state; the
+// filter; folds, closed and opened folders and hidden conversations; and the scope another tab opens Code with
+// (spaces-redesign D12).
 import { TERM_HOST_LABEL } from "./terminalLaunch";
 import type { Place, TermHost } from "./terminalLaunch";
 import type { HistoryRow } from "./sessionHistory";
 import { rowStatus, type RowStatusInput } from "./codeChat";
+import { PAST_PER_GROUP, PAST_WINDOW_DAYS } from "./codeSidebarState";
+import * as path from "path";
 
 export interface TermRowInput {
   id: string;
@@ -114,11 +117,26 @@ export type SidebarRow =
   /** A terminal of this app; `closed`: it was closed here and the index does not list its conversation yet. */
   | { kind: "open"; row: TermRow; status: SidebarStatus; closed?: boolean }
   | { kind: "past"; history: HistoryRow };
-/** `place` is null for Other folders (the vault, home and every other folder). */
-export interface SidebarGroup { key: string; label: string; place: Place | null; rows: SidebarRow[]; more: number }
+/**
+ * One place's group (code-sidebar D4): each workspace, Scratch, the vault, home and every other folder. `folded`: the user
+ * folded it and no filter is set (D3); `open` and `needs`: its running terminals of this app and those that need you, which a
+ * folded header still shows; `opened`: the user opened this folder (Open folder…, D8), so it shows with nothing in it.
+ */
+export interface SidebarGroup {
+  key: string;
+  label: string;
+  place: Place;
+  rows: SidebarRow[];
+  more: number;
+  folded: boolean;
+  open: number;
+  needs: number;
+  opened: boolean;
+  /** Every closed and past conversation in it, shown or behind Show more, by `<host>:<id lowercased>`: what Hide past
+   *  sessions here hides (D6). */
+  past: string[];
+}
 
-export const OTHER_KEY = "other";
-export const OTHER_LABEL = "Other folders";
 const DAY_MS = 86_400_000;
 
 const convoKey = (host: string, id: string): string => `${host}:${id.toLowerCase()}`;
@@ -138,40 +156,60 @@ export interface SidebarOptions {
   filter: string;
   /** Conversations closed in this app (newest activity = their start), kept until `history` has their id. */
   closed: TermRowInput[];
-  /** Past conversations count when they are at most this many days old (default 14). */
+  /** Past conversations count when they are at most this many days old (default PAST_WINDOW_DAYS, 7). */
   windowDays?: number;
-  /** Past (and closed) rows a group shows before Show more (default 10). */
+  /** Past (and closed) rows a group shows before Show more (default PAST_PER_GROUP, 5). */
   perGroup?: number;
   /** Rows Show more added, by group key. */
   extra?: Record<string, number>;
+  /** Group keys the user folded (D3). */
+  folded?: ReadonlySet<string>;
+  /** Group keys the user closed (D7): left out unless a terminal of this app is in one. */
+  closedGroups?: ReadonlySet<string>;
+  /** Places the user opened (D8): shown even with nothing in them. */
+  opened?: readonly Place[];
+  /** Whether a conversation (`<host>:<id lowercased>`, its last activity or null) is hidden (D6). */
+  hidden?: (key: string, lastAt: string | null) => boolean;
+}
+
+/** A folder's name in the list: the place's own, and for a folder that shares it with another group, its parent's too. */
+function folderLabels(groups: SidebarGroup[]): void {
+  const count = new Map<string, number>();
+  for (const g of groups) count.set(g.label, (count.get(g.label) ?? 0) + 1);
+  for (const g of groups) {
+    if (g.place.kind !== "other" || (count.get(g.label) ?? 0) < 2) continue;
+    const parent = path.basename(path.dirname(g.place.dir)) || path.dirname(g.place.dir);
+    g.label = `${g.label} · ${parent}`;
+  }
 }
 
 /**
- * The Code sidebar's groups: where each conversation runs. A group is shown when a terminal of this app is open there or a
- * past conversation is within the window; workspaces and Scratch keep their own group, the vault, home and every other
- * folder share "Other folders". Groups are ordered by their newest activity; a group lists its open terminals first (they
- * never count against the cut), then the closed and past conversations newest first, `perGroup` of them and `more` left.
- * A past conversation's activity is when it last moved (the index's lastAt), else its start. A conversation an open
- * terminal is in, or a closed one the index already lists, shows once. The filter matches the title, the host, the place
- * and what started a terminal or where a past one ran.
+ * The Code sidebar's groups: where each conversation runs, one group per place (code-sidebar D4). A group is shown when a
+ * terminal of this app is open there, a past conversation is within the window, or the user opened it; a closed one only
+ * while a terminal of this app is in it. Groups are ordered by their newest activity, opened groups with nothing in them
+ * last by name; a group lists its open terminals first (they never count against the cut), then the closed and past
+ * conversations newest first, `perGroup` of them and `more` left, leaving out hidden ones. A past conversation's activity
+ * is when it last moved (the index's lastAt), else its start. A conversation an open terminal is in, or a closed one the
+ * index already lists, shows once. The filter matches the title, the host, the place and what started a terminal or where
+ * a past one ran; while it is set, no group is folded and no empty opened group shows.
  */
 export function groupSidebar(open: TermRowInput[], history: HistoryRow[], o: SidebarOptions): SidebarGroup[] {
   const q = o.filter.trim().toLowerCase();
-  const per = o.perGroup ?? 10;
-  const windowMs = (o.windowDays ?? 14) * DAY_MS;
+  const per = o.perGroup ?? PAST_PER_GROUP;
+  const windowMs = (o.windowDays ?? PAST_WINDOW_DAYS) * DAY_MS;
   const hit = (...fields: Array<string | null | undefined>): boolean => !q || fields.filter(Boolean).join("\n").toLowerCase().includes(q);
+  const hidden = o.hidden ?? (() => false);
 
   const taken = new Set<string>();
   for (const r of open) if (r.sessionId) taken.add(convoKey(r.host, r.sessionId));
   const indexed = new Set(history.map((h) => convoKey(h.host, h.id)));
 
   type Item = { at: number; live: boolean; row: SidebarRow };
-  const by = new Map<string, { place: Place | null; label: string; items: Item[]; newest: number }>();
+  const by = new Map<string, { place: Place; items: Item[]; newest: number; opened: boolean }>();
   const add = (place: Place, at: number, live: boolean, row: SidebarRow): void => {
     const key = groupKey(place);
-    const k = place.kind === "workspace" || place.kind === "scratch" ? key : OTHER_KEY;
-    let g = by.get(k);
-    if (!g) { g = { place: k === OTHER_KEY ? null : place, label: k === OTHER_KEY ? OTHER_LABEL : place.label, items: [], newest: 0 }; by.set(k, g); }
+    let g = by.get(key);
+    if (!g) { g = { place, items: [], newest: 0, opened: false }; by.set(key, g); }
     g.items.push({ at, live, row });
     if (at > g.newest) g.newest = at;
   };
@@ -184,25 +222,45 @@ export function groupSidebar(open: TermRowInput[], history: HistoryRow[], o: Sid
   }
   for (const r of o.closed) {
     if (r.sessionId && (indexed.has(convoKey(r.host, r.sessionId)) || taken.has(convoKey(r.host, r.sessionId)))) continue;
+    if (r.sessionId && hidden(convoKey(r.host, r.sessionId), null)) continue;
     if (!hit(r.title, r.host, TERM_HOST_LABEL[r.host], r.place.label, r.origin)) continue;
     add(r.place, r.startedAt, false, { kind: "open", closed: true, row: { ...r, ...rowEnd(r) }, status: { status: "exited", text: "Closed" } });
   }
   for (const h of history) {
     const at = stamp(h.lastAt ?? h.at);
     if (o.now - at > windowMs || taken.has(convoKey(h.host, h.id))) continue;
+    if (hidden(h.key, h.lastAt ?? h.at)) continue;
     if (!hit(h.title, h.host, h.hostLabel, h.place.label, h.where)) continue;
     add(h.place, at, false, { kind: "past", history: h });
+  }
+  for (const p of o.opened ?? []) {
+    const key = groupKey(p);
+    const g = by.get(key);
+    if (g) { g.opened = true; continue; }
+    if (!q) by.set(key, { place: p, items: [], newest: -1, opened: true });
   }
 
   const out: SidebarGroup[] = [];
   for (const [key, g] of by) {
     const live = g.items.filter((i) => i.live).sort((a, b) => b.at - a.at);
-    const rest = g.items.filter((i) => !i.live).sort((a, b) => b.at - a.at);
+    const closed = !!o.closedGroups?.has(key);
+    if (closed && !live.length) continue;
+    // A closed folder a running terminal keeps in the list shows that terminal only, not its past (D7).
+    const rest = closed ? [] : g.items.filter((i) => !i.live).sort((a, b) => b.at - a.at);
     const shown = per + (o.extra?.[key] ?? 0);
-    out.push({ key, label: g.label, place: g.place, rows: [...live, ...rest.slice(0, shown)].map((i) => i.row), more: Math.max(0, rest.length - shown) });
+    out.push({
+      key, label: g.place.label, place: g.place,
+      rows: [...live, ...rest.slice(0, shown)].map((i) => i.row), more: Math.max(0, rest.length - shown),
+      folded: !q && !!o.folded?.has(key),
+      open: live.filter((i) => i.row.kind === "open" && i.row.row.end === "running").length,
+      needs: live.filter((i) => i.row.kind === "open" && i.row.status.status === "needs").length,
+      opened: g.opened,
+      past: rest.flatMap((i) => (i.row.kind === "past" ? [i.row.history.key] : i.row.row.sessionId ? [convoKey(i.row.row.host, i.row.row.sessionId)] : [])),
+    });
   }
+  folderLabels(out);
   const newest = (g: SidebarGroup): number => by.get(g.key)?.newest ?? 0;
-  return out.sort((a, b) => newest(b) - newest(a) || (a.key < b.key ? -1 : 1));
+  return out.sort((a, b) => newest(b) - newest(a) || a.label.localeCompare(b.label) || (a.key < b.key ? -1 : 1));
 }
 
 /** The ids of the sidebar's open terminals in list order (⇧⌘] / ⇧⌘[ step through them). */
