@@ -97,7 +97,7 @@ export function isHidden(c: CodeSidebarChoice, key: string, lastAt: string | nul
 
 **Interfaces — Consumes:** `PAST_WINDOW_DAYS`, `PAST_PER_GROUP` (Task 1). **Produces:**
 ```ts
-export interface SidebarOptions { /* existing */ folded?: ReadonlySet<string>; closed?: ReadonlySet<string>;
+export interface SidebarOptions { /* existing */ folded?: ReadonlySet<string>; closedGroups?: ReadonlySet<string>;
   opened?: readonly Place[]; hidden?: (key: string, lastAt: string | null) => boolean }
 export interface SidebarGroup { key: string; label: string; place: Place; rows: SidebarRow[]; more: number;
   folded: boolean; open: number; needs: number; opened: boolean }
@@ -134,7 +134,7 @@ export function placeForKey(key: string, w: PlaceWorld): Place | null; // ws:<go
 Every write: `plugin.settings.codeSidebar = next; void plugin.saveSettings(); host.changed()`.
 
 - [ ] **Step 1: Write the failing tests:** `build passes the state` (a folded key comes back `folded`); `a live terminal reopens its closed folder` (closed `vault`, a pool terminal in the vault → after `rebuild()` the key is gone from settings and `saveSettings` was called once); `a scoped workspace shows even when closed`; `start() prunes old hidden entries`; `placeForKey` for each key form.
-- [ ] **Step 2: Run** — FAIL. **Step 3: Implement**: `build()` passes `folded`, `closed` (minus `scope.key` while scoped), `opened` (via `placeForKey`, unresolvable keys skipped), `hidden: (k, at) => isHidden(state, k, at)`; `rebuild()` applies `reopenLive` with every pool terminal's `groupKey`; `start()` applies `pruneHidden(state, new Date())`.
+- [ ] **Step 2: Run** — FAIL. **Step 3: Implement**: `build()` passes `folded`, `closedGroups` (minus `scope.key` while scoped), `opened` (via `placeForKey`, unresolvable keys skipped), `hidden: (k, at) => isHidden(state, k, at)`; `rebuild()` applies `reopenLive` with every pool terminal's `groupKey`; `start()` applies `pruneHidden(state, new Date())`.
 - [ ] **Step 4: Run** `cd hud && npm test` — PASS. **Step 5: Commit** `feat: Code's sidebar model reads and writes its folders and hidden sessions`.
 
 ### Task 4: `code.chooseFolder()` (D9)

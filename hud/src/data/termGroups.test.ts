@@ -49,35 +49,83 @@ test("sidebar: groups are ordered by their newest activity, open or past", () =>
   assert.equal(g[0].place?.workspace, "reef");
 });
 
-test("sidebar: a group shows with an open row or a past conversation within 14 days; older past rows are left to All history", () => {
-  const g = sb([row("1", ws("kite"), NOW - 40 * DAY)], [hist("old", ws("reef"), 15 * DAY), hist("old2", ws("kite"), 20 * DAY), hist("new", ws("kite"), 13 * DAY)]);
+test("sidebar: a group shows with an open row or a past conversation within 7 days; older past rows are left to All history (code-sidebar D5)", () => {
+  const g = sb([row("1", ws("kite"), NOW - 40 * DAY)], [hist("old", ws("reef"), 8 * DAY), hist("old2", ws("kite"), 10 * DAY), hist("new", ws("kite"), 6 * DAY)]);
   assert.deepEqual(g.map((x) => x.key), ["ws:kite"]);
-  assert.deepEqual(ids(g[0]), ["1", "new"], "open rows first, then past by recency; the 20-day row is out");
-  assert.equal(sb([], [hist("old", ws("reef"), 15 * DAY)]).length, 0);
-  assert.equal(sb([], [hist("old", ws("reef"), 15 * DAY)], { windowDays: 30 }).length, 1);
+  assert.deepEqual(ids(g[0]), ["1", "new"], "open rows first, then past by recency; the 10-day row is out");
+  assert.equal(sb([], [hist("old", ws("reef"), 8 * DAY)]).length, 0);
+  assert.equal(sb([], [hist("old", ws("reef"), 8 * DAY)], { windowDays: 30 }).length, 1);
 });
 
-test("sidebar: the vault, home and other folders share Other folders (place null), and it sorts like any group", () => {
+test("sidebar: the vault, home and every other folder are groups of their own, sorted like any group (code-sidebar D4)", () => {
   const home: Place = { kind: "home", label: "Home", dir: "/h" };
   const g = sb([row("1", vault, NOW - 1000), row("2", home, NOW - 2000), row("3", other, NOW - 3000)], [hist("a", ws("kite"), 10 * 60_000)]);
-  assert.deepEqual(g.map((x) => x.label), ["Other folders", "kite"]);
-  assert.equal(g[0].key, "other");
-  assert.equal(g[0].place, null);
-  assert.deepEqual(ids(g[0]), ["1", "2", "3"]);
+  assert.deepEqual(g.map((x) => x.key), ["vault", "home", "dir:/code/app", "ws:kite"]);
+  assert.deepEqual(g.map((x) => x.label), ["Vault", "Home", "app", "kite"]);
+  assert.equal(g[2].place.dir, "/code/app");
+  assert.deepEqual(ids(g[0]), ["1"]);
+});
+
+test("sidebar: two folders with one name say their parent's; a folder with no name reads its path", () => {
+  const a: Place = { kind: "other", label: "app", dir: "/a/app" };
+  const b: Place = { kind: "other", label: "app", dir: "/b/app" };
+  const root: Place = { kind: "other", label: "/", dir: "/" };
+  const g = sb([row("1", a, NOW - 1000), row("2", b, NOW - 2000), row("3", root, NOW - 3000)], []);
+  assert.deepEqual(g.map((x) => x.label), ["app · a", "app · b", "/"]);
+  // A workspace keeps its name; the folder that shares it says its parent.
+  const g2 = sb([row("1", ws("app"), NOW - 1000), row("2", a, NOW - 2000)], []);
+  assert.deepEqual(g2.map((x) => x.label), ["app", "app · a"]);
+});
+
+test("sidebar: a closed group is left out unless a terminal of this app is in it (code-sidebar D7)", () => {
+  const closedGroups = new Set(["vault"]);
+  assert.deepEqual(sb([], [hist("a", vault, 1000), hist("b", ws("kite"), 2000)], { closedGroups }).map((x) => x.key), ["ws:kite"]);
+  assert.deepEqual(sb([row("1", vault, NOW)], [hist("a", vault, 1000)], { closedGroups }).map((x) => x.key), ["vault"], "a running terminal is never hidden");
+});
+
+test("sidebar: opened places show with nothing in them, after the active groups, by name; never while filtering (code-sidebar D8)", () => {
+  const z: Place = { kind: "other", label: "z", dir: "/z" };
+  const m: Place = { kind: "other", label: "m", dir: "/m" };
+  const g = sb([], [hist("a", ws("kite"), 1000)], { opened: [z, m, ws("kite")] });
+  assert.deepEqual(g.map((x) => x.key), ["ws:kite", "dir:/m", "dir:/z"]);
+  assert.deepEqual(g.map((x) => x.opened), [true, true, true]);
+  assert.deepEqual(g[1].rows, []);
+  assert.deepEqual(sb([], [hist("a", ws("kite"), 1000, { title: "kite work" })], { opened: [z], filter: "kite" }).map((x) => x.key), ["ws:kite"]);
+  assert.deepEqual(sb([], [], { opened: [z], closedGroups: new Set(["dir:/z"]) }), [], "closed wins");
+});
+
+test("sidebar: hidden past and closed rows are left out; an open terminal on that conversation still shows (code-sidebar D6)", () => {
+  const MOVED = new Date(NOW - 500).toISOString();
+  const hidden = (key: string, lastAt: string | null) => key === "claude:s1" && lastAt !== MOVED;
+  const closedRow = { ...row("c", ws("kite"), NOW - 60_000, { exited: true, exitCode: 0 }), sessionId: "S1" };
+  assert.deepEqual(sb([], [hist("s1", ws("kite"), 1000), hist("s2", ws("kite"), 2000)], { hidden }).flatMap(ids), ["s2"]);
+  assert.deepEqual(sb([], [], { closed: [closedRow], hidden }).length, 0, "the closed row's key folds case");
+  assert.deepEqual(sb([], [hist("s1", ws("kite"), 1000, { lastAt: MOVED })], { hidden }).flatMap(ids), ["s1"], "it moved: it shows");
+  const live = { ...row("o", ws("kite"), NOW), sessionId: "s1" };
+  assert.deepEqual(sb([live], [hist("s1", ws("kite"), 1000)], { hidden }).flatMap(ids), ["o"]);
+});
+
+test("sidebar: a folded group counts its terminals and those that need you, and draws open while filtering (code-sidebar D3)", () => {
+  const folded = new Set(["vault"]);
+  const open = [row("1", vault, NOW, { title: "one" }), row("2", vault, NOW - 1, { needsYou: true, title: "two" }), row("3", ws("kite"), NOW - 2)];
+  const g = sb(open, [], { folded });
+  assert.deepEqual(g.map((x) => [x.key, x.folded, x.open, x.needs]), [["vault", true, 2, 1], ["ws:kite", false, 1, 0]]);
+  assert.deepEqual(sidebarOrder(g), ["1", "2", "3"], "a folded group's terminals are still stepped through");
+  assert.equal(sb(open, [], { folded, filter: "two" })[0].folded, false);
 });
 
 test("sidebar: past rows are cut at perGroup with the rest counted in more; extra raises a group's limit", () => {
   const hs = Array.from({ length: 25 }, (_, i) => hist(`h${i}`, ws("kite"), (i + 1) * 60_000));
   const g = sb([], hs);
-  assert.equal(g[0].rows.length, 10);
-  assert.equal(g[0].more, 15);
+  assert.equal(g[0].rows.length, 5, "5 by default (code-sidebar D5)");
+  assert.equal(g[0].more, 20);
   assert.deepEqual(ids(g[0]).slice(0, 2), ["h0", "h1"]);
   const g2 = sb([], hs, { extra: { "ws:kite": 10 } });
-  assert.equal(g2[0].rows.length, 20);
-  assert.equal(g2[0].more, 5);
+  assert.equal(g2[0].rows.length, 15);
+  assert.equal(g2[0].more, 10);
   assert.equal(sb([], hs, { perGroup: 3 })[0].more, 22);
   const withOpen = sb([row("o", ws("kite"), NOW)], hs);
-  assert.equal(withOpen[0].rows.length, 11, "an open row never counts against the cut");
+  assert.equal(withOpen[0].rows.length, 6, "an open row never counts against the cut");
 });
 
 test("sidebar: a conversation closed in this app stays until the index has its id; an open terminal's conversation is not listed twice", () => {
