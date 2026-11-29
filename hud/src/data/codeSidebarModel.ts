@@ -159,6 +159,12 @@ export class CodeSidebarModel {
     return key;
   }
 
+  /** Reopens a closed folder by its key (Open folder ▸ Closed folders): it stays in the list, as an opened one. */
+  reopen(key: string): void { this.change((c) => openFolderKey(c, key)); }
+
+  /** What History's Hidden marks depend on, so it redraws when they change (D6). */
+  hiddenSig(): string { return this.state().hidden.map((h) => `${h.key}@${h.at}`).join(","); }
+
   /** The closed folders that still have a place, for Open folder ▸ Closed folders. */
   closedPlaces(): Array<{ key: string; label: string; place: Place }> {
     const w = this.world();

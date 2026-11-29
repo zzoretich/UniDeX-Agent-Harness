@@ -2803,7 +2803,7 @@ button.aos-tl-openfolder:not(.clickable-icon) { display: inline-flex; align-item
 button.aos-tl-openfolder:not(.clickable-icon):hover { background: var(--udx-raised-2); color: var(--udx-text); }
 button.aos-tl-openfolder:focus-visible { outline: 2px solid var(--udx-focus); outline-offset: 1px; }
 .aos-tl-openfolder svg { width: 14px; height: 14px; }
-.aos-lm { position: fixed; z-index: 60; min-width: 200px; max-width: 320px; padding: 5px; display: flex; flex-direction: column; border: 1px solid var(--udx-line-2); border-radius: 10px; background: var(--udx-bg); box-shadow: var(--udx-shadow); }
+.aos-lm { position: fixed; z-index: 60; min-width: 200px; max-width: 320px; max-height: 70vh; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; border: 1px solid var(--udx-line-2); border-radius: 10px; background: var(--udx-bg); box-shadow: var(--udx-shadow); }
 button.aos-lm-item:not(.clickable-icon) { height: auto; padding: 6px 9px; border: 0; border-radius: 7px; background: transparent; box-shadow: none; font-size: 12.5px; text-align: left; color: var(--udx-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.aos-lm-item:not(.clickable-icon):hover:not(:disabled), button.aos-lm-item:focus-visible { background: var(--udx-raised-2); outline: none; }
 button.aos-lm-item:disabled { color: var(--udx-text-3); cursor: default; }
@@ -2912,6 +2912,9 @@ button.aos-tc-chip.is-hidden:not(.clickable-icon), .aos-tc-chip.is-hidden { disp
 .aos-ch-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .aos-ch-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.4; }
 .aos-ch-meta { font-size: 11.5px; color: var(--udx-text-3); font-variant-numeric: tabular-nums; }
+.aos-ch-hidden { margin-left: 8px; padding: 0 6px; border-radius: 999px; background: var(--udx-raised-2); font-size: 11px; color: var(--udx-text-2); }
+button.aos-ch-unhide:not(.clickable-icon) { height: 18px; margin-left: 6px; padding: 0 6px; border: 0; background: transparent; box-shadow: none; font-size: 11px; color: var(--udx-text-2); text-decoration: underline; }
+button.aos-ch-unhide:not(.clickable-icon):hover { color: var(--udx-text); }
 .aos-ch-summary { font-size: 12.5px; line-height: 1.45; color: var(--udx-text-2); }
 .aos-ch-why { font-size: 11.5px; color: var(--udx-text-3); }
 .aos-ch button.aos-ch-resume { flex: none; align-self: center; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; }

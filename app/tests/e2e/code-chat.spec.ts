@@ -1465,7 +1465,7 @@ test.describe("the Code sidebar lists recent conversations (C6)", () => {
   const TIDE = "c1a0de00-0000-4000-8000-000000000001";
   const row = (win: Page, id: string) => C(win).locator(`.aos-tl-past[data-history="claude:${id}"]`);
 
-  test("past conversations of the last 14 days sit in their group, with Host · age; the footer counts and links to History", async () => {
+  test("past conversations of the last 7 days sit in their group, with Host · age; the footer counts and links to History", async () => {
     const { win } = app();
     await openTab(win, "term");
     await expect(C(win).locator(".aos-tl-filter")).toHaveAttribute("placeholder", "Search sessions");
@@ -1483,10 +1483,11 @@ test.describe("the Code sidebar lists recent conversations (C6)", () => {
       while (n && !n.matches(".aos-tl-group")) n = n.previousElementSibling;
       return n?.getAttribute("data-group") ?? null;
     })).toBe("ws:harbor-map");
-    // A conversation in the vault root or a folder outside the workspaces is in Other folders.
-    await expect(C(win).locator(".aos-tl-group[data-group='other'] .aos-tl-grouplabel")).toHaveText("Other folders");
-    // Other folders is no place to start in: its + starts in the vault, and says so.
-    await expect(C(win).locator(".aos-tl-group[data-group='other'] .aos-tl-plus:not(.aos-tl-openws)")).toHaveAttribute("aria-label", "New terminal in the vault");
+    // A conversation in a folder outside the workspaces is in that folder's own group, whose + starts there
+    // (code-sidebar D4).
+    const scratchpad = C(win).locator(".aos-tl-group[data-group='dir:/opt/sample/scratchpad']");
+    await expect(scratchpad.locator(".aos-tl-grouplabel")).toHaveText("scratchpad");
+    await expect(scratchpad.locator(".aos-tl-plus:not(.aos-tl-openws):not(.aos-tl-menu)")).toHaveAttribute("aria-label", "New terminal in scratchpad");
     await expect(C(win).locator(".aos-tl-foot .aos-tl-count")).toHaveText(/^\d+ open · \d+ need you$/);
     await C(win).locator(".aos-tl-filter").fill("tide parser");
     await expect(C(win).locator(".aos-tl-past")).toHaveCount(1);
@@ -1497,6 +1498,39 @@ test.describe("the Code sidebar lists recent conversations (C6)", () => {
     await expect(tide).toBeVisible();
     await expect(C(win).locator(".aos-tl-group")).toHaveCount(1);
     await C(win).locator(".aos-tl-filter").fill("");
+  });
+
+  test("a past row's Resume starts its resume line in one click; × hides a row until it moves again, across a tab switch, and History's Unhide brings it back (code-sidebar D6, D10)", async () => {
+    const { win } = app();
+    await openTab(win, "term");
+    const tide = row(win, TIDE);
+    await tide.hover();
+    await tide.locator(".aos-tl-resume").click();
+    await expect.poll(() => terminalText(win), { timeout: 10_000 }).toContain(`--resume ${TIDE}`);
+    // The new terminal took the conversation, so its past row went; closing the terminal brings the row back (the
+    // index already lists it).
+    await expect(tide).toHaveCount(0);
+    const active = C(win).locator(".aos-tl-row.aos-term-tab-active");
+    await active.hover();
+    await active.locator(".aos-tl-close").click();
+    await expect(tide).toBeVisible();
+    // Hide the Codex conversation: gone from the list, and still gone after a tab switch.
+    const CODEX = "codex:0199a1b2-0000-4000-8000-000000000001";
+    const cx = C(win).locator(`.aos-tl-past[data-history="${CODEX}"]`);
+    await cx.hover();
+    await cx.locator(".aos-tl-hide").click();
+    await expect(cx).toHaveCount(0);
+    await openTab(win, "spaces");
+    await openTab(win, "term");
+    await expect(cx).toHaveCount(0);
+    // History keeps it, marked Hidden; Unhide puts it back in the list.
+    await C(win).locator(".aos-tl-allhistory").click();
+    const h = C(win).locator(`.aos-ch-row[data-key="${CODEX}"]`);
+    await expect(h.locator(".aos-ch-hidden")).toHaveText("Hidden");
+    await h.locator(".aos-ch-unhide").click();
+    await expect(h.locator(".aos-ch-hidden")).toHaveCount(0);
+    await C(win).locator(".aos-ch-close").click();
+    await expect(cx).toBeVisible();
   });
 
   test("a past row opens read-only: the conversation, no composer, no Stop, no view switch; Resume starts the resume line in a new terminal", async () => {

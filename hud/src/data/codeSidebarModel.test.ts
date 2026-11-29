@@ -73,6 +73,9 @@ test("Close folder leaves the group out and drops the scope on it; Open brings i
   assert.equal(m.scope, null);
   assert.deepEqual(m.fake.settings.codeSidebar.closed, ["ws:kite"]);
   assert.deepEqual(m.closedPlaces().map((c) => [c.key, c.label]), [["ws:kite", "kite"]]);
+  m.reopen("ws:kite");
+  assert.deepEqual(m.fake.settings.codeSidebar.closed, []);
+  m.closeFolder("ws:kite");
   assert.equal(m.openPlace(ws("kite")), "ws:kite");
   assert.deepEqual(m.build().map((x) => [x.key, x.opened, x.rows.length]), [["ws:kite", true, 0]]);
 });
@@ -94,7 +97,9 @@ test("hide and unhide; start drops entries hidden longer ago than the window (co
   const m = model([], { hidden: [{ key: "claude:gone", at: old }] });
   m.start();
   assert.deepEqual(m.fake.settings.codeSidebar.hidden, []);
+  const before = m.hiddenSig();
   m.hide(["claude:s1"]);
+  assert.notEqual(m.hiddenSig(), before);
   const row = { key: "claude:s1", lastAt: null, at: new Date(Date.now() - 60_000).toISOString() };
   assert.equal(m.isHiddenRow(row as never), true);
   m.unhide("claude:s1");
