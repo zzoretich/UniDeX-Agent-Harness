@@ -110,6 +110,8 @@ export const CH = {
   codeGit: "code:git",
   /** The composer's image (C7): the page sends a type and base64, main checks and saves it and names the path. Invoke. */
   codeSaveImage: "code:save-image",
+  /** Code's Open folder… (spec 2026-11-29-code-sidebar-folders D9): main shows the folder dialog; no arguments. Invoke. */
+  codeChooseFolder: "code:choose-folder",
   proposalPreview: "proposal:preview",
   proposalApply: "proposal:apply",
   proposalReject: "proposal:reject",
@@ -540,6 +542,8 @@ export interface CodeGitRequest { pty: string; op: "status" | "diff"; file?: str
 export interface CodeSaveImageRequest { mime: string; data: string }
 /** Where main saved it: an absolute path under the app's data folder (`code-images/<yyyy-mm>/<uuid>.<ext>`). */
 export interface CodeImage { path: string }
+/** code:choose-folder (code-sidebar D9): the folder the person picked in the dialog, absolute, or null on Cancel. */
+export interface CodeFolder { path: string | null }
 /** A mirror's cache, as a vault-relative path (brain/_index/code/<key>.jsonl). */
 export interface CodeCache { cache: string }
 /** A follower's cache, and whether this call started it (code-chat R16b): a fresh follower writes its cache from the start,
@@ -708,6 +712,9 @@ export interface AosBridge {
     /** Saves the composer's pasted, dropped or picked image into the app's own data folder after checking its type, size
      *  (10 MB at most) and content, and returns the path main chose (C7). Refused while the Code chat surface is off. */
     saveImage(req: CodeSaveImageRequest): Promise<Result<CodeImage>>;
+    /** Shows the folder dialog for Code's Open folder… and answers the folder picked, or null on Cancel (code-sidebar D9).
+     *  The page passes nothing; nothing is read or written. */
+    chooseFolder(): Promise<Result<CodeFolder>>;
   };
   /** The app-owned instruction proposal transaction. Decisions come from the trusted main window. */
   proposals: {

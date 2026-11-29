@@ -55,6 +55,7 @@ import { ProcService } from "./services/proc";
 import { GitService } from "./services/git";
 import { CodeGitService } from "./services/code-git";
 import { CodeImageService } from "./services/code-images";
+import { chooseCodeFolder } from "./services/code-folder";
 import { CodeMirrorService } from "./services/code-mirror";
 import { PtyService, terminalBaseEnv, type PtyLib } from "./services/pty";
 import { HostService } from "./services/hosts";
@@ -749,7 +750,7 @@ registerHostIpc(trust, {
 registerFsIpc(trust, () => fsService);
 registerProcIpc(trust, procService, ptyService);
 registerHostsIpc(trust, hostService);
-registerCodeIpc(trust, codeMirror, codeGit, codeImages);
+registerCodeIpc(trust, codeMirror, codeGit, codeImages, () => chooseCodeFolder((opts) => (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts)), os.homedir()));
 registerShellIpc(trust, () => (vault.root ? scope : null), () => vault.root);
 registerSetupIpc(trust, setup);
 registerProposalsIpc(trust, () => vault.root, () => path.join(app.getPath("userData"), "proposal-undo"), () => policy.ids.includes("proposals"));

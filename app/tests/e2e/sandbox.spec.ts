@@ -61,7 +61,7 @@ test("window.aos is named functions only: no channel, no ipcRenderer, no generic
   expect(shape.theme).toEqual(["onChange", "set", "state"]);
   expect(shape.hosts).toEqual(["catalog"]);
   expect(shape.computer).toEqual(["answer", "describe", "handBack", "mark", "move", "nav", "navigate", "onEvent", "openLink", "openOutside", "popOut", "power", "select", "show", "tab", "takeOver"]);
-  expect(shape.code).toEqual(["follow", "git", "saveImage", "unfollow", "view"]);
+  expect(shape.code).toEqual(["chooseFolder", "follow", "git", "saveImage", "unfollow", "view"]);
 });
 
 test("proposal decisions reject paths, malformed hashes and unknown undo records", async () => {
