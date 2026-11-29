@@ -356,9 +356,13 @@ test("a group folds from its name and stays folded across a tab switch and in sa
   await openTab(win, "term");
   await expect(vault).toHaveClass(/is-folded/);
   expect(await win.evaluate(async () => ((await (window as unknown as { aosHost: { plugin: { loadData(): Promise<{ codeSidebar: { folded: string[] } }> } } }).aosHost.plugin.loadData()).codeSidebar.folded))).toContain("vault");
-  // A search shows the rows inside a folded group; clearing it folds the group again.
+  // A search shows the rows inside a folded group, and folding waits until it is cleared; clearing it folds the group
+  // again.
   await C().locator(".aos-tl-filter").fill("shell");
   await expect(C().locator(`.aos-tl-row[data-session="${id}"]`)).toBeVisible();
+  await expect(vault.locator(".aos-tl-fold")).toHaveAttribute("aria-disabled", "true");
+  await vault.locator(".aos-tl-fold").click({ force: true });
+  await expect(vault).not.toHaveClass(/is-folded/);
   await C().locator(".aos-tl-filter").fill("");
   await expect(vault).toHaveClass(/is-folded/);
   // A new terminal there is selected, so its group unfolds.
@@ -432,9 +436,12 @@ test("Open folder ▸ Choose folder… adds a folder outside the vault, whose + 
   await C().locator(".aos-lm .aos-lm-item[data-item='choose']").click();
   await expect(C().locator(".aos-lm")).toHaveCount(0);
   expect(await groups()).toBe(before);
+  // A search that would hide the new folder is cleared, so the folder shows.
   await answer(real);
+  await C().locator(".aos-tl-filter").fill("nothing matches this");
   await C().locator(".aos-tl-openfolder").click();
   await C().locator(".aos-lm .aos-lm-item[data-item='choose']").click();
+  await expect(C().locator(".aos-tl-filter")).toHaveValue("");
   const g = C().locator(`.aos-tl-group[data-group="dir:${real}"]`);
   await expect(g.locator(".aos-tl-grouplabel")).toHaveText("chart-tools");
   const plus = g.locator(".aos-tl-plus:not(.aos-tl-openws):not(.aos-tl-menu)");

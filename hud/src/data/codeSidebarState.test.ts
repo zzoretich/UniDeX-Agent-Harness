@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   EMPTY_SIDEBAR, SIDEBAR_LIST_MAX, closeFolderKey, hideSessions, isHidden, openFolderKey, pruneHidden, reopenLive,
-  sanitizeCodeSidebar, toggleFold, unfold, unhideSession,
+  sanitizeCodeSidebar, toggleFold, unfold, unhideSession, unhideSessions,
 } from "./codeSidebarState";
 
 const at = (iso: string) => new Date(iso);
@@ -80,4 +80,10 @@ test("pruneHidden drops entries hidden more than the window ago", () => {
   assert.deepEqual(pruneHidden(c, now).hidden.map((h) => h.key), ["claude:new"]);
   const kept = { ...EMPTY_SIDEBAR, hidden: [{ key: "claude:new", at: "2026-11-23T12:00:00Z" }] };
   assert.equal(pruneHidden(kept, now), kept, "unchanged: the same object");
+});
+
+test("unhideSessions drops the keys a terminal opened; the same object when none was hidden", () => {
+  const c = hideSessions(EMPTY_SIDEBAR, ["claude:a", "codex:b"], at("2026-11-20T10:00:00Z"));
+  assert.deepEqual(unhideSessions(c, new Set(["claude:a"])).hidden.map((h) => h.key), ["codex:b"]);
+  assert.equal(unhideSessions(c, new Set(["claude:zzz"])), c);
 });

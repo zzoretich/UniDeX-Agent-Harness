@@ -1,4 +1,5 @@
-// CodeListMenu — the small menu Code's sidebar opens from a right-click, a row's or group's ⋯, Shift-F10 or the Menu key,
+// CodeListMenu — the small menu Code's sidebar opens from a right-click on a row or group, a group's ⋯, Shift-F10 or the
+// Menu key,
 // and the head's Open folder… (spec 2026-11-29-code-sidebar-folders D8, D10). One at a time; placed at the pointer or
 // under its button and kept inside the window; ↑ ↓ Home End move, Enter or Space runs, Esc or a click outside closes and
 // the focus goes back to where it was.
@@ -19,6 +20,7 @@ const MARGIN = 8;
 export class CodeListMenu {
   private el: HTMLElement | null = null;
   private returnTo: HTMLElement | null = null;
+  private refind: (() => HTMLElement | null) | null = null;
   private offs: Array<() => void> = [];
 
   /** `host`: the element the menu is drawn in (the sidebar). */
@@ -26,9 +28,11 @@ export class CodeListMenu {
 
   get isOpen(): boolean { return !!this.el; }
 
-  /** Opens the menu at the pointer (`{x, y}`) or under `at`, with `label` for screen readers. */
-  open(at: HTMLElement | { x: number; y: number }, entries: ListMenuEntry[], label: string): void {
+  /** Opens the menu at the pointer (`{x, y}`) or under `at`, with `label` for screen readers. `refind` finds the element
+   *  to give the focus back to when the list was redrawn while the menu was open. */
+  open(at: HTMLElement | { x: number; y: number }, entries: ListMenuEntry[], label: string, refind?: () => HTMLElement | null): void {
     this.close(false);
+    this.refind = refind ?? null;
     const doc = this.host.ownerDocument;
     this.returnTo = at instanceof HTMLElement ? at : (doc.activeElement instanceof HTMLElement ? doc.activeElement : null);
     const el = this.host.createDiv({ cls: "aos-lm", attr: { role: "menu", "aria-label": label } });
@@ -65,9 +69,10 @@ export class CodeListMenu {
     if (!this.el) return;
     this.el.remove();
     this.el = null;
-    const back = this.returnTo;
+    const back = this.returnTo?.isConnected ? this.returnTo : this.refind?.() ?? null;
     this.returnTo = null;
-    if (refocus && back?.isConnected) back.focus();
+    this.refind = null;
+    if (refocus && back) back.focus();
   }
 
   private items(): HTMLButtonElement[] {

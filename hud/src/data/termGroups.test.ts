@@ -80,7 +80,10 @@ test("sidebar: two folders with one name say their parent's; a folder with no na
 test("sidebar: a closed group is left out unless a terminal of this app is in it (code-sidebar D7)", () => {
   const closedGroups = new Set(["vault"]);
   assert.deepEqual(sb([], [hist("a", vault, 1000), hist("b", ws("kite"), 2000)], { closedGroups }).map((x) => x.key), ["ws:kite"]);
-  assert.deepEqual(sb([row("1", vault, NOW)], [hist("a", vault, 1000)], { closedGroups }).map((x) => x.key), ["vault"], "a running terminal is never hidden");
+  const kept = sb([row("1", vault, NOW)], [hist("a", vault, 1000)], { closedGroups });
+  assert.deepEqual(kept.map((x) => x.key), ["vault"], "a running terminal is never hidden");
+  assert.deepEqual(ids(kept[0]), ["1"], "only the terminal: the closed folder's past stays out");
+  assert.deepEqual(kept[0].past, []);
 });
 
 test("sidebar: opened places show with nothing in them, after the active groups, by name; never while filtering (code-sidebar D8)", () => {
@@ -108,10 +111,10 @@ test("sidebar: hidden past and closed rows are left out; an open terminal on tha
 
 test("sidebar: a folded group counts its terminals and those that need you, and draws open while filtering (code-sidebar D3)", () => {
   const folded = new Set(["vault"]);
-  const open = [row("1", vault, NOW, { title: "one" }), row("2", vault, NOW - 1, { needsYou: true, title: "two" }), row("3", ws("kite"), NOW - 2)];
+  const open = [row("1", vault, NOW, { title: "one" }), row("2", vault, NOW - 1, { needsYou: true, title: "two" }), row("4", vault, NOW - 3, { exited: true, exitCode: 0 }), row("3", ws("kite"), NOW - 2)];
   const g = sb(open, [], { folded });
-  assert.deepEqual(g.map((x) => [x.key, x.folded, x.open, x.needs]), [["vault", true, 2, 1], ["ws:kite", false, 1, 0]]);
-  assert.deepEqual(sidebarOrder(g), ["1", "2", "3"], "a folded group's terminals are still stepped through");
+  assert.deepEqual(g.map((x) => [x.key, x.folded, x.open, x.needs]), [["vault", true, 2, 1], ["ws:kite", false, 1, 0]], "an ended terminal is not open");
+  assert.deepEqual(sidebarOrder(g), ["1", "2", "4", "3"], "a folded group's terminals are still stepped through");
   assert.equal(sb(open, [], { folded, filter: "two" })[0].folded, false);
 });
 

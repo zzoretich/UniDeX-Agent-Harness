@@ -3,11 +3,13 @@ import { TERM_HOST_LABEL } from "../data/terminalLaunch";
 import { ageText, type SidebarGroup, type SidebarRow, type TermRow } from "../data/termGroups";
 import type { HistoryRow } from "../data/sessionHistory";
 import { CodeListMenu, type ListMenuEntry } from "./CodeListMenu";
+import { env } from "../host";
+import { shortenCwd } from "../data/hostSessions";
 
 export interface TermListActions {
   select(id: string): void;
   close(id: string): void;
-  /** The group header's +: start the host ⌘T starts in that group's place (Other folders: the vault). */
+  /** The group header's +: start the host ⌘T starts in that group's place. */
   startIn(group: SidebarGroup): void;
   clearEnded(): void;
   /** A workspace group's Open workspace: Spaces, with that workspace selected (spaces-redesign D12). Select only. */
@@ -35,6 +37,8 @@ export interface TermListActions {
   resumeClosed?(r: TermRow): void;
   /** Close folder (code-sidebar D7): the panel asks when an agent runs there, ends its terminals and closes it. */
   closeFolder?(g: SidebarGroup): void;
+  /** How many terminals of this app Close folder would end in a group, whatever the search shows. */
+  folderTerminals?(g: SidebarGroup): number;
 }
 
 /** The `activePast` render() takes while Code ▸ History shows: no row is selected, and All history is pressed. */
@@ -60,8 +64,8 @@ const menuKey = (e: KeyboardEvent): boolean => e.key === "ContextMenu" || (e.key
  * The Code sidebar's list (spec 2026-10-08-term-agent-deck T1; code-chat C6; code-sidebar-folders): a search, then one
  * group per place (each workspace, Scratch, the vault, home and every other folder; the newest activity first), each
  * folding from its head, each open terminal a status glyph, its title and "Host · status · age", then the conversations
- * closed here and past ones, which open read-only and carry Resume and Hide. A right-click, ⋯ or the menu key opens a row's
- * or group's menu. Open rows keep the panel's tab hooks (aos-term-tab, aos-term-tab-active, data-session) so the rest of
+ * closed here and past ones, which open read-only and carry Resume and Hide. A right-click or the menu key opens a row's
+ * or group's menu, and so does a group's ⋯. Open rows keep the panel's tab hooks (aos-term-tab, aos-term-tab-active, data-session) so the rest of
  * the app and its tests find the selected terminal the same way in the deck and in the Pulse strip.
  */
 export class TermList {
@@ -89,6 +93,14 @@ export class TermList {
   }
 
   query(): string { return this.filter; }
+
+  /** Empties the search (Open folder… shows the folder it opened). */
+  clearFilter(): void {
+    if (!this.filter) return;
+    this.filterEl.value = "";
+    this.filter = "";
+    this.onFilter("");
+  }
 
   /** `scope`: the workspace the list is scoped to (reveal), which a bar above the groups names with Show all. */
   render(groups: SidebarGroup[], active: string | null, counts: TermCounts, scope: { label: string } | null = null, activePast: string | null = null): void {
@@ -119,17 +131,23 @@ export class TermList {
    *  needs-you dot), Open workspace for a workspace, + and ⋯; a right-click or the menu key opens the group's menu. */
   private groupHead(g: SidebarGroup): void {
     const kind = g.place.kind;
+    const filtering = !!this.filter.trim();
     const head = this.groupsEl.createDiv({ cls: `aos-tl-group is-${kind}${g.folded ? " is-folded" : ""}`, attr: { "data-group": g.key } });
+    // While a search is set every group draws open (groupSidebar), so folding waits until it is cleared.
+    const where = shortenCwd(g.place.dir, env.homedir());
     const fold = head.createEl("button", {
       cls: "aos-tl-fold",
-      attr: { type: "button", "aria-expanded": String(!g.folded), "aria-label": `${g.label}: ${g.folded ? "unfold" : "fold"}`, title: g.place.dir },
+      attr: {
+        type: "button", "aria-expanded": String(!g.folded), "aria-label": `${g.label}: ${g.folded ? "unfold" : "fold"}`,
+        title: filtering ? `${where} · clear the search to fold` : where, ...(filtering ? { "aria-disabled": "true" } : {}),
+      },
     });
     const chevron = fold.createSpan({ cls: "aos-tl-chevron", attr: { "aria-hidden": "true" } });
     setIcon(chevron, g.folded ? "chevron-right" : "chevron-down");
     const placeIcon = fold.createSpan({ cls: "aos-tl-groupicon", attr: { "aria-hidden": "true" } });
     setIcon(placeIcon, icon(kind));
     fold.createSpan({ cls: "aos-tl-grouplabel", text: g.label });
-    fold.addEventListener("click", () => this.actions.toggleFold?.(g.key));
+    fold.addEventListener("click", () => { if (!filtering) this.actions.toggleFold?.(g.key); });
     if (g.folded) {
       const pastCount = g.past.length;
       const text = g.open ? `${g.open} open` : pastCount ? `${pastCount} past` : "";
@@ -154,15 +172,16 @@ export class TermList {
     plus.addEventListener("click", () => this.actions.startIn(g));
     const more = head.createEl("button", { cls: "aos-tl-plus aos-tl-menu", attr: { type: "button", "aria-label": `More for ${g.label}`, title: "More", "aria-haspopup": "menu" } });
     setIcon(more, "ellipsis");
-    more.addEventListener("click", (e) => { e.stopPropagation(); this.menu.open(more, this.groupMenu(g), `${g.label} actions`); });
-    head.addEventListener("contextmenu", (e) => { e.preventDefault(); this.menu.open({ x: e.clientX, y: e.clientY }, this.groupMenu(g), `${g.label} actions`); });
-    fold.addEventListener("keydown", (e) => { if (menuKey(e)) { e.preventDefault(); this.menu.open(fold, this.groupMenu(g), `${g.label} actions`); } });
+    const refind = () => this.groupsEl.querySelector<HTMLElement>(`.aos-tl-group[data-group="${CSS.escape(g.key)}"] .aos-tl-fold`);
+    more.addEventListener("click", (e) => { e.stopPropagation(); this.menu.open(more, this.groupMenu(g), `${g.label} actions`, refind); });
+    head.addEventListener("contextmenu", (e) => { e.preventDefault(); this.menu.open({ x: e.clientX, y: e.clientY }, this.groupMenu(g), `${g.label} actions`, refind); });
+    fold.addEventListener("keydown", (e) => { if (menuKey(e)) { e.preventDefault(); this.menu.open(fold, this.groupMenu(g), `${g.label} actions`, refind); } });
   }
 
   /** A group's menu (code-sidebar D10). */
   private groupMenu(g: SidebarGroup): ListMenuEntry[] {
     const entries: ListMenuEntry[] = [{ id: "new", label: "New terminal here", run: () => this.actions.startIn(g) }];
-    if (this.actions.toggleFold) entries.push({ id: "fold", label: g.folded ? "Unfold" : "Fold", run: () => this.actions.toggleFold?.(g.key) });
+    if (this.actions.toggleFold && !this.filter.trim()) entries.push({ id: "fold", label: g.folded ? "Unfold" : "Fold", run: () => this.actions.toggleFold?.(g.key) });
     if (this.actions.hide) {
       const n = g.past.length;
       entries.push({ id: "hide-past", label: "Hide past sessions here", disabled: !n, title: n ? `Hides ${n} past session${n === 1 ? "" : "s"}: History keeps them` : "No past session here", run: () => this.actions.hide?.(g.past) });
@@ -172,7 +191,8 @@ export class TermList {
     entries.push({ id: "copy", label: "Copy path", run: () => { void navigator.clipboard?.writeText(g.place.dir).then(() => new Notice(`Copied ${g.place.dir}`)); } });
     if (this.actions.closeFolder) {
       entries.push("sep");
-      const label = g.open ? `Close folder and its ${g.open} terminal${g.open === 1 ? "" : "s"}…` : "Close folder";
+      const n = this.actions.folderTerminals?.(g) ?? g.open;
+      const label = n ? `Close folder and its ${n} terminal${n === 1 ? "" : "s"}…` : "Close folder";
       entries.push({ id: "close-folder", label, title: "Takes it out of the list; History keeps its sessions", run: () => this.actions.closeFolder?.(g) });
     }
     return entries;
@@ -277,13 +297,17 @@ export class TermList {
 
   /** A row opens on a click, Enter or Space, and its menu on a right-click or the menu key (code-sidebar D10). */
   private withMenu(el: HTMLElement, title: string, menu: () => ListMenuEntry[], fn: () => void): void {
+    // The list redraws while a menu is open (a title changes): the focus goes back to the same row, found again by its key.
+    const attr = el.hasAttribute("data-session") ? "data-session" : "data-history";
+    const key = el.getAttribute(attr) ?? "";
+    const refind = () => this.groupsEl.querySelector<HTMLElement>(`[${attr}="${CSS.escape(key)}"]`);
     el.addEventListener("click", fn);
     el.addEventListener("keydown", (e) => {
       if (e.target !== el) return;
-      if (menuKey(e)) { e.preventDefault(); this.menu.open(el, menu(), `${title} actions`); return; }
+      if (menuKey(e)) { e.preventDefault(); this.menu.open(el, menu(), `${title} actions`, refind); return; }
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); }
     });
-    el.addEventListener("contextmenu", (e) => { e.preventDefault(); this.menu.open({ x: e.clientX, y: e.clientY }, menu(), `${title} actions`); });
+    el.addEventListener("contextmenu", (e) => { e.preventDefault(); this.menu.open({ x: e.clientX, y: e.clientY }, menu(), `${title} actions`, refind); });
   }
 
   /** "Showing <workspace> only · Show all" while another tab scoped the list (spaces-redesign D12). */

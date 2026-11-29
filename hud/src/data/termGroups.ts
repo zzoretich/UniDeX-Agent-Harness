@@ -1,6 +1,7 @@
-// termGroups.ts — the Term deck's list (spec 2026-10-08-term-agent-deck T1). Pure: terminals grouped by where they run,
-// each group in order of the last launch there (as Sessions orders its workspaces), with the vault, home and other
-// folders last; each row's end state; the filter; and the scope another tab opens Code with (spaces-redesign D12).
+// termGroups.ts — the Term deck's list (spec 2026-10-08-term-agent-deck T1; code-sidebar-folders). Pure: terminals and
+// past conversations grouped by where they run, one group per place, newest activity first; each row's end state; the
+// filter; folds, closed and opened folders and hidden conversations; and the scope another tab opens Code with
+// (spaces-redesign D12).
 import { TERM_HOST_LABEL } from "./terminalLaunch";
 import type { Place, TermHost } from "./terminalLaunch";
 import type { HistoryRow } from "./sessionHistory";
@@ -118,7 +119,7 @@ export type SidebarRow =
   | { kind: "past"; history: HistoryRow };
 /**
  * One place's group (code-sidebar D4): each workspace, Scratch, the vault, home and every other folder. `folded`: the user
- * folded it and no filter is set (D3); `open` and `needs`: its terminals of this app and those that need you, which a
+ * folded it and no filter is set (D3); `open` and `needs`: its running terminals of this app and those that need you, which a
  * folded header still shows; `opened`: the user opened this folder (Open folder…, D8), so it shows with nothing in it.
  */
 export interface SidebarGroup {
@@ -242,13 +243,16 @@ export function groupSidebar(open: TermRowInput[], history: HistoryRow[], o: Sid
   const out: SidebarGroup[] = [];
   for (const [key, g] of by) {
     const live = g.items.filter((i) => i.live).sort((a, b) => b.at - a.at);
-    if (o.closedGroups?.has(key) && !live.length) continue;
-    const rest = g.items.filter((i) => !i.live).sort((a, b) => b.at - a.at);
+    const closed = !!o.closedGroups?.has(key);
+    if (closed && !live.length) continue;
+    // A closed folder a running terminal keeps in the list shows that terminal only, not its past (D7).
+    const rest = closed ? [] : g.items.filter((i) => !i.live).sort((a, b) => b.at - a.at);
     const shown = per + (o.extra?.[key] ?? 0);
     out.push({
       key, label: g.place.label, place: g.place,
       rows: [...live, ...rest.slice(0, shown)].map((i) => i.row), more: Math.max(0, rest.length - shown),
-      folded: !q && !!o.folded?.has(key), open: live.length,
+      folded: !q && !!o.folded?.has(key),
+      open: live.filter((i) => i.row.kind === "open" && i.row.row.end === "running").length,
       needs: live.filter((i) => i.row.kind === "open" && i.row.status.status === "needs").length,
       opened: g.opened,
       past: rest.flatMap((i) => (i.row.kind === "past" ? [i.row.history.key] : i.row.row.sessionId ? [convoKey(i.row.row.host, i.row.row.sessionId)] : [])),

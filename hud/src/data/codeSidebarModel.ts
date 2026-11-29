@@ -12,7 +12,7 @@ import { rowStatus } from "./codeChat";
 import { homePlace, placeOf, vaultPlace, workspacePlace, type Place, type PlaceWorld } from "./terminalLaunch";
 import {
   closeFolderKey, hideSessions, isHidden, openFolderKey, pruneHidden, reopenLive, sanitizeCodeSidebar, toggleFold, unfold,
-  unhideSession, type CodeSidebarChoice,
+  unhideSession, unhideSessions, type CodeSidebarChoice,
 } from "./codeSidebarState";
 
 /** A group key back to its place (code-sidebar D8, D11): a workspace's (null once it is gone), the vault, home, or a
@@ -152,15 +152,23 @@ export class CodeSidebarModel {
     this.change((c) => closeFolderKey(c, key));
   }
 
-  /** Opens a place's folder (D8), which reopens it when it was closed; returns its group key. */
+  /** Opens a place's folder (D8), which reopens it when it was closed; returns its group key. A scope to another
+   *  workspace goes, so the folder shows. */
   openPlace(p: Place): string {
     const key = groupKey(p);
+    if (this.scope && this.scope.key !== key) this.scope = null;
     this.change((c) => openFolderKey(c, key));
     return key;
   }
 
   /** Reopens a closed folder by its key (Open folder ▸ Closed folders): it stays in the list, as an opened one. */
-  reopen(key: string): void { this.change((c) => openFolderKey(c, key)); }
+  reopen(key: string): void {
+    if (this.scope && this.scope.key !== key) this.scope = null;
+    this.change((c) => openFolderKey(c, key));
+  }
+
+  /** The keys of the groups the list holds with no scope and no search: what Open folder… leaves out. */
+  listedKeys(): Set<string> { return new Set(this.groupsFor("", null).map((g) => g.key)); }
 
   /** What History's Hidden marks depend on, so it redraws when they change (D6). */
   hiddenSig(): string { return this.state().hidden.map((h) => `${h.key}@${h.at}`).join(","); }
@@ -177,20 +185,9 @@ export class CodeSidebarModel {
   /** The sidebar's groups now: the terminals, and (with the Code chat on) the conversations closed here and past ones,
    *  as the remembered state folds, closes, opens and hides them. A scoped workspace shows even when it is closed. */
   build(): SidebarGroup[] {
-    const inputs = this.rowInputs();
-    this.lastInputs = new Map(inputs.map((r) => [r.id, r]));
-    const on = this.plugin.codeFeeds?.on() ?? false;
     const filter = this.host.filter();
-    const st = this.state();
-    const w = this.world();
-    const groups = groupSidebar(inputs, on ? this.hist?.rows() ?? [] : [], {
-      now: Date.now(), filter, closed: on ? this.plugin.codeFeeds?.closedConvs.list() ?? [] : [], extra: this.extra,
-      folded: new Set(st.folded),
-      closedGroups: new Set(st.closed.filter((k) => k !== this.scope?.key)),
-      opened: st.opened.flatMap((k) => { const p = placeForKey(k, w); return p ? [p] : []; }),
-      hidden: (key, lastAt) => isHidden(st, key, lastAt),
-    });
     const scope = this.scope;
+    const groups = this.groupsFor(filter, scope);
     if (!scope) return groups;
     const only = groups.filter((g) => g.key === scope.key);
     // A scoped workspace with nothing running keeps its group, so its + and Open workspace still show.
@@ -198,11 +195,32 @@ export class CodeSidebarModel {
     return only;
   }
 
-  /** The groups, rebuilt and kept (what the list draws). A closed folder with a terminal of this app in it is open
-   *  again first (D7). */
+  /** groupSidebar over the terminals, the closed and past conversations and the remembered state, for `filter` and
+   *  `scope` (a scoped workspace shows even when it is closed). */
+  private groupsFor(filter: string, scope: TermScope | null): SidebarGroup[] {
+    const inputs = this.rowInputs();
+    this.lastInputs = new Map(inputs.map((r) => [r.id, r]));
+    const on = this.plugin.codeFeeds?.on() ?? false;
+    const st = this.state();
+    const w = this.world();
+    return groupSidebar(inputs, on ? this.hist?.rows() ?? [] : [], {
+      now: Date.now(), filter, closed: on ? this.plugin.codeFeeds?.closedConvs.list() ?? [] : [], extra: this.extra,
+      folded: new Set(st.folded),
+      closedGroups: new Set(st.closed.filter((k) => k !== scope?.key)),
+      opened: st.opened.flatMap((k) => { const p = placeForKey(k, w); return p ? [p] : []; }),
+      hidden: (key, lastAt) => isHidden(st, key, lastAt),
+    });
+  }
+
+  /** The groups, rebuilt and kept (what the list draws). First, a closed folder a launch started a terminal in is open
+   *  again (D7: an empty Code tab's own shell, which has no recorded place, does not count), and a hidden conversation
+   *  a terminal of this app is in is shown again (D6). */
   rebuild(): SidebarGroup[] {
     const cur = this.state();
-    const next = reopenLive(cur, new Set(this.plugin.terminalPool.list().map((s) => groupKey(this.placeOfSession(s)))));
+    const pool = this.plugin.terminalPool.list();
+    const placed = new Set(pool.flatMap((s) => (s.meta.place ? [groupKey(s.meta.place)] : [])));
+    const inConvs = new Set(pool.flatMap((s) => { const id = this.conversationOf(s); return id && s.meta.host !== "shell" ? [`${s.meta.host}:${id.toLowerCase()}`] : []; }));
+    const next = unhideSessions(reopenLive(cur, placed), inConvs);
     if (next !== cur) this.save(next, false);
     this.groups = this.build();
     return this.groups;

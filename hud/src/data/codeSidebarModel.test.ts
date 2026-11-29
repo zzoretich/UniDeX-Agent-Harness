@@ -115,3 +115,30 @@ test("placeForKey turns each key form back into its place; a workspace that is g
   assert.deepEqual(placeForKey("dir:/opt/app", WORLD), { kind: "other", label: "app", dir: "/opt/app" });
   assert.equal(placeForKey("junk", WORLD), null);
 });
+
+test("a terminal with no recorded place (an empty Code tab's own shell) does not reopen its closed folder (code-sidebar D7)", () => {
+  const m = model([ws("kite")], { closed: ["ws:kite"] });
+  (m.fake.terminalPool.list()[0] as { meta: { place: Place | null } }).meta.place = null;
+  m.rebuild();
+  assert.deepEqual(m.fake.settings.codeSidebar.closed, ["ws:kite"]);
+  assert.equal(m.fake.saves, 0);
+});
+
+test("a hidden conversation a terminal of this app is in is shown again (code-sidebar D6)", () => {
+  const m = model([ws("kite")], { hidden: [{ key: "claude:abc", at: new Date().toISOString() }, { key: "codex:keep", at: new Date().toISOString() }] });
+  const s = m.fake.terminalPool.list()[0] as { meta: { host: string; sessionId: string | null } };
+  s.meta.host = "claude";
+  s.meta.sessionId = "ABC";
+  m.rebuild();
+  assert.deepEqual(m.fake.settings.codeSidebar.hidden.map((h) => h.key), ["codex:keep"]);
+});
+
+test("Open folder drops a scope on another workspace; listedKeys ignores the scope and the search", () => {
+  const m = model([ws("kite"), ws("harbor")]);
+  m.scope = scopeOf(ws("kite"));
+  assert.deepEqual(m.build().map((g) => g.key), ["ws:kite"]);
+  assert.deepEqual([...m.listedKeys()].sort(), ["ws:harbor", "ws:kite"]);
+  m.openPlace({ kind: "other", label: "x", dir: "/opt/x" });
+  assert.equal(m.scope, null);
+  assert.deepEqual(m.build().map((g) => g.key).sort(), ["dir:/opt/x", "ws:harbor", "ws:kite"]);
+});

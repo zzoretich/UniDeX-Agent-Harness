@@ -2,7 +2,8 @@
 // folders closed and opened (group keys, termGroups.groupKey: `ws:<name>`, `vault`, `home`, `dir:<abs path>`), and the
 // past sessions hidden (`<host>:<id lowercased>`, as HistoryRow.key, with when). It lives in the HUD's settings, so per
 // Mac and never in the vault. Pure: settings hold any shape a hand edit left, so every read goes through
-// sanitizeCodeSidebar, and every change returns a new object (or the same one when nothing changed).
+// sanitizeCodeSidebar, and every change returns a new object; the ops marked so return the same one when nothing changed,
+// which callers use to skip a save.
 
 export interface HiddenSession {
   /** `<host>:<id lowercased>`. */
@@ -73,8 +74,16 @@ export function hideSessions(c: CodeSidebarChoice, keys: readonly string[], now:
   return { ...c, hidden: [...fresh.map((key) => ({ key, at })), ...kept].slice(0, SIDEBAR_LIST_MAX) };
 }
 
+/** The same object when it was not hidden. */
 export function unhideSession(c: CodeSidebarChoice, key: string): CodeSidebarChoice {
   return c.hidden.some((h) => h.key === key) ? { ...c, hidden: c.hidden.filter((h) => h.key !== key) } : c;
+}
+
+/** Unhides every session in `keys` (a terminal of this app opened them, code-sidebar D6); the same object when none was
+ *  hidden. */
+export function unhideSessions(c: CodeSidebarChoice, keys: ReadonlySet<string>): CodeSidebarChoice {
+  const hidden = c.hidden.filter((h) => !keys.has(h.key));
+  return hidden.length === c.hidden.length ? c : { ...c, hidden };
 }
 
 /** Closes a folder (code-sidebar D7): it is no longer opened or folded. */

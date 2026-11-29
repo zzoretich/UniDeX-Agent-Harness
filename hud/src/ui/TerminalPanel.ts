@@ -198,7 +198,7 @@ export class TerminalPanel {
       this.list = new TermList(aside, {
         select: (id) => this.activate(id),
         close: (id) => this.closeSession(id),
-        startIn: (g) => this.startIn(g.place ?? vaultPlace(this.model.world()), "quick"),
+        startIn: (g) => this.startIn(g.place, "quick"),
         clearEnded: () => { for (const s of this.plugin.terminalPool.list()) if (s.isExited) this.plugin.terminalPool.remove(s.id); },
         openWorkspace: this.opts.openWorkspace ? (name) => this.opts.openWorkspace?.(name) : undefined,
         clearScope: () => { this.model.scope = null; this.renderTabs(); },
@@ -206,12 +206,13 @@ export class TerminalPanel {
         openPast: (h) => this.stage.showPast({ key: h.key, host: h.host, id: h.id, title: h.title, place: h.place, resume: h.resume }),
         openClosed: (r) => { if (r.sessionId && r.host !== "shell") this.stage.showPast({ key: `closed:${r.host}:${r.sessionId}`, host: r.host, id: r.sessionId, title: r.title, place: r.place, resume: { state: "on", place: r.place, hint: "" } }); },
         showMore: (key) => { this.model.extra[key] = (this.model.extra[key] ?? 0) + 10; this.renderTabs(); },
-        // A toggle, as its aria-pressed says: open, the focus goes to History's filter; pressed again, History closes.
         toggleFold: (key) => this.model.toggleFold(key),
         hide: (keys) => this.model.hide(keys),
         resumePast: (h) => void this.resumeHistory(h),
         resumeClosed: (r) => { if (r.sessionId && r.host !== "shell") this.startIn(r.place, r.host, { id: r.sessionId }); },
         closeFolder: (g) => this.closeFolder(g),
+        folderTerminals: (g) => this.folderSessions(g).length,
+        // A toggle, as its aria-pressed says: open, the focus goes to History's filter; pressed again, History closes.
         allHistory: this.opts.openHistory ? () => {
           if (this.stage.historyShown()) { this.closeHistory(); return; }
           this.opts.openHistory?.();
@@ -345,6 +346,7 @@ export class TerminalPanel {
   }
 
   unmount(): void {
+    this.list?.menu.close(false);
     // The host is shared (the Workbench's content area): take back the classes mount() put on it.
     this.host?.removeClass("aos-term", "aos-term-fullpane", "aos-term-deck");
     this.computer?.destroy();
@@ -579,7 +581,7 @@ export class TerminalPanel {
    */
   private closeFolder(g: SidebarGroup): void {
     const pool = this.plugin.terminalPool;
-    const sessions = pool.list().filter((s) => groupKey(this.model.placeOfSession(s)) === g.key);
+    const sessions = this.folderSessions(g);
     const running = sessions.filter((s) => s.meta.host !== "shell" && !s.isExited);
     const go = (): void => {
       for (const s of sessions) pool.remove(s.id);
@@ -593,6 +595,11 @@ export class TerminalPanel {
     }).open();
   }
 
+  /** Every terminal of this app in a group, whatever the search shows. */
+  private folderSessions(g: SidebarGroup): TerminalSession[] {
+    return this.plugin.terminalPool.list().filter((s) => groupKey(this.model.placeOfSession(s)) === g.key);
+  }
+
   /** Open folder… (code-sidebar D8): Choose folder… (the app's folder dialog), the places not in the list, and the
    *  closed folders to reopen. */
   private openFolderMenu(anchor: HTMLElement): void {
@@ -600,17 +607,17 @@ export class TerminalPanel {
     if (!list) return;
     const w = this.model.world();
     const closed = this.model.closedPlaces();
-    const taken = new Set([...this.model.groups.map((g) => g.key), ...closed.map((c) => c.key)]);
+    const taken = new Set([...this.model.listedKeys(), ...closed.map((c) => c.key)]);
     const entries: ListMenuEntry[] = [];
     if (hudHost().code?.chooseFolder) entries.push({ id: "choose", label: "Choose folder…", title: "Pick any folder on this Mac", run: () => void this.chooseFolder() });
     const places = [vaultPlace(w), homePlace(w), ...w.workspaces.map((n) => workspacePlace(n, w))].filter((p) => !taken.has(groupKey(p)));
     if (places.length) {
       entries.push({ header: "Not in the list" });
-      for (const p of places) entries.push({ id: `open:${groupKey(p)}`, label: p.label, title: p.dir, run: () => this.model.openPlace(p) });
+      for (const p of places) entries.push({ id: `open:${groupKey(p)}`, label: p.label, title: p.dir, run: () => { this.list?.clearFilter(); this.model.openPlace(p); } });
     }
     if (closed.length) {
       entries.push({ header: "Closed folders" });
-      for (const c of closed) entries.push({ id: `reopen:${c.key}`, label: c.label, title: `Reopen ${c.place.dir}`, run: () => this.model.reopen(c.key) });
+      for (const c of closed) entries.push({ id: `reopen:${c.key}`, label: c.label, title: `Reopen ${c.place.dir}`, run: () => { this.list?.clearFilter(); this.model.reopen(c.key); } });
     }
     if (!entries.length) entries.push({ id: "none", label: "Every folder is in the list", disabled: true, run: () => {} });
     list.menu.open(anchor, entries, "Open folder");
@@ -626,6 +633,7 @@ export class TerminalPanel {
     const dir = r.data.path;
     if (!dir) return;
     const place = placeOf(dir, this.model.world());
+    this.list?.clearFilter();
     this.model.openPlace(place);
     if (path.resolve(place.dir) !== path.resolve(dir)) new Notice(`${path.basename(dir) || dir} is in ${place.label}: its group is in the list`);
   }
