@@ -5,6 +5,7 @@
 
 import type { HostSessionAccess, HostSessionHost } from "./host";
 import { DEFAULT_TOUR_STATE, type TourState } from "./tour/state";
+import type { CodeSidebarChoice } from "./data/codeSidebarState";
 
 /** One value per agent host. */
 export interface PerHost<T> { claude: T; codex: T }
@@ -97,6 +98,9 @@ export interface AgenticOSSettings {
   agentWorkspace: AgentWorkspaceChoice;
   // The Computer pane (agent-computer D4): read through computerPaneStart, written through rememberComputerPane
   computerPane: ComputerPaneChoice;
+  // Code's sidebar (code-sidebar D11): folded, closed and opened groups and hidden sessions; read through
+  // sanitizeCodeSidebar (data/codeSidebarState.ts), written by CodeSidebarModel
+  codeSidebar: CodeSidebarChoice;
 }
 
 /** Keys data.json may still hold from earlier versions; loadSettings prunes them (the two HUD-only toggles, D10). */
@@ -126,6 +130,7 @@ export const DEFAULT_SETTINGS: AgenticOSSettings = {
   files: { view: "icons", sort: { key: "name", desc: false }, preview: false, favorites: null, recents: [], updateLinks: true },
   agentWorkspace: { node: null, items: "list" },
   computerPane: {},
+  codeSidebar: { folded: [], closed: [], opened: [], hidden: [] },
 };
 
 // ── remembered choices (U12) ──
