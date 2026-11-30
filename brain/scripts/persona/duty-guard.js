@@ -738,9 +738,12 @@ function ledgerMoved(dir, manifest, vault) {
  * path a running duty changed. Then write() runs, and every live snapshot of `vault` in <home>/agenticos-duty-guard/
  * records the new state of exactly those paths (the ledger as it is now), so its check keeps them. What a duty writes
  * anywhere else is restored as before. `home` defaults to the config home of `env` over this process's (a caller's env
- * may name only some variables). → write()'s result.
+ * may name only some variables). A headless caller (AOS_HEADLESS=1 in `env` or this process's: a duty, an agent turn,
+ * running `aos team init` say) is never the user: its write runs unrecorded, and a check still restores it as the run's.
+ * → write()'s result.
  */
 function accept({ vault, home, env = {}, paths = [], notify }, write) {
+  if (env.AOS_HEADLESS === '1' || process.env.AOS_HEADLESS === '1') return write();
   const root = path.join(home || configHome({ ...process.env, ...env }), 'agenticos-duty-guard');
   const vaults = [path.resolve(vault)];
   try { vaults.push(fs.realpathSync(vault)); } catch { /* not there */ }

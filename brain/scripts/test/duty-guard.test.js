@@ -490,3 +490,14 @@ test('the ledger: a line appended through accept() while snapshots run survives 
   G.check({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW, notify: () => {} });
   assert.ok(!fs.readFileSync(ledger, 'utf8').includes('forged'));
 });
+
+test('a headless caller is never the user: accept() runs its write unrecorded, so the check still restores it (A7)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW });
+  G.accept({ vault: v, home: path.dirname(root), env: { AOS_HEADLESS: '1' }, paths: [identity] }, () => fs.writeFileSync(identity, '# Atlas, by a run\n'));
+  const r = G.check({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => x.path), ['persona/IDENTITY.md']);
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n');
+});

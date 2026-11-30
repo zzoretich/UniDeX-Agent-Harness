@@ -360,7 +360,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   folders; a mirror or a source a running turn changed refuses the whole sync, so a mirror never carries the turn's
   change past its check), the skills `aos init` and `aos upgrade` generate in Codex's skill folder (direct mode), every
   `TEAM.md` write (`aos team new`, `init`, `set`, `pause`, `member`), and the Proposals tab's approve, reject and undo
-  (the files and the ledger line). Not routed, so a check that runs meanwhile still moves them aside (its folder keeps
+  (the files and the ledger line). A headless caller (a duty or agent turn running one of these) is never the user: its
+  write is not recorded, so the check still restores it. Not routed, so a check that runs meanwhile still moves them aside (its folder keeps
   them, `STATE.md` is flagged): feedback rules written by `/feedback`, the feedback-drafts review, the Brain hub's
   memory edits, merges and fixes, and session-end extraction (many entry points, and extraction runs at session end, not
   as a user command); `aos persona` setup and its interview (`IDENTITY.md`, `PLAYBOOK.md`, duties and routines, written
