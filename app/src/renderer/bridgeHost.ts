@@ -274,6 +274,8 @@ export function createBridgeHost(aos: AosBridge, info: BootInfo): BridgeHost {
     git: (req) => settle(aos.code.git(req)),
     // The composer's images (code-chat C7): main checks them and picks the path, only while the Code chat surface is on.
     saveImage: (req) => settle(aos.code.saveImage(req)),
+    // Open folder… (code-sidebar D9): the folder dialog; the page passes nothing.
+    chooseFolder: () => settle(aos.code.chooseFolder()),
   };
 
   const proposals: HostProposals = {

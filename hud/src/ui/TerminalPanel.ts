@@ -22,7 +22,9 @@ import type { LaunchNote } from "../data/terminalLauncher";
 import { listen } from "../data/listen";
 import { TERMINAL_FONT, currentTheme, onThemeChange, xtermTheme } from "./theme";
 import { NewTerminalMenu, type NewTerminalActions } from "./NewTerminalMenu";
-import { Notice } from "obsidian";
+import { Notice, setIcon } from "obsidian";
+import * as path from "path";
+import type { ListMenuEntry } from "./CodeListMenu";
 import { HISTORY_KEY, TermList } from "./TermList";
 import { TermComposer } from "./TermComposer";
 import { TermFind } from "./TermFind";
@@ -31,11 +33,11 @@ import { hudHost } from "../host";
 import { openWebLink } from "./openWebLink";
 import { sessionForLink } from "../data/linkRoute";
 import { ConfirmModal } from "./ConfirmModal";
-import { groupKey, scopeOf, stepRow } from "../data/termGroups";
+import { groupKey, scopeOf, stepRow, type SidebarGroup } from "../data/termGroups";
 import type { HistoryRow } from "../data/sessionHistory";
 import { restartKeepingOld, HandOverFailed, HAND_OVER_KEPT } from "../data/terminalRestart";
 import { CodeSidebarModel } from "../data/codeSidebarModel";
-import { vaultPlace, workspacePlace, type Place, type TermAccess } from "../data/terminalLaunch";
+import { homePlace, placeOf, vaultPlace, workspacePlace, type Place, type TermAccess } from "../data/terminalLaunch";
 import { ComputerPane } from "./ComputerPane";
 import { describeChanged, type Described } from "../data/describeSessions";
 import { codeSession, storeFor, type ComputerStore, type RowMarks } from "../data/computerStore";
@@ -145,6 +147,9 @@ export class TerminalPanel {
       history: () => this.model.history(),
       resume: (r) => void this.resumeHistory(r),
       close: () => this.closeHistory(),
+      hidden: (r) => this.model.isHiddenRow(r),
+      unhide: (r) => this.model.unhide(r.key),
+      hiddenSig: () => this.model.hiddenSig(),
     });
     this.panes = new CodePanes({
       activeSession: () => (this.stage.covered() ? undefined : this.activeSession()),
@@ -177,7 +182,15 @@ export class TerminalPanel {
     if (this.opts.deck) {
       host.addClass("aos-term-deck");
       const aside = host.createDiv({ cls: "aos-tl" });
-      aside.createDiv({ cls: "aos-tl-head" }).createSpan({ cls: "aos-term-title", text: "Code" });
+      const head = aside.createDiv({ cls: "aos-tl-head" });
+      head.createSpan({ cls: "aos-term-title", text: "Code" });
+      // Open folder… (code-sidebar D8): a folder joins the list even with nothing in it.
+      const openFolder = head.createEl("button", {
+        cls: "aos-tl-openfolder",
+        attr: { type: "button", "aria-label": "Open folder…", title: "Open folder…: add a folder to this list, or reopen a closed one", "aria-haspopup": "menu", "data-tour": "code-folders" },
+      });
+      setIcon(openFolder, "folder-plus");
+      openFolder.addEventListener("click", () => this.openFolderMenu(openFolder));
       if (this.opts.launch) {
         this.newMenu = new NewTerminalMenu(aside.createDiv({ cls: "aos-tl-new" }), this.plugin.termLauncher, this.opts.launch, true);
         this.newMenu.el.addClass("is-left");
@@ -185,7 +198,7 @@ export class TerminalPanel {
       this.list = new TermList(aside, {
         select: (id) => this.activate(id),
         close: (id) => this.closeSession(id),
-        startIn: (g) => this.startIn(g.place ?? vaultPlace(this.model.world()), "quick"),
+        startIn: (g) => this.startIn(g.place, "quick"),
         clearEnded: () => { for (const s of this.plugin.terminalPool.list()) if (s.isExited) this.plugin.terminalPool.remove(s.id); },
         openWorkspace: this.opts.openWorkspace ? (name) => this.opts.openWorkspace?.(name) : undefined,
         clearScope: () => { this.model.scope = null; this.renderTabs(); },
@@ -193,6 +206,12 @@ export class TerminalPanel {
         openPast: (h) => this.stage.showPast({ key: h.key, host: h.host, id: h.id, title: h.title, place: h.place, resume: h.resume }),
         openClosed: (r) => { if (r.sessionId && r.host !== "shell") this.stage.showPast({ key: `closed:${r.host}:${r.sessionId}`, host: r.host, id: r.sessionId, title: r.title, place: r.place, resume: { state: "on", place: r.place, hint: "" } }); },
         showMore: (key) => { this.model.extra[key] = (this.model.extra[key] ?? 0) + 10; this.renderTabs(); },
+        toggleFold: (key) => this.model.toggleFold(key),
+        hide: (keys) => this.model.hide(keys),
+        resumePast: (h) => void this.resumeHistory(h),
+        resumeClosed: (r) => { if (r.sessionId && r.host !== "shell") this.startIn(r.place, r.host, { id: r.sessionId }); },
+        closeFolder: (g) => this.closeFolder(g),
+        folderTerminals: (g) => this.folderSessions(g).length,
         // A toggle, as its aria-pressed says: open, the focus goes to History's filter; pressed again, History closes.
         allHistory: this.opts.openHistory ? () => {
           if (this.stage.historyShown()) { this.closeHistory(); return; }
@@ -313,6 +332,9 @@ export class TerminalPanel {
         if (!this.host || !id || id === this.activeId) return;
         this.stage.clearPast();
         this.activeId = id;
+        // A launch selects its terminal through the pool: its group unfolds too (code-sidebar D3).
+        const sel = pool.get(id);
+        if (sel) this.model.unfoldFor(sel);
         this.renderTabs();
         this.ensureBindingForActive();
       },
@@ -324,6 +346,7 @@ export class TerminalPanel {
   }
 
   unmount(): void {
+    this.list?.menu.close(false);
     // The host is shared (the Workbench's content area): take back the classes mount() put on it.
     this.host?.removeClass("aos-term", "aos-term-fullpane", "aos-term-deck");
     this.computer?.destroy();
@@ -415,9 +438,12 @@ export class TerminalPanel {
 
   /** Makes a pool session the visible one — also for a session created outside the panel (WorkbenchView.runInTerm). */
   activate(id: string): void {
-    if (!this.plugin.terminalPool.get(id)) return;
+    const s = this.plugin.terminalPool.get(id);
+    if (!s) return;
     this.stage.clearPast();
     this.activeId = id;
+    // The selected row is never inside a folded group (code-sidebar D3).
+    this.model.unfoldFor(s);
     this.plugin.terminalPool.select(id);
     this.renderTabs();
     this.ensureBindingForActive();
@@ -546,6 +572,70 @@ export class TerminalPanel {
     }
     this.noteEl = el;
     this.noteTimer = window.setTimeout(() => { el.detach(); this.noteTimer = null; }, STARTED_MS);
+  }
+
+  /**
+   * Close folder (code-sidebar D7): ends every terminal of this app in the group, asking once when an agent still runs
+   * among them (shells and ended ones close as × closes them), then the folder leaves the list; History keeps its
+   * sessions. Its terminals come from the pool, not the drawn rows, so a filter or a fold hides none from it.
+   */
+  private closeFolder(g: SidebarGroup): void {
+    const pool = this.plugin.terminalPool;
+    const sessions = this.folderSessions(g);
+    const running = sessions.filter((s) => s.meta.host !== "shell" && !s.isExited);
+    const go = (): void => {
+      for (const s of sessions) pool.remove(s.id);
+      this.model.closeFolder(g.key);
+    };
+    if (!running.length) { go(); return; }
+    const n = sessions.length;
+    const agents = running.length === 1 ? "an agent is" : `${running.length} agents are`;
+    new ConfirmModal(this.plugin.app, `Close ${g.label}?`, `This ends its ${n} terminal${n === 1 ? "" : "s"}, and ${agents} still running. History keeps the sessions.`, "Close", (ok) => {
+      if (ok) go();
+    }).open();
+  }
+
+  /** Every terminal of this app in a group, whatever the search shows. */
+  private folderSessions(g: SidebarGroup): TerminalSession[] {
+    return this.plugin.terminalPool.list().filter((s) => groupKey(this.model.placeOfSession(s)) === g.key);
+  }
+
+  /** Open folder… (code-sidebar D8): Choose folder… (the app's folder dialog), the places not in the list, and the
+   *  closed folders to reopen. */
+  private openFolderMenu(anchor: HTMLElement): void {
+    const list = this.list;
+    if (!list) return;
+    const w = this.model.world();
+    const closed = this.model.closedPlaces();
+    const taken = new Set([...this.model.listedKeys(), ...closed.map((c) => c.key)]);
+    const entries: ListMenuEntry[] = [];
+    if (hudHost().code?.chooseFolder) entries.push({ id: "choose", label: "Choose folder…", title: "Pick any folder on this Mac", run: () => void this.chooseFolder() });
+    const places = [vaultPlace(w), homePlace(w), ...w.workspaces.map((n) => workspacePlace(n, w))].filter((p) => !taken.has(groupKey(p)));
+    if (places.length) {
+      entries.push({ header: "Not in the list" });
+      for (const p of places) entries.push({ id: `open:${groupKey(p)}`, label: p.label, title: p.dir, run: () => { this.list?.clearFilter(); this.model.openPlace(p); } });
+    }
+    if (closed.length) {
+      entries.push({ header: "Closed folders" });
+      for (const c of closed) entries.push({ id: `reopen:${c.key}`, label: c.label, title: `Reopen ${c.place.dir}`, run: () => { this.list?.clearFilter(); this.model.reopen(c.key); } });
+    }
+    if (!entries.length) entries.push({ id: "none", label: "Every folder is in the list", disabled: true, run: () => {} });
+    list.menu.open(anchor, entries, "Open folder");
+  }
+
+  /** Choose folder…: the app's folder dialog; Cancel changes nothing. A folder inside the vault or a workspace opens the
+   *  group its sessions land in, and a notice says which (code-sidebar D8). */
+  private async chooseFolder(): Promise<void> {
+    const pick = hudHost().code?.chooseFolder;
+    if (!pick) return;
+    const r = await pick();
+    if (!r.ok) { new Notice(`The folder dialog did not open: ${r.error}`); return; }
+    const dir = r.data.path;
+    if (!dir) return;
+    const place = placeOf(dir, this.model.world());
+    this.list?.clearFilter();
+    this.model.openPlace(place);
+    if (path.resolve(place.dir) !== path.resolve(dir)) new Notice(`${path.basename(dir) || dir} is in ${place.label}: its group is in the list`);
   }
 
   private closeSession(id: string): void {

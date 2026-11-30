@@ -2,6 +2,17 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2.10.0",
+      "entries": [
+        {
+          "id": "code-folders",
+          "title": "Fold, open and close folders in Code",
+          "body": "Code's list has a group for every folder: each workspace, the vault, home and any other folder. Click a group's name to fold it, or use **Open folder…** to add a folder and a group's ⋯ to close one. A past session's **×** hides it until it moves again, **Resume** reopens it in one click, and right-click opens a menu. History keeps every session.",
+          "steps": ["code.list", "code.folders"]
+        }
+      ]
+    },
+    {
       "version": "2.9.1",
       "entries": []
     },

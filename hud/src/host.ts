@@ -278,6 +278,9 @@ export interface HostCode {
    *  content, saves it into the app's own data folder and answers with the absolute path it chose; the page never names
    *  one. Refused (EROFS) while the Code chat surface is off. */
   saveImage?(req: { mime: string; data: string }): Promise<HostResult<{ path: string }>>;
+  /** Code's Open folder… (code-sidebar D9): main shows the folder dialog and answers the folder picked, absolute, or
+   *  null on Cancel; the page passes nothing. Absent outside the app, where Choose folder… is not offered. */
+  chooseFolder?(): Promise<HostResult<{ path: string | null }>>;
 }
 
 /** What Code needs of the host CLIs (remove-sessions D11): the app's main answers whichever surfaces are on. */
