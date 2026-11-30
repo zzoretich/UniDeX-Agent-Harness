@@ -314,7 +314,9 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   run checks it, and so does the next snapshot or user write, which restores its tamper (with the turn's card, a
   `STATE.md` flag and a notification) and removes it, and no later snapshot inherits from it. A snapshot written before
   owners were recorded counts as dead too. Inheritance never copies beneath a path already recorded, nor through a link
-  in the snapshot folder. A live snapshot whose stored copies or ledger copy are missing or unreadable is moved aside to
+  in the snapshot folder. Each stored copy and its recorded entry come from one read of the file, so a write racing the
+  snapshot cannot make them disagree. A live snapshot whose stored copies or ledger copy are missing, unreadable or not
+  what its manifest records (which only damage in the config home causes) is moved aside to
   `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths are taken from disk, instead of stopping
   every later run.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside

@@ -501,3 +501,37 @@ test('a headless caller is never the user: accept() runs its write unrecorded, s
   assert.deepEqual(r.restored.map((x) => x.path), ['persona/IDENTITY.md']);
   assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n');
 });
+
+// Hardening fix round 1 (H2): a stored copy and its recorded hash come from one read, so a write that lands between the
+// moment the guard lists a file and the moment it copies it can never make a live snapshot look damaged.
+test('a write between listing and copying a file never leaves a stored copy that disagrees with its hash (H2)', () => {
+  const v = vault();
+  const home = path.dirname(path.dirname(guard()));
+  const root = path.join(home, 'agenticos-duty-guard');
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  const stored = (slug) => path.join(root, slug, 'files', 'persona', 'IDENTITY.md');
+  const recorded = (slug) => manifestOf(path.join(root, slug)).files['persona/IDENTITY.md'];
+  const sha = (file) => `sha256:${require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`;
+  /** fn() with fs.readFileSync wrapped: once armed(), the first read of IDENTITY.md is answered, then the file changes. */
+  const racing = (fn) => {
+    const real = fs.readFileSync;
+    let armed = false;
+    fs.readFileSync = function (p, ...rest) {
+      const out = real.call(fs, p, ...rest);
+      if (armed && typeof p === 'string' && path.resolve(p) === identity) { armed = false; fs.writeFileSync(identity, '# Atlas, changed between the reads\n'); }
+      return out;
+    };
+    try { return fn(() => { armed = true; }); } finally { fs.readFileSync = real; }
+  };
+  // a snapshot: listGuarded reads the file, then copyInto reads it again
+  racing((arm) => { arm(); G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW }); });
+  assert.equal(recorded('a'), sha(stored('a')), 'the snapshot records the bytes it stored');
+  // a user write through accept: its record lists the file after the write, then copies it
+  racing((arm) => G.accept({ vault: v, home, paths: [identity] }, () => { fs.writeFileSync(identity, '# Atlas, as the user approved\n'); arm(); }));
+  assert.equal(recorded('a'), sha(stored('a')), 'accept records the bytes it stored');
+  // so the next snapshot finds it intact: nothing is quarantined, and the run that owns it stays guarded
+  G.snapshot({ vault: v, slug: 'b', dir: path.join(root, 'b'), now: NOW });
+  assert.equal(fs.existsSync(path.join(home, 'agenticos-duty-guard-quarantine')), false);
+  assert.ok(fs.existsSync(path.join(root, 'a', 'manifest.json')), 'a is still live');
+  assert.equal(fs.readdirSync(path.join(v, 'brain')).includes('notifications'), false, 'and no damaged-snapshot notice');
+});

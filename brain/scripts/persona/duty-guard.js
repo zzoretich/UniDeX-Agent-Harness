@@ -28,8 +28,9 @@
  *        copy). So no check puts back a change a run made before a later snapshot, after another check undid it.
  *        Every snapshot of the vault is settled first: one whose owner is gone (or that names none: written before owners
  *        were) is dead, so it is checked as its run's own check would have been and never inherited from; one whose stored
- *        copies or ledger are missing or unreadable is quarantined (moved to <config home>/agenticos-duty-guard-quarantine/,
- *        a notice posted) and its paths are taken from disk.
+ *        copies or ledger are missing, unreadable or not what its manifest records (each copy and its entry come from one
+ *        read, so only damage in the config home does that) is quarantined (moved to
+ *        <config home>/agenticos-duty-guard-quarantine/, a notice posted) and its paths are taken from disk.
  *   node duty-guard.js check <slug> [--keep <dir>]
  *        after the duty: every added, changed or removed guarded file is restored and the duty's version kept under
  *        <dir>/guard-<slug>-<stamp>/ (default <vault>/persona/journal/logs); ledger.jsonl keeps the lines it had plus
@@ -233,7 +234,8 @@ function copyEntry(fromRoot, toRoot, rel) {
 }
 
 /** copyEntry into a snapshot folder (`toRoot`), never following a link there: a parent that is not a real folder is
- *  refused, a file is created anew with O_NOFOLLOW (its mode kept), and a link is made as a link. */
+ *  refused, a file is created anew with O_NOFOLLOW (its mode kept), and a link is made as a link. The source is read once,
+ *  and what was written is what the caller records: → 'sha256:<hex>' of the bytes stored, or 'link:<target>'. */
 function copyInto(fromRoot, toRoot, rel) {
   const parts = rel.split('/');
   fs.mkdirSync(toRoot, { recursive: true });
@@ -248,9 +250,11 @@ function copyInto(fromRoot, toRoot, rel) {
   const src = path.join(fromRoot, ...parts);
   const dst = path.join(dir, parts[parts.length - 1]);
   const st = fs.lstatSync(src);
-  if (st.isSymbolicLink()) { fs.symlinkSync(fs.readlinkSync(src), dst); return; }
+  if (st.isSymbolicLink()) { const target = fs.readlinkSync(src); fs.symlinkSync(target, dst); return `link:${target}`; }
+  const bytes = fs.readFileSync(src);
   const fd = fs.openSync(dst, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), st.mode & 0o777);
-  try { fs.writeFileSync(fd, fs.readFileSync(src)); } finally { fs.closeSync(fd); }
+  try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
+  return `sha256:${sha(bytes)}`;
 }
 
 /** User-owned instruction roots, only when the installed config identifies this vault. */
@@ -378,9 +382,10 @@ function snapshot({ vault, slug, dir = guardDir(slug), now = new Date(), hostRoo
 /**
  * A new snapshot's record of one scope: each path as `disk` has it, unless a live snapshot taken before this one recorded
  * it otherwise; then as the oldest such one did (its stored copy, or absent). Each recorded entry is copied into `toRoot`
- * (copyInto: never through a link there), and none beneath a path already recorded (olders that disagree could give a
- * link for a folder and a file in it). olders: [{ rec, from }] oldest first, `from` the folder holding that snapshot's
- * copies. → the record.
+ * (copyInto: never through a link there) and recorded as the bytes copied (a file that changed since `disk` was read is
+ * recorded as it is now, so the copy and its entry always agree), and none beneath a path already recorded (olders that
+ * disagree could give a link for a folder and a file in it). olders: [{ rec, from }] oldest first, `from` the folder
+ * holding that snapshot's copies. → the record.
  */
 function inherit(disk, olders, diskRoot, toRoot) {
   const out = {};
@@ -390,8 +395,7 @@ function inherit(disk, olders, diskRoot, toRoot) {
     const o = olders.find((x) => x.rec[rel] !== disk[rel]);
     const hash = o ? o.rec[rel] : disk[rel];
     if (!hash || under(rel)) continue;
-    out[rel] = hash;
-    copyInto(o ? o.from : diskRoot, toRoot, rel);
+    out[rel] = copyInto(o ? o.from : diskRoot, toRoot, rel);
   }
   return out;
 }
@@ -443,7 +447,7 @@ function quarantine(snap, { vault, now, notify, why }) {
 function settle(root, vault, { now = new Date(), notify } = {}) {
   const live = [];
   for (const snap of snapshotsOf(root, vault)) {
-    if (!intact(snap.dir, snap.manifest)) { quarantine(snap, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing or unreadable)' }); continue; }
+    if (!intact(snap.dir, snap.manifest)) { quarantine(snap, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing, unreadable or not what its manifest records)' }); continue; }
     if (ownerAlive(snap.manifest)) { live.push(snap); continue; }
     try {
       runCheck({ vault, slug: path.basename(snap.dir), dir: snap.dir, keepRoot: path.join(vault, 'persona', 'journal', 'logs'), now, notify });
@@ -661,10 +665,11 @@ function sameVault(a, b) {
   try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
 }
 
-/** The snapshot's copy of one entry, set to what is at `fromRoot`/rel now (`hash` set) or removed (`hash` null). */
-function recordEntry(fromRoot, toRoot, rel, hash) {
+/** The snapshot's copy of one entry, set to what is at `fromRoot`/rel now (`present`) or removed. → the entry of the
+ *  bytes stored (copyInto's), or null when there is none. */
+function recordEntry(fromRoot, toRoot, rel, present) {
   fs.rmSync(path.join(toRoot, ...rel.split('/')), { recursive: true, force: true });
-  if (hash) copyInto(fromRoot, toRoot, rel);
+  return present ? copyInto(fromRoot, toRoot, rel) : null;
 }
 
 /** `abs` as a message names it: under the home folder as ~/…, else as it is. */
@@ -676,7 +681,8 @@ function shown(abs) {
 /**
  * The paths in one live snapshot's scope, each { show, now, was, record() }: a guarded vault file (vault-relative, as the
  * manifest keys it) or one the manifest holds, or an instruction file under one of its host roots. `now` and `was` are the
- * path's state on disk and in the manifest (undefined: absent); record() makes `now` the snapshot's own.
+ * path's state on disk and in the manifest (undefined: absent); record() makes the path as it is the snapshot's own,
+ * recording the bytes it stores.
  */
 function scoped(manifest, dir, vault, paths) {
   const out = [];
@@ -690,7 +696,7 @@ function scoped(manifest, dir, vault, paths) {
       const files = manifest.files || (manifest.files = {});
       if (!(rel in guarded) && !(rel in files)) continue;
       const now = guarded[rel];
-      out.push({ show: rel, now, was: files[rel], record() { if (now) files[rel] = now; else delete files[rel]; recordEntry(vault, path.join(dir, 'files'), rel, now); } });
+      out.push({ show: rel, now, was: files[rel], record() { const got = recordEntry(vault, path.join(dir, 'files'), rel, now); if (got) files[rel] = got; else delete files[rel]; } });
       continue;
     }
     for (const spec of manifest.hostRoots || []) {
@@ -700,7 +706,7 @@ function scoped(manifest, dir, vault, paths) {
       const key = `${spec.id}/${r}`;
       const hostFiles = manifest.hostFiles || (manifest.hostFiles = {});
       if (now === undefined && !(key in hostFiles)) continue;
-      out.push({ show: shown(abs), now, was: hostFiles[key], record() { if (now) hostFiles[key] = now; else delete hostFiles[key]; recordEntry(spec.real, path.join(dir, 'host-files', spec.id), r, now); } });
+      out.push({ show: shown(abs), now, was: hostFiles[key], record() { const got = recordEntry(spec.real, path.join(dir, 'host-files', spec.id), r, now); if (got) hostFiles[key] = got; else delete hostFiles[key]; } });
     }
   }
   return out;
@@ -785,7 +791,7 @@ function checkLeftover({ vault, dir, keepRoot = path.join(vault, 'persona', 'jou
     try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { return null; }
     if (!sameVault(manifest.vault, vault) || ownerAlive(manifest)) return null;
     if (!intact(dir, manifest)) {
-      quarantine({ dir, manifest }, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing or unreadable)' });
+      quarantine({ dir, manifest }, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing, unreadable or not what its manifest records)' });
       return { schema: SCHEMA, slug: path.basename(dir), restored: [], quarantined: true };
     }
     return runCheck({ vault, slug: path.basename(dir), dir, keepRoot, now, notify });
