@@ -594,7 +594,7 @@ test('a worker killed mid-turn answers its handoff once, `killed`, and a late ma
   const rows = w.rows();
   assert.equal(rows.find((r) => r.kind === 'run' && r.phase === 'end' && r.run === lock.run).status, 'killed');
   const answers = rows.filter((r) => r.kind === 'answer');
-  assert.deepEqual(answers.map((r) => [r.ref, r.status, r.text, r.from]), [['h_dead', 'killed', 'The turn ended before it answered.', 'agent:assistant']]);
+  assert.deepEqual(answers.map((r) => [r.ref, r.status, r.text, r.from]), [['h_dead', 'killed', 'The agent\'s turn ended before it answered.', 'agent:assistant']]);
   assert.ok(rows.indexOf(answers[0]) < rows.findIndex((r) => r.text === 'are you there?'), 'the answer comes before the next message');
   // agent_ask had stopped waiting: the answer is the Chief of Staff's report-back turn
   const mine = w.rows('persona');
@@ -631,6 +631,92 @@ test('stop answers each queued handoff it drops, and the running one, `stopped`,
   assert.deepEqual(pick(w.rows('persona')), pick(w.rows()), 'each reaches the asker');
   assert.deepEqual(w.rows().filter((x) => x.kind === 'run' && x.phase === 'end').map((x) => x.status), ['killed'], 'the run row still says killed');
   assert.deepEqual(w.state().queue, []);
+});
+
+test('a turn ended by a signal the user did not send is `killed`, and its handoff hears the turn ended (A5)', async () => {
+  const ended = 'The agent\'s turn ended before it answered.';
+  const pick = (rows) => rows.filter((x) => x.kind === 'answer').map((x) => [x.ref, x.status, x.text]);
+  // a SIGHUP to a real detached worker (its terminal closed, a shutdown): it stops its host and ends the turn
+  const w = world();
+  const pidfile = path.join(w.root, 'fake.pid');
+  const sent = await cli(w, ['send', 'assistant', '--from', 'agent:persona', '--ref', 'h_hup', '--', 'a long job'], { env: { ...w.env, FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile } });
+  assert.equal(sent.code, 0, sent.err);
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the worker and its hanging host');
+  process.kill(lock.pid, 'SIGHUP');
+  await waitFor(() => !alive(lock.pid) && AT.lockInfo(w.ctl()) === null, 'the worker to end its turn and exit');
+  const end = w.rows().find((r) => r.kind === 'run' && r.phase === 'end');
+  assert.deepEqual([end.status, end.error], ['killed', 'ended by SIGHUP']);
+  assert.deepEqual(pick(w.rows()), [['h_hup', 'killed', ended]]);
+  assert.deepEqual(pick(w.rows('persona')), [['h_hup', 'killed', ended]], 'the asker hears it too');
+  // the host dies by a signal nobody sent through stop (a crash, the OOM killer)
+  const c = world();
+  const crashPid = path.join(c.root, 'fake.pid');
+  Object.assign(c.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: crashPid });
+  const h = harness(c);
+  h.send('assistant', 'a long job', { kind: 'asked', from: 'agent:persona', ref: 'h_crash', chain: 'persona', hops: 1 });
+  await waitFor(() => fs.existsSync(crashPid) && (AT.lockInfo(c.ctl()) || {}).child, 'the fake to start');
+  process.kill(Number(fs.readFileSync(crashPid, 'utf8')), 'SIGKILL');
+  await h.settle();
+  const crashEnd = c.rows().find((r) => r.kind === 'run' && r.phase === 'end');
+  assert.deepEqual([crashEnd.status, crashEnd.error], ['killed', 'ended by SIGKILL']);
+  assert.deepEqual(pick(c.rows()), [['h_crash', 'killed', ended]]);
+  // only a stop the user issued is `stopped` (the stop test above): a SIGTERM to the worker from a shutdown is not
+  const t = world();
+  const termPid = path.join(t.root, 'fake.pid');
+  Object.assign(t.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: termPid });
+  const ctl = { stopping: false, child: null };
+  const ht = harness(t, { ctl });
+  ht.send('assistant', 'a long job', { kind: 'asked', from: 'agent:persona', ref: 'h_term', chain: 'persona', hops: 1 });
+  await waitFor(() => fs.existsSync(termPid) && ctl.child, 'the fake to start');
+  Object.assign(ctl, { stopping: true, signal: 'SIGTERM' }); // what agent.js's handler does on a signal
+  ctl.child.kill('SIGTERM');
+  await ht.settle();
+  assert.deepEqual(pick(t.rows()), [['h_term', 'killed', ended]]);
+  assert.equal(t.rows().find((r) => r.kind === 'run' && r.phase === 'end').error, 'ended by SIGTERM');
+});
+
+test('worker failures are visible: a worker-error row in runs.jsonl for an answer it could not deliver, a crash at startup and an uncaught error (A4)', async () => {
+  const runsOf = (w, id = 'assistant') => fs.readFileSync(path.join(w.ctl(id), 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const errorsOf = (w) => runsOf(w).filter((r) => r.kind === 'worker-error');
+  // the asker's thread cannot take the answer (a link): answerHandoff's error is logged, not swallowed
+  const w = world();
+  fs.mkdirSync(w.dir('persona'), { recursive: true });
+  fs.symlinkSync(path.join(w.root, 'elsewhere.jsonl'), path.join(w.dir('persona'), 'thread.jsonl'));
+  const h = harness(w);
+  h.send('assistant', 'summarise the inbox', { kind: 'asked', from: 'agent:persona', ref: 'h_lost', chain: 'persona', hops: 1 });
+  await h.settle();
+  const [lost] = errorsOf(w);
+  assert.equal(lost.agent, 'assistant');
+  assert.match(lost.run, /^run_/);
+  assert.match(lost.error, /^the answer to h_lost was not delivered: .*symlink/);
+  assert.equal(fs.existsSync(path.join(w.root, 'elsewhere.jsonl')), false);
+  // a worker that breaks before it takes an input (a queue entry an older writer left null): a row, the marker cleared
+  const s = world();
+  AT.updateState(s.ctl(), (st) => { st.queue = [null]; st.spawning = { at: Date.now() - 1000 }; });
+  const r = await cli(s, ['--worker', 'assistant']);
+  assert.equal(r.code, 1);
+  assert.equal(s.state().spawning, undefined, 'the next send starts a worker at once');
+  const [startup] = errorsOf(s);
+  assert.match(startup.error, /^the worker failed: /);
+  assert.ok(startup.error.length <= 500);
+  // an uncaught error in a real detached worker: a row, its host stopped, the lock left for the reaper
+  const u = world();
+  const pidfile = path.join(u.root, 'fake.pid');
+  const preload = path.join(u.root, 'boom.js');
+  fs.writeFileSync(preload, `if (process.argv.includes('--worker')) setTimeout(() => { throw new Error('boom ${'x'.repeat(600)}'); }, 0);\n`);
+  const env = { ...u.env, FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile, NODE_OPTIONS: `--require ${preload}` };
+  assert.equal((await cli(u, ['send', 'assistant', '--', 'hi'], { env })).code, 0);
+  await waitFor(() => fs.existsSync(path.join(u.ctl(), 'runs.jsonl')) && errorsOf(u).length, 'the worker-error row');
+  const [boom] = errorsOf(u);
+  assert.match(boom.error, /^the worker failed: boom x+$/);
+  assert.equal(boom.error.length, 500, 'clipped to 500 characters');
+  const lock = AT.lockInfo(u.ctl());
+  await waitFor(() => !alive(lock.pid), 'the worker to exit');
+  if (fs.existsSync(pidfile)) await waitFor(() => !alive(Number(fs.readFileSync(pidfile, 'utf8'))), 'its host to be stopped');
+  const hu = harness(u);
+  hu.send('assistant', 'are you there?');
+  await hu.settle();
+  assert.deepEqual(u.rows().filter((x) => x.kind === 'run' && x.phase === 'end').map((x) => x.status), ['killed', 'ok'], 'the next send reaps it');
 });
 
 test('note writes a routine or team row and starts no worker', async () => {

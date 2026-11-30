@@ -325,8 +325,9 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
 - **The Codex residual.** A Codex agent's sandbox includes its own chat folder, `thread.jsonl` with it (Codex has no
   per-file deny), so it can rewrite or forge rows in its own thread, and only there. Rows are what the tab shows, never
   what the runtime trusts: the queue, sessions, working folders, cards and allow list live in the control folder, the
-  runtime never appends through a thread swapped for a link, and `decide` acts on the request file alone, and only when
-  the rule or text the user saw is the one requested: an agent that rewrites its card row gets that answer refused.
+  runtime never appends through a thread swapped for a link (a symlink, or a hard link that would make it write another
+  agent's thread), and `decide` acts on the request file alone, and only when the rule or text the user saw is the one
+  requested: an agent that rewrites its card row gets that answer refused.
 - **Codex forwards the agent's identity, and fails closed.** The agenticos MCP server learns whose turn calls it from the
   worker's `AOS_AGENT_*` variables. Codex starts the server with only the variables its config names, so the plugin's
   `.mcp.json` and the direct-mode registration forward exactly those and say so with `AOS_MCP_IDENTITY=1`. A Codex server

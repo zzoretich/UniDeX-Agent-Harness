@@ -52,10 +52,13 @@
  *     report-back turn for the asker (D25): startTurn with kind `answer`, the chain going on and one more hop, so the
  *     Chief of Staff tells the user; with the asker unable to take a turn (off), the row lands in its thread alone.
  *     deps.workerSpawn is that startTurn's spawn. A handoff is answered exactly once, whatever becomes of it: the lock
- *     records the input its run serves, so a reaped run answers `killed` ("The turn ended before it answered.") unless
- *     its thread already has that answer; a turn `stop` ends answers `stopped`, and so does every queued handoff `stop`
- *     drops ("The user stopped this agent before it answered."). The receiver's row goes in under its state lock; the
- *     asker's, and any report-back, after it is released.
+ *     records the input its run serves, so a reaped run answers `killed` ("The agent's turn ended before it answered.")
+ *     unless its thread already has that answer, and so does a turn a signal the user did not send ended (a shutdown's
+ *     SIGTERM, a SIGHUP, a host that crashed: the run row says `killed`, `ended by <signal>`). Only a turn the user's
+ *     `stop` ends answers `stopped`, and so does every queued handoff `stop` drops ("The user stopped this agent before
+ *     it answered."). The receiver's row goes in under its state lock; the asker's, and any report-back, after it is
+ *     released. A failure the worker cannot put in a row (an answer it could not deliver, a crash at startup, an uncaught
+ *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
  *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue (each
  *     dropped handoff answered `stopped`), marks the lock stopping, stops the running turn's host (SIGTERM, SIGKILL after
  *     graceMs), and reaps the lock if the worker is gone.
@@ -89,6 +92,8 @@
  *     the turns past the last one before it started) in as `user`, `text` and `step` rows marked `via: code`, then
  *     releaseHold. A hold whose process is gone is let go by the next startTurn, runWorker or attach (liveHold).
  *   nativeHosts(files)  →  the hosts whose agent file is the agent's own, not an `aos agents sync` mirror.
+ *   workerFailed(id, error, { env, since })  →  a worker that broke outside a turn (agent.js): its worker-error row, and
+ *     the spawn marker cleared when it predates the worker.
  */
 const fs = require('fs');
 const path = require('path');
@@ -137,9 +142,12 @@ const NOTE_KINDS = ['routine', 'team'];
 const VIAS = ['turn', 'session'];
 /** MCP_TOOL_TIMEOUT for a Claude turn: a user-started turn's approval card lives 24 h (D28), plus five minutes' slack. */
 const MCP_WAIT_MS = 24 * 60 * 60 * 1000 + 5 * 60 * 1000;
-/** The answer a handoff gets when its turn never finished: the worker died, or the user stopped the agent. */
-const REAPED = { status: 'killed', text: 'The turn ended before it answered.' };
+/** The answer a handoff gets when its turn never finished: a signal the user did not send ended it (a shutdown's SIGTERM,
+ *  a SIGHUP, a host or worker that crashed or was killed), or the user stopped the agent (`stop`). */
+const ENDED = { status: 'killed', text: 'The agent\'s turn ended before it answered.' };
 const STOPPED = { status: 'stopped', text: 'The user stopped this agent before it answered.' };
+/** A worker-error row's message, at most (runs.jsonl). */
+const WORKER_ERROR_MAX = 500;
 
 const stamp = () => `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
 const newRunId = () => `run_${stamp()}`;
@@ -429,7 +437,7 @@ function reapIfDead(P, { now = Date.now() } = {}) {
   if (owesAnswer(input)) {
     const id = path.basename(P.thread);
     try {
-      if (!answered(P.thread, input.ref)) info.owed = [{ input, row: AT.appendRow(P.thread, answerRow(id, input, REAPED)) }];
+      if (!answered(P.thread, input.ref)) info.owed = [{ input, row: AT.appendRow(P.thread, answerRow(id, input, ENDED)) }];
     } catch { /* the thread cannot take the row: agent_ask times out */ }
   }
   AT.releaseLock(P.ctl);
@@ -554,6 +562,24 @@ function answerRow(id, input, outcome) {
   return { kind: 'answer', from: `agent:${id}`, ref: input.ref, text, status: outcome.status, ...(input.via ? { via: input.via } : {}) };
 }
 
+/** A `worker-error` row in the control folder's runs.jsonl: a failure no thread row records (the thread may be what
+ *  failed). The message is clipped to WORKER_ERROR_MAX. Never throws. */
+function workerError(ctl, id, message, run = null) {
+  try {
+    T.appendJsonl(path.join(ctl, 'runs.jsonl'), { schema: 1, ts: new Date().toISOString(), kind: 'worker-error', agent: id, run, error: String(message).slice(0, WORKER_ERROR_MAX) });
+  } catch { /* the disk is gone */ }
+}
+
+/** A worker that broke outside a turn (agent.js: a throw before it took an input, an uncaught error): a worker-error
+ *  row, and the spawn marker cleared when it was set before this worker started (`since`, ms), so the next send starts
+ *  another at once. Never throws. */
+function workerFailed(id, error, { env = process.env, since = Date.now() } = {}) {
+  let ctl;
+  try { ctl = AT.approvalDir(id, env); } catch { return; }
+  workerError(ctl, id, `the worker failed: ${error && error.message ? error.message : String(error)}`);
+  try { AT.updateState(ctl, (s) => { if (s.spawning && !(s.spawning.at > since)) delete s.spawning; }); } catch { /* state.json is what broke */ }
+}
+
 /** See the module comment (D8, D25). `outcome` is runTurn's { status, text }. */
 function answerHandoff(vault, id, input, outcome, { env, deps }) {
   const row = AT.appendRow(AT.threadDir(vault, id), answerRow(id, input, outcome));
@@ -564,7 +590,10 @@ function answerHandoff(vault, id, input, outcome, { env, deps }) {
  *  skipped (its ask times out). Called with no state lock held. */
 function deliverAnswers(vault, id, owed, opts) {
   for (const o of owed || []) {
-    try { deliverAnswer(vault, id, o.input, o.row, opts); } catch { /* the asker's thread or state cannot take it */ }
+    try { deliverAnswer(vault, id, o.input, o.row, opts); } catch (e) {
+      // the asker's thread or state cannot take it: its ask times out, and runs.jsonl says why
+      workerError(AT.approvalDir(id, opts.env), id, `the answer to ${o.input.ref} was not delivered: ${e.message}`);
+    }
   }
 }
 
@@ -751,8 +780,8 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
     throw e;
   }
   if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)
-  const stopRequested = !!(ctl.stopping || (lockOf(P.ctl, run) || {}).stopping);
-  const stopped = res.signal || stopRequested; // a host may exit cleanly on SIGTERM
+  const userStop = !!(lockOf(P.ctl, run) || {}).stopping; // `stop` marks the lock before it signals anything
+  const stopped = !!(res.signal || ctl.stopping || userStop); // a host may exit cleanly on SIGTERM
   handle(parser.end());
 
   const ms = Date.now() - t0;
@@ -763,7 +792,7 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
   const lastLine = (s) => String(s || '').trim().split('\n').filter(Boolean).pop() || null;
   let status = 'ok';
   let error = null;
-  if (stopped) { status = 'killed'; error = `stopped (${res.signal || 'SIGTERM'})`; }
+  if (stopped) { status = 'killed'; error = userStop ? `stopped (${res.signal || 'SIGTERM'})` : `ended by ${ctl.signal || res.signal || 'a signal'}`; }
   else if (seen.declined.length) status = 'blocked';
   else if (res.error) { status = 'failed'; error = res.error.message; }
   else if (!done.ok) {
@@ -795,7 +824,8 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
     schema: 1, ts: new Date().toISOString(), run, agent: id, host: who.host, model: who.model, session: seen.session, usd, status, error, ms,
     startedAt, from: input.from || 'user', input: input.row || null,
   });
-  if (stopRequested) return STOPPED; // `stop` (or a shutdown) ended it: a handoff hears it was stopped
+  if (userStop) return STOPPED; // the user's `stop` ended it: a handoff hears it was stopped
+  if (stopped) return ENDED; // a signal the user did not send (a shutdown, a hang-up, a crash)
   const declined = seen.declined.length ? `Codex's automatic review declined: ${seen.declined.join('; ')}` : null;
   return { status, text: status === 'ok' ? seen.text : error || declined || seen.text || status };
 }
@@ -845,7 +875,9 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
       }
       // Under the lock still, so the answer follows this turn's end row (D8, D25).
       if (owesAnswer(input)) {
-        try { answerHandoff(vault, id, input, outcome || { status: 'failed', text: null }, { env, deps }); } catch { /* a thread that cannot take the row: agent_ask times out */ }
+        try { answerHandoff(vault, id, input, outcome || { status: 'failed', text: null }, { env, deps }); } catch (e) {
+          workerError(P.ctl, id, `the answer to ${input.ref} was not delivered: ${e.message}`, run); // agent_ask times out
+        }
       }
     } finally {
       underStateLock(P.ctl, () => AT.releaseLock(P.ctl, { run }));
@@ -1133,7 +1165,7 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
 
 module.exports = {
   resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, reapIfDead, noteRow, listThreads,
-  newAgent, setWorkdirs, attachAgent, releaseHold, nativeHosts,
+  newAgent, setWorkdirs, attachAgent, releaseHold, nativeHosts, workerFailed,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,
 };

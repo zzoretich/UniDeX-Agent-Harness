@@ -84,10 +84,16 @@ async function main(argv, {
   const say = (s) => out(`${s}\n`);
   const needId = () => { if (!id) throw new T.UsageError(`${verb} needs <id>`); return id; };
   const needText = () => { if (text === null || !text.trim()) throw new T.UsageError(`${verb} needs -- <text>`); return text; };
+  const started = Date.now();
   try {
     const v = vault || require('./lib/paths.js').VAULT;
     if (flags.worker) {
-      await AR.runWorker(v, flags.worker, { env, deps: { ...(cfg ? { cfg } : {}), ...deps } });
+      try {
+        await AR.runWorker(v, flags.worker, { env, deps: { ...(cfg ? { cfg } : {}), ...deps } });
+      } catch (e) {
+        AR.workerFailed(flags.worker, e, { env, since: started }); // its stdio goes nowhere: runs.jsonl says why
+        throw e;
+      }
       return 0;
     }
     switch (verb) {
@@ -167,15 +173,26 @@ async function main(argv, {
 
 if (require.main === module) {
   for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
-  // The worker stops its host on a signal (a stop of a worker with no host yet, a shutdown) and ends after that turn.
-  const ctl = { stopping: false, child: null };
-  if (process.argv.includes('--worker')) {
+  // The worker stops its host on a signal (a stop of a worker with no host yet, a shutdown) and ends after that turn; the
+  // signal goes on the run row (a turn the user did not stop is `ended by <signal>`).
+  const ctl = { stopping: false, child: null, signal: null };
+  const at = process.argv.indexOf('--worker');
+  if (at !== -1) {
     for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) {
       process.on(sig, () => {
-        ctl.stopping = true;
+        Object.assign(ctl, { stopping: true, signal: ctl.signal || sig });
         if (ctl.child) { try { ctl.child.kill('SIGTERM'); } catch { /* gone */ } }
       });
     }
+    // An uncaught error: a worker-error row, its host stopped, and out; the next send reaps the lock and closes the run.
+    const started = Date.now();
+    const crashed = (e) => {
+      AR.workerFailed(process.argv[at + 1], e, { since: started });
+      if (ctl.child) { try { ctl.child.kill('SIGTERM'); } catch { /* gone */ } }
+      process.exit(1);
+    };
+    process.on('uncaughtException', crashed);
+    process.on('unhandledRejection', crashed);
   }
   main(process.argv.slice(2), { deps: { ctl } }).then((code) => { process.exitCode = code; });
 }

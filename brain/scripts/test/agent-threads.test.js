@@ -66,6 +66,20 @@ test('appendRow refuses a symlinked thread.jsonl and leaves its target alone; a 
   assert.throws(() => T.appendRow(d, { kind: 'text', text: 'x' }));
 });
 
+test('appendRow refuses a hard-linked thread.jsonl: an agent never writes into another file through it (A6)', () => {
+  const root = tmp();
+  const d = path.join(root, 't');
+  fs.mkdirSync(d, { recursive: true });
+  const other = path.join(root, 'other-thread.jsonl');
+  fs.writeFileSync(other, '{"schema":1,"id":"r_1","kind":"text","text":"theirs"}\n');
+  fs.linkSync(other, path.join(d, 'thread.jsonl'));
+  assert.throws(() => T.appendRow(d, { kind: 'text', text: 'x' }), /hard link/);
+  assert.equal(fs.readFileSync(other, 'utf8'), '{"schema":1,"id":"r_1","kind":"text","text":"theirs"}\n', 'the other file is untouched');
+  // once the link is gone the thread takes rows again
+  fs.unlinkSync(other);
+  assert.equal(T.appendRow(d, { kind: 'text', text: 'mine' }).text, 'mine');
+});
+
 test('readRows last: 200 of 50,000 rows without reading them all into JSON', () => {
   const d = path.join(tmp(), 't');
   fs.mkdirSync(d, { recursive: true });
