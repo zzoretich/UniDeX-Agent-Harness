@@ -385,9 +385,10 @@ function contextBlock({ state, memory, group } = {}) {
 /**
  * { argv, stdin } for one chat turn of an agent (or, with persona, the Chief) on `host`. Claude resumes with --resume,
  * or starts with --session-id; Codex resumes through `exec ... resume <session>` (the parent flags come first, and
- * --approve-for-me picks the sandbox, so hooks stay on).
+ * --approve-for-me picks the sandbox, so hooks stay on). `disallowed` is Claude's --disallowedTools (the agent's own
+ * thread file, which its chat-folder Edit rule would otherwise allow); Codex has no such flag.
  */
-function agentArgs(host, { agent, persona = false, system = '', prompt = '', context = '', session, newSession, model, effort, budget, allowed = [], cwd, addDirs = [] } = {}) {
+function agentArgs(host, { agent, persona = false, system = '', prompt = '', context = '', session, newSession, model, effort, budget, allowed = [], disallowed = [], cwd, addDirs = [] } = {}) {
   const set = (v) => v !== undefined && v !== null && v !== '' && v !== 'inherit';
   const text = `${context || ''}${prompt || ''}`;
   if (host === 'codex') {
@@ -409,6 +410,7 @@ function agentArgs(host, { agent, persona = false, system = '', prompt = '', con
   else if (String(system || '').trim()) argv.push('--append-system-prompt', String(system));
   argv.push('--permission-mode', 'default', '--permission-prompts', 'host', '--permission-prompt-tool', 'mcp__plugin_agenticos_agenticos__approve');
   if (allowed.length) argv.push('--allowedTools', allowed.join(','));
+  if (disallowed.length) argv.push('--disallowedTools', disallowed.join(','));
   if (set(budget)) argv.push('--max-budget-usd', Number(budget).toFixed(2));
   for (const d of addDirs) argv.push('--add-dir', String(d));
   if (set(model)) argv.push('--model', String(model));

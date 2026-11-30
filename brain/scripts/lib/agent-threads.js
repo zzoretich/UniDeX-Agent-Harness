@@ -1,15 +1,20 @@
 'use strict';
 /**
- * agent-threads.js — the files behind the Agents chat (spec 2026-11-29-agents-chat-design, D21, D24). A thread lives in
- * <vault>/persona/agents/<id>/ (or persona/groups/<id>/ for a group):
+ * agent-threads.js — the files behind the Agents chat (spec 2026-11-29-agents-chat-design, D21, D24). The chat lives in
+ * <vault>/persona/agents/<id>/ (threadDir; persona/groups/<id>/ for a group), the folder the agent may write:
  *
  *   thread.jsonl   the chat, one row per line, append-only
+ *
+ * What decides how a turn runs lives outside the vault, in <config home>/agenticos-agents/<id>/ (approvalDir), so no turn
+ * can rewrite it (agent-run.js pathsFor):
+ *
  *   state.json     sessions, queue, held
  *   running.json   the one-turn lock: the runner's pid, its start time and the run id
  *   agent.json     workdirs the agent may write (D24)
+ *   allow.json, cards/   the approval state, so an agent cannot answer its own card
  *
- * Approval state lives outside the vault, in <config home>/agenticos-agents/<id>/, so an agent cannot answer its own
- * card. Readers skip a line that does not parse: an unparsable last line is an append that was cut short.
+ * Every function takes the folder it works on. Readers skip a line that does not parse: an unparsable last line is an
+ * append that was cut short.
  */
 const fs = require('fs');
 const path = require('path');

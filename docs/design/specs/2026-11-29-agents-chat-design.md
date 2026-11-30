@@ -101,9 +101,11 @@ tab stays where the user and the Chief of Staff build software, and team boards 
 ## 4. Design
 
 ### 4.1 Threads (PR 1)
-`persona/agents/<id>/`: `thread.jsonl`, `state.json` (`sessions: {"direct"|"group:<g>": {host, id}}`, `held`, queue),
-`running.json` (the one-turn lock), `runs.jsonl`, `agent.json` (`workdirs`), optional `MEMORY.md`. Out of the vault,
-`<config home>/agenticos-agents/<id>/`: `cards/`, `allow.json`. A row is `{schema:1, id, ts, kind, from, …}` with kinds
+`persona/agents/<id>/` (the chat folder, which the agent may write, D24): `thread.jsonl`, optional `MEMORY.md` and the
+agent's own files. Out of the vault, in `<config home>/agenticos-agents/<id>/`: `state.json` (`sessions: {"direct"|"group:<g>":
+{host, id}}`, `held`, queue), `running.json` (the one-turn lock), `runs.jsonl`, `agent.json` (`workdirs`), `cards/`,
+`allow.json` — everything that decides how a turn runs stays where no turn can write it, as D21 put the approval state;
+`aos agent list --json` reports what the HUD needs from them. A row is `{schema:1, id, ts, kind, from, …}` with kinds
 `user`, `text`, `step` (a tool call summarised, drawn folded), `ask` / `asked` / `answer` (handoffs, joined by `ref`),
 `card` (`{card, type: approval|codex-blocked|routine|instructions|agent|cap, title, detail, actions, expiresAt}`),
 `decision` (`{card, choice, by: user|expired|moved-on}`), `routine` (`{slug, status, text}`), `team` (a seat result or

@@ -335,6 +335,15 @@ test('agentArgs: claude, the Chief first turn appends its system prompt and neve
   assert.ok(!H.agentArgs('claude', { agent: 'a', prompt: 'hi' }).argv.some((a) => a === '--resume' || a === '--session-id'));
 });
 
+test('agentArgs: claude takes a deny list after the allow list; none means no flag; codex has no such flag', () => {
+  const deny = ['Edit(persona/agents/assistant/thread.jsonl)', 'Write(persona/agents/assistant/thread.jsonl)'];
+  const r = H.agentArgs('claude', { agent: 'assistant', prompt: 'hi', allowed: ['Read'], disallowed: deny });
+  assert.equal(r.argv[r.argv.indexOf('--disallowedTools') + 1], deny.join(','));
+  assert.ok(r.argv.indexOf('--disallowedTools') > r.argv.indexOf('--allowedTools'));
+  assert.ok(!H.agentArgs('claude', { agent: 'assistant', prompt: 'hi' }).argv.includes('--disallowedTools'));
+  assert.ok(!H.agentArgs('codex', { prompt: 'hi', cwd: os.tmpdir(), disallowed: deny }).argv.includes('--disallowedTools'));
+});
+
 test('agentArgs: the prompt opens with the context', () => {
   const r = H.agentArgs('claude', { agent: 'assistant', prompt: 'hi', context: H.contextBlock({ memory: 'm' }) });
   const p = r.argv[r.argv.indexOf('-p') + 1];

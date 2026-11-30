@@ -8,7 +8,7 @@
  *   send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
  *        append the input row and start the agent's background worker, or queue it behind the running turn
  *   stop <id>                     drop the queue and stop the running turn (its run row ends `killed`)
- *   list [--json]                 each thread: running, queued, held, its sessions and last row
+ *   list [--json]                 each agent: running, held, queued, workdirs, its session's host, last row
  *   note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
  *        a row that starts no turn: a routine's result, a seat run or channel post for a team lead (D22)
  *   --worker <id>                 the detached worker `send` starts (not for people)
@@ -77,12 +77,13 @@ async function main(argv, {
         return 0;
       }
       case 'stop': {
-        const r = await AR.stopAgent(v, needId());
+        const r = await AR.stopAgent(v, needId(), { env });
         say(r.stopped ? `stopped ${id}${r.run ? ` (${r.run})` : ''}${r.dropped ? `; dropped ${r.dropped} queued message(s)` : ''}` : `${id} is not running`);
         return 0;
       }
       case 'list': {
-        const rows = AR.listThreads(v);
+        // { id, running, run, held, queued, workdirs, sessionHost, last }: the HUD reads this, never the config home
+        const rows = AR.listThreads(v, { env });
         if (flags.json) { out(`${JSON.stringify({ schema: 1, agents: rows }, null, 2)}\n`); return 0; }
         if (!rows.length) { say('No agent chats yet. `aos agent send <id> -- <text>` starts one.'); return 0; }
         say(rows.map((r) => `${r.id}  ${r.running ? 'working' : 'idle'}${r.queued ? ` · ${r.queued} queued` : ''}${r.held ? ' · open in Code' : ''}${r.last ? ` · last ${r.last.kind} ${r.last.ts}` : ''}`).join('\n'));
