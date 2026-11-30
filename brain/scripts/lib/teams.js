@@ -13,8 +13,10 @@
  *
  * Every board write holds the board's fsx lock. `put` is the lead's write; `expect` makes any write a compare-and-set
  * against the item's snapshot (D3). The user's decisions (gates, budgets, pause, set, members) are refused under
- * AOS_HEADLESS=1, so no dispatched seat or duty can record one (D4). Readers skip a line that does not parse: a bad
- * complete line is someone's hand edit, an unparsable last line is an append still in flight.
+ * AOS_HEADLESS=1, so no dispatched seat or duty can record one (D4). Every TEAM.md write (new, init, set, pause, member)
+ * goes through duty-guard's accept, so a duty or Codex turn running meanwhile keeps it as the user's (agents-chat A7).
+ * Readers skip a line that does not parse: a bad complete line is someone's hand edit, an unparsable last line is an
+ * append still in flight.
  */
 const fs = require('fs');
 const os = require('os');
@@ -420,13 +422,20 @@ function setBudget(t, { item, usd, expect, env = process.env, now = new Date() }
   return row;
 }
 
-function rewriteTeamMd(t, fn) {
+/** fn() as the user's write of a team's TEAM.md `file` (duty-guard accept, agents-chat A7): a duty or Codex turn running
+ *  meanwhile keeps it instead of restoring it as its own, and a TEAM.md one of them changed refuses the write. `env` may
+ *  name nothing (a test's): accept fills in this process's. */
+function asUserWrite(vault, file, env, fn) {
+  return require('../persona/duty-guard.js').accept({ vault, env, paths: [file] }, fn);
+}
+
+function rewriteTeamMd(t, fn, env) {
   const file = path.join(t.dir, 'TEAM.md');
-  fsx.updateSync(file, (text) => {
+  asUserWrite(t.vault, file, env, () => fsx.updateSync(file, (text) => {
     const next = fn(text);
     parseFrontmatter(next); // never write a TEAM.md the parser would refuse
     return next;
-  });
+  }));
 }
 
 /** Pause or resume a whole team (the DISABLED file) or one member (its `paused` key). */
@@ -439,7 +448,7 @@ function setPaused(t, { memberId, paused, env = process.env }) {
     return { team: t.id, paused };
   }
   if (!member(t, memberId)) throw new Refusal(`${memberId} is not on ${t.id}`);
-  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, 'paused', !!paused));
+  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, 'paused', !!paused), env);
   return { team: t.id, member: memberId, paused: !!paused };
 }
 
@@ -456,7 +465,7 @@ function setMember(t, { memberId, key, value, env = process.env }) {
   if (!presetsFor(key).includes(value)) throw new UsageError(`${key} must be one of ${presetsFor(key).join(', ')}`);
   if (!member(t, memberId)) throw new Refusal(`${memberId} is not on ${t.id}`);
   if (key === 'provider' && memberId === t.lead && value === 'opposite') throw new Refusal('the lead runs interactively, so it has no opposite provider');
-  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, key, value));
+  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, key, value), env);
   return { team: t.id, member: memberId, key, value };
 }
 
@@ -483,7 +492,7 @@ function addMember(t, { agent, env = process.env, claudeDir, codexDir }) {
     id, name: titleCase(id), role: 'Member', agent, provider: where.claude ? 'claude' : 'codex',
     model: 'inherit', effort: 'inherit', stage: ['all'], skills: [], voice: '', paused: false,
   };
-  rewriteTeamMd(t, (text) => addMemberBlock(text, fields));
+  rewriteTeamMd(t, (text) => addMemberBlock(text, fields), env);
   return { team: t.id, member: id, agent };
 }
 
@@ -493,7 +502,7 @@ function removeMember(t, { memberId, env = process.env }) {
   if (!member(t, memberId)) throw new Refusal(`${memberId} is not on ${t.id}`);
   const busy = [...boardItems(t).values()].filter((it) => it.status !== 'done' && owners(it).includes(memberId)).map((it) => it.id);
   if (busy.length) throw new Refusal(`${memberId} still owns ${busy.join(', ')}; reassign first`);
-  rewriteTeamMd(t, (text) => removeMemberBlock(text, memberId));
+  rewriteTeamMd(t, (text) => removeMemberBlock(text, memberId), env);
   return { team: t.id, member: memberId, removed: true };
 }
 
@@ -505,11 +514,13 @@ function initTeam(root, { templatesDir, id = 'example' }) {
   const dest = path.join(root, id);
   if (fs.existsSync(dest)) throw new Refusal(`persona/teams/${id} already exists`);
   fs.mkdirSync(root, { recursive: true });
-  fs.cpSync(src, dest, { recursive: true });
-  if (id !== 'example') {
-    const file = path.join(dest, 'TEAM.md');
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^id: example$/m, `id: ${id}`));
-  }
+  asUserWrite(path.resolve(root, '..', '..'), path.join(dest, 'TEAM.md'), {}, () => {
+    fs.cpSync(src, dest, { recursive: true });
+    if (id !== 'example') {
+      const file = path.join(dest, 'TEAM.md');
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^id: example$/m, `id: ${id}`));
+    }
+  });
   return { team: id, dir: dest };
 }
 
@@ -555,8 +566,10 @@ function newTeam(root, { id, name, lead, parent = null, templatesDir, env = proc
     });
     const full = `${text.replace(/\n*$/, '\n')}\n# ${title} team\n`;
     parseFrontmatter(full); // never write a TEAM.md the parser would refuse
-    fs.mkdirSync(dest);
-    fs.writeFileSync(path.join(dest, 'TEAM.md'), full);
+    asUserWrite(path.resolve(root, '..', '..'), path.join(dest, 'TEAM.md'), env, () => {
+      fs.mkdirSync(dest);
+      fs.writeFileSync(path.join(dest, 'TEAM.md'), full);
+    });
     return { team: id, member: memberId, agent: lead, dir: dest };
   });
 }

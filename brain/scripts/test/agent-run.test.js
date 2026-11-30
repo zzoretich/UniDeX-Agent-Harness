@@ -1173,6 +1173,38 @@ test('a path a running duty already changed refuses the user\'s whole write, and
   assert.equal(A.readClaude(fs.readFileSync(af, 'utf8')).body.trim(), text);
 });
 
+test('the user\'s own writes while a turn runs are the user\'s: agents sync, skills sync and team new go through accept (A7)', () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  personaOn(w);
+  const userCfg = JSON.parse(fs.readFileSync(w.configFile, 'utf8'));
+  const skillRoots = require('../lib/skills.js').roots({ userCfg, env: w.env, home: w.env.HOME }); // never the real home's
+  fs.mkdirSync(path.join(skillRoots.claudeSkills, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(skillRoots.claudeSkills, 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Takes notes\n---\n\nTake notes.\n');
+  fs.mkdirSync(skillRoots.codexSkills, { recursive: true }); // a watched root is there when the turn starts
+  const slug = 'agents-chat-researcher';
+  const dir = G.guardDir(slug, G.configHome(w.env));
+  const snap = () => G.snapshot({ vault: w.vault, slug, dir, hostRoots: G.hostInstructionRoots(w.vault, w.env) });
+  snap(); // a Codex turn runs
+  const a = require('../lib/agents.js').sync({ vault: w.vault, userCfg, env: w.env });
+  assert.deepEqual(a.result, { written: ['assistant'], removed: [], errors: [] });
+  const s = require('../lib/skills.js').sync({ vault: w.vault, userCfg, env: w.env, roots: skillRoots });
+  assert.deepEqual(s.result, { written: ['notes'], removed: [], errors: [] });
+  T.newTeam(T.teamsRoot(w.vault), { id: 'office', name: 'Office', lead: 'persona', templatesDir: TEMPLATES, env: w.env, ...w.dirs });
+  const g = G.check({ vault: w.vault, slug, dir, notify: () => assert.fail('nothing of the turn\'s to restore') });
+  assert.deepEqual(g.restored, [], 'none of them is blamed on the turn');
+  assert.ok(fs.existsSync(path.join(w.codexDir, 'agents', 'assistant.toml')), 'the agent mirror stays');
+  assert.ok(fs.existsSync(path.join(skillRoots.codexSkills, 'notes', 'SKILL.md')), 'the skill mirror stays');
+  assert.deepEqual(T.readTeam(T.teamsRoot(w.vault), 'office').members.map((m) => m.agent), ['persona'], 'the new team stays');
+  // a source the running turn changed refuses the sync, so its mirror never carries the turn's change past the check
+  snap();
+  const mirror = fs.readFileSync(path.join(w.codexDir, 'agents', 'assistant.toml'), 'utf8');
+  const source = path.join(w.claudeDir, 'agents', 'assistant.md');
+  fs.writeFileSync(source, claudeAgent('assistant', 'Read, Write, Bash'));
+  assert.throws(() => require('../lib/agents.js').sync({ vault: w.vault, userCfg, env: w.env }), /A running duty changed \S*assistant\.md; try again when it ends\./);
+  assert.equal(fs.readFileSync(path.join(w.codexDir, 'agents', 'assistant.toml'), 'utf8'), mirror, 'the mirror is as it was');
+  assert.deepEqual(G.check({ vault: w.vault, slug, dir, notify: () => {} }).restored.map((x) => x.path), ['host/claude-agents/assistant.md']);
+});
+
 test('attach holds the session, runs the host with --resume, copies the new transcript turns in as rows, releases, drains the queue (D29)', async () => {
   const w = world({ agents: { assistant: 'claude' } });
   const h = harness(w);

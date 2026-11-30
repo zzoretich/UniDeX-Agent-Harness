@@ -352,9 +352,18 @@ function checkHostRoots(manifest, snapDir, keepDir) {
   return restored;
 }
 
+/** The guard folders this process holds the lock of: accept() inside accept() (aos agent new seats its agent through
+ *  teams.js, whose TEAM.md writes accept() too) runs on the lock already held instead of waiting on itself. */
+const heldGuards = new Set();
+
 /** Run fn holding the lock of the guard folder `root` (agenticos-duty-guard: every slug's snapshot lives in it). */
 function withGuardLock(root, fn) {
-  return require('../lib/fsx.js').withLockSync(root, fn, { timeoutMs: 15000, staleMs: 120000 });
+  const key = path.resolve(root);
+  if (heldGuards.has(key)) return fn();
+  return require('../lib/fsx.js').withLockSync(root, () => {
+    heldGuards.add(key);
+    try { return fn(); } finally { heldGuards.delete(key); }
+  }, { timeoutMs: 15000, staleMs: 120000 });
 }
 
 /** This process as a snapshot's owner: its pid and its start as ps tells it (the one-turn lock's pair). */

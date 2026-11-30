@@ -21,7 +21,8 @@
  *            forwarding. Every `codex mcp` call runs with CODEX_HOME set to the home aos resolves, so the registration and
  *            the edit share one file.
  *   skills   <skillsDir>/<name>/SKILL.md carries GENERATED_MARKER right under its frontmatter; only
- *            directories with that marker are ever removed or overwritten.
+ *            directories with that marker are ever removed or overwritten. Writing or removing them goes through
+ *            duty-guard's accept when the config names a vault, so a duty or Codex turn running meanwhile keeps them.
  *
  * That is the `direct` install. Where the Codex CLI installs plugins, `aos init` installs the `agenticos` plugin
  * instead (design 2026-09-23-codex-plugin): codex-plugin/ in the repo, generated from plugin/ by
@@ -586,16 +587,21 @@ function copyDir(src, dest) {
   }
 }
 
+/** The commands and skills of `pluginDir`: { cmdDir, skDir, commands, skills, names } (names: both, each once). */
+function pluginEntries(pluginDir) {
+  const cmdDir = path.join(pluginDir, 'commands');
+  const skDir = path.join(pluginDir, 'skills');
+  const commands = exists(cmdDir) ? fs.readdirSync(cmdDir).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort() : [];
+  const skills = exists(skDir) ? fs.readdirSync(skDir, { withFileTypes: true }).filter((e) => e.isDirectory() && exists(path.join(skDir, e.name, 'SKILL.md'))).map((e) => e.name).sort() : [];
+  return { cmdDir, skDir, commands, skills, names: [...new Set([...commands, ...skills])] };
+}
+
 /**
  * Generate every command and skill of `pluginDir` into `dir`. A target that exists without our marker is
  * the user's and is left alone (reported in `skipped`). Returns { written, skipped }.
  */
 function generateSkills({ pluginDir, dir, launcher, config, io, target = 'direct' }) {
-  const cmdDir = path.join(pluginDir, 'commands');
-  const skDir = path.join(pluginDir, 'skills');
-  const commands = exists(cmdDir) ? fs.readdirSync(cmdDir).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort() : [];
-  const skills = exists(skDir) ? fs.readdirSync(skDir, { withFileTypes: true }).filter((e) => e.isDirectory() && exists(path.join(skDir, e.name, 'SKILL.md'))).map((e) => e.name).sort() : [];
-  const names = [...new Set([...commands, ...skills])];
+  const { cmdDir, skDir, commands, skills, names } = pluginEntries(pluginDir);
   const ctx = { launcher, config, skillsDir: dir, names, target };
   const written = [];
   const skipped = [];
@@ -637,6 +643,18 @@ function generateSkills({ pluginDir, dir, launcher, config, io, target = 'direct
   return { written, skipped };
 }
 
+/** The SKILL.md of every generated skill under `dir`. */
+function generatedFiles(dir) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && isGenerated(path.join(dir, e.name, 'SKILL.md'))).map((e) => path.join(dir, e.name, 'SKILL.md')); } catch { return []; }
+}
+
+/** fn() writing or removing the generated skills' `files` as the user's write (duty-guard accept, agents-chat A7): a duty
+ *  or Codex turn running meanwhile keeps them, and one a run changed refuses it. Only with a vault in the config. */
+function asUserWrite(cfg, env, files, fn) {
+  if (!cfg || !cfg.vault || !files.length) return fn();
+  return runtime('persona/duty-guard.js').accept({ vault: cfg.vault, env, paths: files }, fn);
+}
+
 /** Remove every generated skill under `dir`; returns the names removed. */
 function removeSkills({ dir }) {
   const removed = [];
@@ -650,9 +668,7 @@ function removeSkills({ dir }) {
   }
   return removed;
 }
-function countGenerated(dir) {
-  try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && isGenerated(path.join(dir, e.name, 'SKILL.md'))).length; } catch { return 0; }
-}
+function countGenerated(dir) { return generatedFiles(dir).length; }
 
 // ── entry points ──────────────────────────────────────────────────────────────
 /**
@@ -668,7 +684,8 @@ function installCodexHost({ cfg, launcher, config, pluginDir, bin, run = default
   const hooksChanged = !exists(file) || fs.readFileSync(file, 'utf8') !== text;
   if (hooksChanged) fs.writeFileSync(file, text);
   const mcp = bin ? registerMcp({ bin, run, launcher, config, io, cfg, env }) : 'no-binary';
-  const skills = generateSkills({ pluginDir, dir, launcher, config, io });
+  const files = pluginEntries(pluginDir).names.map((n) => path.join(dir, n, 'SKILL.md'));
+  const skills = asUserWrite(cfg, env, files, () => generateSkills({ pluginDir, dir, launcher, config, io }));
   return { hooksFile: file, hooksChanged, mcp, skillsDir: dir, skills };
 }
 
@@ -687,7 +704,7 @@ function removeCodexHost({ cfg, bin, run = defaultRun, env = process.env, dir = 
     mcp = r.status === 0 ? 'removed' : 'failed';
     if (r.status !== 0 && io) io.warn(`codex mcp remove agenticos failed (${(r.stderr || r.stdout).trim() || 'exit ' + r.status}); run it yourself`);
   }
-  const skills = removeSkills({ dir });
+  const skills = asUserWrite(cfg, env, generatedFiles(dir), () => removeSkills({ dir }));
   return { hooksFile: file, hooksFileState, hooksRemoved: removed, mcp, skills };
 }
 
@@ -829,7 +846,7 @@ function removeDirectWiring({ cfg, bin, run = defaultRun, env = process.env, dir
     const r = run(bin, ['mcp', 'remove', 'agenticos'], mcpRunOpts(cfg, env));
     mcp = r.status === 0 && !/no mcp server/i.test(r.stdout + r.stderr);
   }
-  return { hooks, mcp, skills: removeSkills({ dir }).length };
+  return { hooks, mcp, skills: asUserWrite(cfg, env, generatedFiles(dir), () => removeSkills({ dir })).length };
 }
 
 /** Our hook entries Codex has trusted: `[hooks.state."agenticos@agenticos-workbench:hooks/hooks.json:…"]` tables with a trusted_hash. */

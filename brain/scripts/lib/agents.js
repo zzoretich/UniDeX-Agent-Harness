@@ -8,7 +8,8 @@
  *   plan(found, opts)          one row per agent with its status (D3) and the mirror writes/removals that make it so
  *   apply(actions)             performs them; every write and removal re-checks the marker and its hash first
  *   sync({ vault, userCfg })   discover → plan → apply → brain/_index/agents.json (D7); the hook (skills-sync.js), the
- *                              CLI and the HUD all end up here
+ *                              CLI and the HUD all end up here. The writes go through duty-guard's accept: the user's,
+ *                              never blamed on a duty or Codex turn running meanwhile
  *
  * A mirror is one file in the other host's agents folder: <claude config dir>/agents/<name>.md ↔
  * <codex home>/agents/<name>.toml, translated by lib/agent-translate.js, carrying `# aos-mirror: {…}` (D1). A file without
@@ -333,6 +334,15 @@ function apply(actions) {
   return out;
 }
 
+/** apply() as the user's write (duty-guard accept, agents-chat A7): a duty or Codex turn running meanwhile keeps the
+ *  mirrors its check would otherwise restore, and a mirror or a source one of them changed refuses the whole sync, so a
+ *  mirror never carries a run's change past its check. No vault, no guard. */
+function applyAsUser(actions, { vault, env }) {
+  if (!vault || !actions.length) return apply(actions);
+  const paths = actions.flatMap((a) => (a.type === 'mirror' ? [a.file, a.source] : [a.file]));
+  return require('../persona/duty-guard.js').accept({ vault, env, paths }, () => apply(actions));
+}
+
 // ── cache ────────────────────────────────────────────────────────────────────
 
 function cacheFile(vault) { return path.join(vault, 'brain', '_index', 'agents.json'); }
@@ -358,7 +368,7 @@ function sync({ vault, userCfg = null, env = process.env, roots: r, now = new Da
   const hosts = hostsOf(userCfg);
   const found = discover(R);
   const p = plan(found, { roots: R, config: agentsConfig({ vault, userCfg }), hosts });
-  const result = dryRun ? { written: [], removed: [], errors: [] } : apply(p.actions);
+  const result = dryRun ? { written: [], removed: [], errors: [] } : applyAsUser(p.actions, { vault, env });
   const failed = new Map(result.errors.map((e) => [e.id, e.message]));
   for (const row of p.rows) {
     if (!failed.has(row.id)) continue;

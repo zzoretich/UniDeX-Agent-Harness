@@ -271,6 +271,28 @@ test('installCodexHost writes hooks.json, registers the MCP server once, generat
   assert.equal(CH.codexHostStatus({ cfg: {}, launcher: LAUNCHER, run, env: { ...env, AOS_CODEX_BIN: '/x/codex' }, dir }).hookEvents, 0);
 });
 
+test('the skills it generates or removes are the user\'s write while a duty or Codex turn runs: its check keeps them (A7)', () => {
+  const G = require('../brain/scripts/persona/duty-guard.js');
+  const vault = tmp('aos-guard-vault-');
+  fs.mkdirSync(path.join(vault, 'persona'), { recursive: true });
+  const cfgHome = tmp('aos-guard-cfg-');
+  const home = tmp('aos-codex-home-guard-');
+  const dir = tmp('aos-skills-guard-');
+  const env = { CODEX_HOME: home, AOS_CONFIG: path.join(cfgHome, 'agenticos.json') };
+  const snap = G.guardDir('tick', cfgHome);
+  const watch = () => G.snapshot({ vault, slug: 'tick', dir: snap, hostRoots: [{ id: 'codex-skills', dir, kind: 'skills' }] });
+  const clean = () => assert.deepEqual(G.check({ vault, slug: 'tick', dir: snap, notify: () => assert.fail('nothing to restore') }).restored, []);
+  const { run } = fakeRun({ home });
+  watch();
+  assert.equal(CH.installCodexHost({ cfg: { vault }, launcher: LAUNCHER, config: CONFIG, pluginDir: PLUGIN, bin: '/x/codex', run, env, dir }).skills.written.length, 29);
+  clean();
+  assert.equal(CH.countGenerated(dir), 29, 'the generated skills stay');
+  watch();
+  assert.equal(CH.removeCodexHost({ cfg: { vault }, bin: '/x/codex', run, env, dir }).skills.length, 29);
+  clean();
+  assert.equal(CH.countGenerated(dir), 0, 'and their removal stays');
+});
+
 test('a user hooks.json with its own entries is merged into and left standing after removal; mcp add failure is a warning', () => {
   const home = tmp('aos-codex-home2-');
   const dir = tmp('aos-skills3-');

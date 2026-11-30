@@ -173,3 +173,32 @@ test('a host-owned skill change is reviewed, applied and undone at its configure
   fs.writeFileSync(path.join(path.dirname(skill), '.aos-mirror.json'), '{}');
   assert.throws(() => P.preview(w.root, NAME, { hostRoots }), /source skill/);
 });
+
+// PR 1 hardening (A7): approving, rejecting or undoing a proposal is the user's write, so it goes through duty-guard's
+// accept(): a duty or Codex turn running meanwhile keeps the change and the ledger line instead of restoring them.
+test('apply and undo while a duty runs are the user\'s writes: its check keeps the file and the ledger lines (A7)', () => {
+  const G = require('../persona/duty-guard.js');
+  const w = world(replace());
+  const ledger = path.join(w.root, 'persona', 'ledger.jsonl');
+  fs.writeFileSync(ledger, '{"schema":1,"event":"filed","slug":"better-routing"}\n');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'proposal-guard-home-'));
+  const env = { AOS_CONFIG: path.join(home, 'agenticos.json') };
+  const dir = G.guardDir('tick', home);
+  const clean = () => assert.deepEqual(G.check({ vault: w.root, slug: 'tick', dir, notify: () => assert.fail('nothing to restore') }).restored, []);
+  G.snapshot({ vault: w.root, slug: 'tick', dir });
+  const result = P.apply(w.root, NAME, P.preview(w.root, NAME).digest, { runRecipe: () => 'gone', undoRoot: w.undoRoot, hostRoots: [], env });
+  clean();
+  assert.equal(fs.readFileSync(w.target, 'utf8'), 'new route\n');
+  assert.match(fs.readFileSync(ledger, 'utf8'), /"event":"approved"/);
+  G.snapshot({ vault: w.root, slug: 'tick', dir });
+  P.undo(w.root, result.undoId, { undoRoot: w.undoRoot, hostRoots: [], env });
+  clean();
+  assert.equal(fs.readFileSync(w.target, 'utf8'), 'old route\n');
+  assert.match(fs.readFileSync(ledger, 'utf8'), /"event":"undone"/);
+  // a ledger line the running duty forged refuses the approval, and nothing is written
+  G.snapshot({ vault: w.root, slug: 'tick', dir });
+  fs.appendFileSync(ledger, '{"schema":1,"event":"approved","slug":"forged"}\n');
+  assert.throws(() => P.apply(w.root, NAME, P.preview(w.root, NAME).digest, { runRecipe: () => 'gone', undoRoot: w.undoRoot, hostRoots: [], env }), /A running duty changed persona\/ledger\.jsonl/);
+  assert.equal(fs.readFileSync(w.target, 'utf8'), 'old route\n');
+  assert.ok(fs.existsSync(w.proposal));
+});
