@@ -53,13 +53,17 @@ for (const g of d.hooks.SessionEnd) for (const h of g.hooks) if (h.timeout !== 3
 ' "$CODEX_HOME/hooks.json"
 grep -q '^mcp add agenticos --env AOS_CONFIG=' "$FAKE_CODEX_LOG"
 [ -f "$FAKE_CODEX_STATE" ]
-echo "== the direct registration approves the eight acting computer tools in config.toml (agent-computer D33)"
+echo "== the direct registration approves the eight acting computer tools in config.toml (agent-computer D33), and the agent tools, identity forwarding, timeout and marker are all there (agents-chat)"
 for t in open click type key scroll tab nav hover; do
   grep -A1 "^\[mcp_servers\.agenticos\.tools\.computer_$t\]\$" "$CODEX_HOME/config.toml" | grep -q '^approval_mode = "approve"$' ||
     { echo "config.toml does not approve computer_$t"; cat "$CODEX_HOME/config.toml"; exit 1; }
 done
 if grep -q 'computer_\(status\|snapshot\|screenshot\|wait\|console\)\]' "$CODEX_HOME/config.toml"; then echo "a look tool got an approval table"; exit 1; fi
 grep -q '^model = "fake-model"$' "$CODEX_HOME/config.toml"
+node -e '
+const gaps = require(process.argv[2]).mcpGaps(require("fs").readFileSync(process.argv[1], "utf8"));
+if (gaps.length) throw new Error("config.toml lacks " + gaps.join("; "));
+' "$CODEX_HOME/config.toml" "$ROOT/cli/codex-host.js"
 [ -f "$SKILLS/wrap/SKILL.md" ] && [ -f "$SKILLS/remember/SKILL.md" ] && [ -f "$SKILLS/recall/SKILL.md" ]
 ! grep -q 'CLAUDE_PLUGIN_ROOT' "$SKILLS/wrap/SKILL.md"
 grep -q 'mcp__agenticos__wrap_session' "$SKILLS/wrap/SKILL.md"
@@ -101,13 +105,22 @@ grep -q '^plugin add agenticos@agenticos-workbench --json$' "$FAKE_CODEX_LOG"
 [ ! -e "$SKILLS/wrap" ] && [ ! -e "$SKILLS/remember" ]
 [ ! -e "$FAKE_CODEX_STATE" ]
 node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (c.hosts.codex.install !== "plugin") throw new Error("install: " + c.hosts.codex.install)' "$CLAUDE_CONFIG_DIR/agenticos.json"
-echo "== the direct registration left with its approvals; the plugin's own server entry approves the same eight (agent-computer D33)"
+echo "== the direct registration left with its approvals; the plugin's own server entry approves the acting computer tools and the agent tools that write, and forwards the agent's identity (agent-computer D33, agents-chat)"
 if grep -q 'mcp_servers\.agenticos' "$CODEX_HOME/config.toml"; then echo "config.toml still has the direct registration's tables"; cat "$CODEX_HOME/config.toml"; exit 1; fi
 node -e '
-const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mcpServers.agenticos;
-const want = ["computer_open", "computer_click", "computer_type", "computer_key", "computer_scroll", "computer_tab", "computer_nav", "computer_hover"];
-if (JSON.stringify(s.tools) !== JSON.stringify(Object.fromEntries(want.map((t) => [t, { approval_mode: "approve" }])))) throw new Error("plugin tools: " + JSON.stringify(s.tools));
-' "$PLUGIN/.mcp.json"
+const [file, root] = process.argv.slice(1);
+const s = JSON.parse(require("fs").readFileSync(file, "utf8")).mcpServers.agenticos;
+// The lists cli/codex-host.js approves and forwards, read from the runtime it reads them from: never a second copy here.
+const rt = (rel) => require(require("path").join(root, "brain", "scripts", rel));
+const { COMPUTER_TOOLS, COMPUTER_LOOK } = rt("sdk/computer-tools.js");
+const want = [...COMPUTER_TOOLS.filter((t) => !COMPUTER_LOOK.includes(t)), ...rt("sdk/lib/agent-tools.js").CODEX_APPROVED];
+if (JSON.stringify(s.tools) !== JSON.stringify(Object.fromEntries(want.map((t) => [t, { approval_mode: "approve" }])))) throw new Error("plugin tools: " + Object.keys(s.tools || {}).join(","));
+if (!s.env || s.env.AOS_MCP_IDENTITY !== "1") throw new Error("plugin env: " + JSON.stringify(s.env));
+const unforwarded = rt("lib/agent-ask.js").AGENT_ENV_VARS.filter((v) => !(s.env_vars || []).includes(v));
+if (unforwarded.length) throw new Error("plugin env_vars lacks " + unforwarded.join(","));
+if (s.tool_timeout_sec !== 3660) throw new Error("plugin tool_timeout_sec: " + s.tool_timeout_sec);
+console.log("plugin entry ok: " + want.length + " approved tools (" + want.join(",") + "), marker, " + s.env_vars.length + " env_vars, tool_timeout_sec " + s.tool_timeout_sec);
+' "$PLUGIN/.mcp.json" "$ROOT"
 
 echo "== the plugin's hook commands run for real, the way Codex runs them (\${PLUGIN_ROOT}, no AOS_CONFIG)"
 PLUGIN_ROOT="$PLUGIN" run_hooks "$PLUGIN/hooks/hooks.json" plugin
