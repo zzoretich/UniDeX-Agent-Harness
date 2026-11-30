@@ -143,7 +143,8 @@ async function main(argv, {
       }
       case 'stop': {
         const r = await AR.stopAgent(v, needId(), { env });
-        say(r.stopped ? `stopped ${id}${r.run ? ` (${r.run})` : ''}${r.dropped ? `; dropped ${r.dropped} queued message(s)` : ''}` : `${id} is not running`);
+        const dropped = r.dropped ? `; dropped ${r.dropped} queued message(s)` : '';
+        say(r.stopped ? `stopped ${id}${r.run ? ` (${r.run})` : ''}${dropped}` : r.dropped ? `${id} had no turn running${dropped}` : `${id} is not running`);
         return 0;
       }
       case 'list': {

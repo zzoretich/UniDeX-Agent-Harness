@@ -9,7 +9,8 @@
  * can rewrite it (agent-run.js pathsFor):
  *
  *   state.json     sessions, queue, held
- *   running.json   the one-turn lock: the runner's pid, its start time, the run id and the input it serves (no text)
+ *   running.json   the one-turn lock: the runner's pid, its start time, the run id and the input it serves (no text);
+ *                  one with no start time (ps could not tell it) holds for STALE_LOCK_MS only
  *   agent.json     workdirs the agent may write (D24)
  *   allow.json, cards/   the approval state, so an agent cannot answer its own card
  *
@@ -27,6 +28,9 @@ const PERSONA_ID = 'persona';
 const ROW_KINDS = ['user', 'text', 'step', 'ask', 'asked', 'answer', 'card', 'decision', 'routine', 'team', 'run'];
 const THREAD = 'thread.jsonl';
 const BLOCK = 64 * 1024;
+/** How long a lock with no recorded process start counts as alive, and how long a spawn marker (agent-run.js) or an
+ *  unreadable lock is given before it is called stale. */
+const STALE_LOCK_MS = 10000;
 
 function checkId(id) {
   if (typeof id !== 'string' || !teams.AGENT_RE.test(id) || id === '.' || id === '..') throw new Error(`bad agent id: ${id}`);
@@ -182,7 +186,9 @@ function unreadable(dir) {
   return { alive: false, unreadable: true, mtimeMs };
 }
 
-/** The lock record plus `alive`, or null when there is no lock. */
+/** The lock record plus `alive`, or null when there is no lock. A record with a process start is alive while that pid
+ *  is (and ps, when it can tell, gives the same start); one without is alive only while its pid is and for STALE_LOCK_MS
+ *  after it was written (a forged or foreign lock naming a live pid would otherwise hold the queue forever). */
 function lockInfo(dir) {
   let rec;
   try { rec = JSON.parse(fs.readFileSync(lockFile(dir), 'utf8')); } catch (e) {
@@ -196,6 +202,10 @@ function lockInfo(dir) {
     if (alive && Number.isFinite(rec.start)) {
       const now = teams.processStart(rec.pid);
       if (now !== null && Math.abs(now - rec.start) > 2000) alive = false;
+    } else if (alive) {
+      let age = -1;
+      try { age = Date.now() - Math.floor(fs.statSync(lockFile(dir)).mtimeMs); } catch { /* gone since */ }
+      alive = age >= 0 && age < STALE_LOCK_MS; // a time in the future (the clock went back) is stale too
     }
   }
   return { ...rec, alive };
@@ -213,6 +223,6 @@ function releaseLock(dir, { run } = {}) {
 }
 
 module.exports = {
-  PERSONA_ID, ROW_KINDS, threadDir, approvalDir, appendRow, readRows, readState, updateState, readAgentConfig,
+  PERSONA_ID, ROW_KINDS, STALE_LOCK_MS, threadDir, approvalDir, appendRow, readRows, readState, updateState, readAgentConfig,
   takeLock, lockInfo, releaseLock,
 };

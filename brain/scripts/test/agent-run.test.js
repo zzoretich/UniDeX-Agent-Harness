@@ -165,6 +165,66 @@ test('a forged or stale lock never gets a process signalled: no recorded start, 
   } finally { victim.kill('SIGKILL'); }
 });
 
+test('the spawn marker never outlives a worker that did not come up: an async spawn error, a stop before it starts; a marker from the future is stale (A2)', async () => {
+  const { EventEmitter } = require('events');
+  const w = world();
+  const errorsOf = () => fs.readFileSync(path.join(w.ctl(), 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.kind === 'worker-error');
+  // the worker cannot be spawned (its node is gone): the error comes after spawn() returned, and the marker goes with it
+  const failing = () => { const c = new EventEmitter(); c.unref = () => {}; setImmediate(() => c.emit('error', new Error('spawn node ENOENT'))); return c; };
+  assert.equal(AR.startTurn(w.vault, 'assistant', { text: 'one' }, { env: w.env, spawn: failing, cfg: w.cfg, dirs: w.dirs }).started, true);
+  assert.ok(w.state().spawning);
+  await waitFor(() => !w.state().spawning, 'the marker to clear');
+  assert.deepEqual(errorsOf().map((r) => [r.agent, r.error]), [['assistant', 'the worker could not start: spawn node ENOENT']]);
+  const h = harness(w);
+  assert.equal(h.send('assistant', 'two').started, true, 'the next send starts a worker at once');
+  await h.settle();
+  assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two'], 'the queued input ran too');
+  // a worker told to stop before it took an input (agent.js on a SIGTERM): its marker goes, the queue waits
+  AR.startTurn(w.vault, 'assistant', { text: 'three' }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
+  assert.ok(w.state().spawning);
+  await AR.runWorker(w.vault, 'assistant', { env: w.env, deps: { ...h.deps, ctl: { stopping: true } } });
+  assert.equal(w.state().spawning, undefined);
+  assert.equal(w.state().queue.length, 1, 'the input waits for the next worker');
+  // a marker stamped in the future (the clock jumped back) is stale: the next send starts a worker
+  AT.updateState(w.ctl(), (s) => { s.spawning = { at: Date.now() + 60 * 60 * 1000 }; });
+  assert.equal(h.send('assistant', 'four').started, true);
+  await h.settle();
+  assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two', 'three', 'four']);
+});
+
+test('a lock with no start time is alive only while its pid is, and for the stale window; stop on a stuck queue says what it dropped (A3)', async () => {
+  const w = world();
+  const victim = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
+  try {
+    await waitFor(() => victim.pid && alive(victim.pid), 'the victim process');
+    const P = AR.pathsFor(w.vault, 'assistant', w.env);
+    fs.mkdirSync(P.ctl, { recursive: true });
+    const lockFile = path.join(P.ctl, 'running.json');
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: victim.pid, run: 'run_nostart' }));
+    assert.equal(AT.lockInfo(P.ctl).alive, true, 'fresh, it may be a worker whose start ps could not tell');
+    const at = (ms) => { const d = new Date(Date.now() + ms); fs.utimesSync(lockFile, d, d); };
+    at(-AR.STALE_LOCK_MS - 1000);
+    assert.equal(AT.lockInfo(P.ctl).alive, false, 'past the stale window it is not, though its pid lives');
+    at(60 * 60 * 1000);
+    assert.equal(AT.lockInfo(P.ctl).alive, false, 'nor one stamped in the future');
+    at(-AR.STALE_LOCK_MS - 1000);
+    const h = harness(w);
+    assert.equal(h.send('assistant', 'hi').started, true, 'the next send reaps it and starts a worker');
+    await h.settle();
+    const ends = w.rows().filter((r) => r.kind === 'run' && r.phase === 'end');
+    assert.deepEqual(ends.map((r) => r.status), ['killed', 'ok']);
+    assert.equal(ends[0].run, 'run_nostart');
+    assert.ok(alive(victim.pid), 'the pid it named is never signalled');
+  } finally { victim.kill('SIGKILL'); }
+  // a stuck queue (no worker, no lock): stop drops it and says so
+  for (const text of ['one', 'two']) AR.startTurn(w.vault, 'assistant', { text }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
+  AT.updateState(w.ctl(), (s) => { delete s.spawning; });
+  const r = await cli(w, ['stop', 'assistant']);
+  assert.deepEqual([r.code, r.out.trim()], [0, 'assistant had no turn running; dropped 2 queued message(s)']);
+  assert.deepEqual(w.state().queue, []);
+  assert.equal((await cli(w, ['stop', 'assistant'])).out.trim(), 'assistant is not running');
+});
+
 test('stop drops the queue, kills the running turn and writes status: killed', async () => {
   const w = world();
   const pidfile = path.join(w.root, 'fake.pid');

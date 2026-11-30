@@ -25,8 +25,9 @@
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
  *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops }. Under
  *     the state lock: reap a dead worker's lock, append the row, queue the input, and start a worker only when no live one
- *     holds the lock, none is starting (state.spawning, set here, cleared by the worker, ignored after STALE_LOCK_MS) and
- *     the session is not held (D29). An input from an agent carries a chain and hops: `chain` and `hops` when given (an
+ *     holds the lock, none is starting (state.spawning, set here, cleared by the worker, by a spawn that failed or by a
+ *     worker that broke before it took an input; ignored after STALE_LOCK_MS, or when stamped in the future) and the
+ *     session is not held (D29). An input from an agent carries a chain and hops: `chain` and `hops` when given (an
  *     agent_ask, agent-ask.js, or a report-back), else the caller's AOS_AGENT_CHAIN and one more hop. `via` (turn |
  *     session, D31) and `status` (an answer's) go on the row. First, under the same lock, expired approval cards are
  *     answered (agent-approve.js expireCards) and a `user` input denies every open card (D28, moveOn: the user moved on),
@@ -106,7 +107,7 @@ const fsx = require('./fsx.js');
 
 const AGENT_JS = path.join(__dirname, '..', 'agent.js');
 const DIRECT = 'direct';
-const STALE_LOCK_MS = 10000;
+const STALE_LOCK_MS = AT.STALE_LOCK_MS;
 const STOP_GRACE_MS = 5000;
 const REAP_SCAN_ROWS = 500;
 const ERR_TAIL = 4000;
@@ -379,9 +380,12 @@ function signal(pid, sig) {
   try { process.kill(pid, sig); } catch { /* gone */ }
 }
 
-/** Whether a worker is starting (state.spawning, set by whoever started it, cleared by the worker; stale after
- *  STALE_LOCK_MS). */
-function starting(s) { return !!s.spawning && Number.isFinite(s.spawning.at) && Date.now() - s.spawning.at < STALE_LOCK_MS; }
+/** Whether a worker is starting (state.spawning, set by whoever started it, cleared by the worker, or by its spawner when
+ *  the spawn fails; stale after STALE_LOCK_MS, and at once when it is stamped in the future: the clock went back). */
+function starting(s) {
+  const age = s.spawning && Number.isFinite(s.spawning.at) ? Date.now() - s.spawning.at : -1;
+  return age >= 0 && age < STALE_LOCK_MS;
+}
 
 /** Whether state.held is a live Open in Code terminal: attachAgent's process, by its pid and the start time it recorded
  *  (by its pid alone when ps could not tell the start). A hold whose process is gone (a killed terminal) is dropped, so its
@@ -466,10 +470,18 @@ function patchLock(ctl, run, patch) {
 
 // ── send ──
 
-/** Start the detached worker: `node agent.js --worker <id>`, outliving the caller (the app, a terminal, an MCP server). */
-function spawnWorker(vault, id, { env = process.env, spawn = nodeSpawn } = {}) {
+/** Start the detached worker: `node agent.js --worker <id>`, outliving the caller (the app, a terminal, an MCP server).
+ *  `marker` is the spawn marker's `at` its caller set: a spawn that fails after this returns (no node) clears it, so the
+ *  next send starts one at once, and leaves a worker-error row; the input stays queued. */
+function spawnWorker(vault, id, { env = process.env, spawn = nodeSpawn, marker } = {}) {
   const child = spawn(process.execPath, [AGENT_JS, '--worker', id], { detached: true, stdio: 'ignore', env: { ...env, AOS_VAULT: vault } });
-  if (child && typeof child.on === 'function') child.on('error', () => { /* the input stays queued; the next send starts one */ });
+  if (child && typeof child.on === 'function') {
+    child.on('error', (e) => {
+      const ctl = AT.approvalDir(id, env);
+      workerError(ctl, id, `the worker could not start: ${e.message}`);
+      try { AT.updateState(ctl, (s) => { if (s.spawning && s.spawning.at === marker) delete s.spawning; }); } catch { /* the next send's marker check */ }
+    });
+  }
   if (child && typeof child.unref === 'function') child.unref();
   return child;
 }
@@ -502,6 +514,7 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   let held = false;
   let started = false;
   let reaped = null;
+  const marker = Date.now();
   // One critical section with the worker's pop: either this input is queued before the worker looks, or the worker has
   // released the lock and this starts the next one. The row goes in under it too, so rows and queue keep one order. A
   // worker that is still starting (a fork takes a moment to take the lock) is the spawn marker: no second one starts.
@@ -514,11 +527,11 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
     s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ts: row.ts });
     held = liveHold(s);
     started = !held && !starting(s) && !AT.lockInfo(P.ctl);
-    if (started) s.spawning = { at: Date.now() };
+    if (started) s.spawning = { at: marker };
   });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps: { workerSpawn: spawn, cfg, dirs } });
   if (started) {
-    try { spawnWorker(vault, id, { env, spawn }); } catch (e) { AT.updateState(P.ctl, (s) => { delete s.spawning; }); throw e; }
+    try { spawnWorker(vault, id, { env, spawn, marker }); } catch (e) { AT.updateState(P.ctl, (s) => { delete s.spawning; }); throw e; }
   }
   return { row, queued: !started, started, held };
 }
@@ -837,13 +850,13 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
   const P = pathsFor(vault, id, env);
   const ctl = deps.ctl || {};
   for (;;) {
-    if (ctl.stopping) return;
     const run = newRunId();
     let input = null;
     let reaped = null;
     AT.updateState(P.ctl, (s) => {
       delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
       reaped = reapIfDead(P);
+      if (ctl.stopping) return; // told to stop (a signal): what is queued waits for the next send's worker
       if (liveHold(s) || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
       // The lock records which input this run serves (never its text), so a reaper can answer a handoff it ends.
       const q = s.queue[0];
@@ -1099,15 +1112,16 @@ function releaseHold(vault, id, { env = process.env, spawn = nodeSpawn, deps = {
   const P = pathsFor(vault, id, env);
   let started = false;
   let reaped = null;
+  const marker = Date.now();
   AT.updateState(P.ctl, (s) => {
     if (s.held && s.held.pid === process.pid) s.held = null;
     reaped = reapIfDead(P);
     started = !liveHold(s) && s.queue.length > 0 && !starting(s) && !AT.lockInfo(P.ctl);
-    if (started) s.spawning = { at: Date.now() };
+    if (started) s.spawning = { at: marker };
   });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps: { ...deps, workerSpawn: spawn } });
   if (started) {
-    try { spawnWorker(vault, id, { env, spawn }); } catch { AT.updateState(P.ctl, (s) => { delete s.spawning; }); started = false; }
+    try { spawnWorker(vault, id, { env, spawn, marker }); } catch { AT.updateState(P.ctl, (s) => { delete s.spawning; }); started = false; }
   }
   return started;
 }
