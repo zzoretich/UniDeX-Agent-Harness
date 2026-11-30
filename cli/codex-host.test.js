@@ -354,7 +354,7 @@ test('the plugin wiring names nothing on this machine: ${PLUGIN_ROOT} in hooks, 
 // ── the server's approvals and identity (agent-computer D33, agents-chat Task 6 fix R-C1) ─────────────
 const ACTING = ['computer_open', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_tab', 'computer_nav', 'computer_hover'];
 /** The agent tools that write: Codex must approve them too, or a headless agent turn is refused them. */
-const AGENT_ACTING = ['agent_ask', 'todo_add', 'notify_post'];
+const AGENT_ACTING = ['agent_ask', 'todo_add', 'notify_post', 'agent_instructions'];
 const APPROVED = [...ACTING, ...AGENT_ACTING];
 /** What the server needs forwarded to know an agent turn's identity (lib/agent-ask.js AGENT_ENV_VARS). */
 const FORWARDED = ['AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'];
@@ -369,7 +369,7 @@ const serverDone = done(codexServer);
 const GAPS = [`approval_mode = "approve" for ${APPROVED.join(', ')}`, `env_vars forwarding ${FORWARDED.join(', ')}`, 'tool_timeout_sec = 3660',
   'AOS_MCP_IDENTITY = "1" in [mcp_servers.agenticos.env]'];
 
-test('the plugin\'s server entry approves the eight acting computer tools and the three writing agent tools, forwards the agent identity with its marker, and lets agent_ask wait (agent-computer D33, Task 6 fix R-C1)', () => {
+test('the plugin\'s server entry approves the eight acting computer tools and the four writing agent tools, forwards the agent identity with its marker, and lets agent_ask wait (agent-computer D33, Task 6 fix R-C1)', () => {
   const { COMPUTER_TOOLS, COMPUTER_LOOK } = require('../brain/scripts/sdk/computer-tools.js');
   assert.deepEqual(CH.approvedComputerTools(), COMPUTER_TOOLS.filter((t) => !COMPUTER_LOOK.includes(t)));
   assert.deepEqual(CH.approvedComputerTools(), ACTING);
@@ -535,7 +535,8 @@ test('withMcpApprovals edits only what it must: a wrong mode in place, a missing
     + '\n[mcp_servers.agenticos.tools.computer_tab]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.computer_nav]\napproval_mode = "approve"\n'
     + '\n[mcp_servers.agenticos.tools.computer_hover]\napproval_mode = "approve"\n'
     + '\n[mcp_servers.agenticos.tools.agent_ask]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.todo_add]\napproval_mode = "approve"\n'
-    + '\n[mcp_servers.agenticos.tools.notify_post]\napproval_mode = "approve"\n\n[mcp_servers.zeta]\ncommand = "z"\n');
+    + '\n[mcp_servers.agenticos.tools.notify_post]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.agent_instructions]\napproval_mode = "approve"\n'
+    + '\n[mcp_servers.zeta]\ncommand = "z"\n');
   assert.deepEqual(CH.mcpApprovalsIn(ok(partial).text), APPROVED);
   assert.deepEqual(ok(partial).replaced, [{ tool: 'computer_type', was: 'prompt' }], 'a mode the user set is reported');
   // Already approved in single quotes counts; a quoted header counts.

@@ -184,3 +184,32 @@ test('sameInstructions: the same prompt by hand on both hosts, host wording asid
   assert.equal(A.sameInstructions(c, x), true);
   assert.equal(A.sameInstructions(c, A.readCodex('name = "a"\ndescription = "b"\ndeveloper_instructions = "Other"\n')), false);
 });
+
+test('agentFile: a new agent\'s own file on each host, read back as written, with no mirror marker (agents-chat §4.8)', () => {
+  const body = 'You are Penny.\r\nAsk for "the job" \\ first.\n';
+  const md = A.agentFile('claude', { name: 'penny', description: 'Penny: an agent', body });
+  const c = A.readClaude(md);
+  assert.deepEqual([c.ok, c.name, c.description, c.tools, c.body.trim()], [true, 'penny', 'Penny: an agent', null, 'You are Penny.\nAsk for "the job" \\ first.']);
+  const toml = A.agentFile('codex', { name: 'penny', description: 'Penny "P"', body });
+  const x = A.readCodex(toml);
+  assert.deepEqual([x.ok, x.name, x.description, x.instructions], [true, 'penny', 'Penny "P"', 'You are Penny.\nAsk for "the job" \\ first.\n']);
+  assert.equal(A.readMarker(md, 'md'), null);
+  assert.equal(A.readMarker(toml, 'toml'), null);
+});
+
+test('withInstructions: only the instructions change; every other key, table and comment stays (agents-chat D33)', () => {
+  const md = '---\nname: a\ndescription: b\ntools: Read, Grep\nmodel: sonnet\n---\n\nOld body.\nMore.\n';
+  assert.equal(A.withInstructions('claude', md, 'New body.'), '---\nname: a\ndescription: b\ntools: Read, Grep\nmodel: sonnet\n---\n\nNew body.\n');
+  assert.throws(() => A.withInstructions('claude', 'no frontmatter\n', 'x'), /frontmatter/);
+  // In place, whatever string form it had; CRLF read as LF
+  const toml = 'name = "a"\r\ndescription = "b"\r\ndeveloper_instructions = \'old\' # was\r\nmodel = "gpt-5.5"\r\n\r\n[mcp_servers.docs]\r\ncommand = "docs"\r\n';
+  const once = A.withInstructions('codex', toml, 'New "body".');
+  assert.equal(once, 'name = "a"\ndescription = "b"\ndeveloper_instructions = """\nNew \\"body\\".\n"""\nmodel = "gpt-5.5"\n\n[mcp_servers.docs]\ncommand = "docs"\n');
+  assert.deepEqual([A.readCodex(once).instructions, A.readCodex(once).model], ['New "body".\n', 'gpt-5.5']);
+  assert.equal(A.withInstructions('codex', once, 'Again.'), once.replace('New \\"body\\".', 'Again.'), 'a multi-line value is replaced whole');
+  // None yet: after the last top-level key, before the first table
+  const bare = 'name = "a"\ndescription = "b"\n# docs\n[mcp_servers.docs]\ncommand = "docs"\n';
+  assert.equal(A.withInstructions('codex', bare, 'Body.'), 'name = "a"\ndescription = "b"\ndeveloper_instructions = """\nBody.\n"""\n# docs\n[mcp_servers.docs]\ncommand = "docs"\n');
+  assert.equal(A.withInstructions('codex', 'name = "a"', 'Body.'), 'name = "a"\ndeveloper_instructions = """\nBody.\n"""\n');
+  assert.throws(() => A.withInstructions('codex', 'name = ', 'x'));
+});

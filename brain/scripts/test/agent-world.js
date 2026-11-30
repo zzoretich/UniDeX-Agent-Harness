@@ -18,7 +18,9 @@ const { main } = require('../agent.js');
 const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
 
 // FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff). `vars` in the log: the agent variables
-// its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS).
+// its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS). Without -p it is an interactive
+// session (`aos agent attach`): it sleeps FAKE_SLEEP_MS, then leaves one turn in the session's transcript under
+// <CLAUDE_CONFIG_DIR>/projects/ (the one already there, else a new one) and exits FAKE_EXIT.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs');
 const args = process.argv.slice(2);
@@ -26,6 +28,21 @@ const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i +
 const e = process.env;
 const vars = Object.keys(e).filter((k) => /^AOS_(HEADLESS$|AGENT_)/.test(k)).sort();
 fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), vars, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR } }) + '\\n');
+if (!args.includes('-p')) {
+  const path = require('path');
+  const id = at('--resume');
+  const projects = path.join(e.CLAUDE_CONFIG_DIR, 'projects');
+  const have = (fs.existsSync(projects) ? fs.readdirSync(projects) : []).map((d) => path.join(projects, d, id + '.jsonl')).find((f) => fs.existsSync(f));
+  const file = have || path.join(projects, 'attached', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (e.FAKE_SLEEP_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(e.FAKE_SLEEP_MS));
+  const ts = new Date().toISOString();
+  const line = (o) => fs.appendFileSync(file, JSON.stringify({ sessionId: id, timestamp: ts, ...o }) + '\\n');
+  line({ type: 'user', uuid: 'u-term', message: { role: 'user', content: 'from the terminal' } });
+  line({ type: 'assistant', uuid: 'a-term', message: { id: 'm-term', role: 'assistant', model: 'claude-sonnet-5', stop_reason: 'end_turn',
+    content: [{ type: 'tool_use', id: 'tu-term', name: 'Read', input: { file_path: 'notes.md' } }, { type: 'text', text: 'done in code' }] } });
+  process.exit(Number(e.FAKE_EXIT || 0));
+}
 const sid = at('--resume') || at('--session-id') || 'none';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 out({ type: 'system', subtype: 'init', session_id: sid });
@@ -98,6 +115,7 @@ function world({ agents = { assistant: 'claude' }, hosts = {}, cfg: extra = {} }
   const env = { ...process.env, HOME: home, AOS_VAULT: vault, AOS_CONFIG: configFile, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexDir, FAKE_ARGS_LOG: argsLog };
   delete env.NODE_OPTIONS; // the suite's preload is a relative path, and the fakes run from the vault
   delete env.AOS_HEADLESS;
+  for (const k of ['CLAUDECODE', 'CLAUDE_PROJECT_DIR', 'AOS_HOST']) delete env[k]; // no session around the test picks a host
   const cfg = deepMerge(DEFAULTS, user);
   const dirs = { claudeDir, codexDir };
   const log = () => (fs.existsSync(argsLog) ? fs.readFileSync(argsLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);

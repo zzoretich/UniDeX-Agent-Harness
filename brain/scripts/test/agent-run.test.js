@@ -21,12 +21,21 @@ process.env.AOS_VAULT = LEDGER_VAULT;
 
 const AR = require('../lib/agent-run.js');
 const AT = require('../lib/agent-threads.js');
+const AA = require('../lib/agent-approve.js');
+const A = require('../lib/agent-translate.js');
+const T = require('../lib/teams.js');
+const G = require('../persona/duty-guard.js');
 const SL = require('../sdk/lib/spend-ledger.js');
 const { GUARDED } = require('../lib/write-areas.js');
-const { claudeAgent, world, harness, cli, waitFor, flag } = require('./agent-world.js');
+const { claudeAgent, world, harness, cli, waitFor, flag, withClient } = require('./agent-world.js');
 
+const TEMPLATES = path.join(__dirname, '..', '..', '..', 'vault-template', 'persona', 'teams');
 const ledgerRows = (file = SL.SPEND_PATH) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const personaOn = (w) => fs.writeFileSync(path.join(w.vault, 'persona', 'IDENTITY.md'), 'You are Chief, the Chief of Staff.\n');
+/** The Chief of Staff's team (D30): a top-level team led by `agent: persona`. */
+const chiefTeam = (w, id = 'office') => T.newTeam(T.teamsRoot(w.vault), { id, name: 'Office', lead: 'persona', templatesDir: TEMPLATES, env: {}, ...w.dirs });
+const textOf = (res) => res.content[0].text;
 
 test('send appends the user row and one worker runs the turn; turn 2 resumes the session', async () => {
   const w = world();
@@ -238,7 +247,8 @@ test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos too
   const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
   for (const want of ['Read', 'mcp__mail__search', 'Edit(persona/agents/assistant/**)', 'Write(persona/agents/assistant/**)', 'Edit(persona/assistant/**)',
     'Write(persona/assistant/**)', 'mcp__plugin_agenticos_agenticos__todo_add', 'mcp__plugin_agenticos_agenticos__notify_post',
-    'mcp__plugin_agenticos_agenticos__recall', 'mcp__plugin_agenticos_agenticos__memory_search', 'mcp__plugin_agenticos_agenticos__memory_read', 'Bash(git status --short)']) {
+    'mcp__plugin_agenticos_agenticos__recall', 'mcp__plugin_agenticos_agenticos__memory_search', 'mcp__plugin_agenticos_agenticos__memory_read', 'Bash(git status --short)',
+    'mcp__plugin_agenticos_agenticos__agent_instructions']) { // its own card, so the call itself needs none
     assert.ok(list.includes(want), `missing ${want}`);
   }
   for (const never of ['Write', 'Bash', 'Edit', 'Edit(notes/**)', 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']) {
@@ -633,6 +643,300 @@ test('send refuses a missing agent (exit 1) and a malformed call (exit 2); list 
     { id: 'assistant', running: false, held: false, queued: 0, workdirs: [], sessionHost: 'claude' },
     { id: 'researcher', running: false, held: false, queued: 0, workdirs: ['persona/researcher'], sessionHost: null },
   ]);
+});
+
+test('new writes the agent file on the picked host, seats it in the Chief of Staff\'s team, refuses headless and a taken id', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  chiefTeam(w);
+  const r = await cli(w, ['new', 'penny', '--name', 'Penny', '--host', 'codex']);
+  assert.equal(r.code, 0, r.err);
+  const toml = fs.readFileSync(path.join(w.codexDir, 'agents', 'penny.toml'), 'utf8');
+  const cx = A.readCodex(toml);
+  assert.deepEqual([cx.ok, cx.name], [true, 'penny']);
+  assert.match(cx.description, /^Penny\b/);
+  assert.match(cx.instructions, /You are Penny/);
+  assert.match(cx.instructions, /agent_instructions/, 'the stub asks for its job, then drafts its instructions as a card');
+  assert.equal(A.readMarker(toml, 'toml'), null, 'its own file, never an aos agents sync mirror');
+  assert.equal(fs.existsSync(path.join(w.claudeDir, 'agents', 'penny.md')), false, 'one host: the one picked');
+  const seat = T.readTeam(T.teamsRoot(w.vault), 'office').members.find((m) => m.agent === 'penny');
+  assert.deepEqual([seat.id, seat.provider, seat.role], ['penny', 'codex', 'Member']);
+  assert.match(r.out, /penny/);
+  assert.match(r.out, /office/);
+  assert.equal((await AR.resolveAgent(w.vault, 'penny', { cfg: w.cfg, env: w.env, dirs: w.dirs })).host, 'codex');
+  assert.equal(fs.existsSync(w.dir('penny')) || fs.existsSync(w.ctl('penny')), false, 'no chat until the first message');
+
+  // no --host: the configured default (lib/host.js): both hosts on and no session hint → Claude Code
+  assert.equal((await cli(w, ['new', 'scout', '--name', 'Field Scout'])).code, 0);
+  const md = A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'scout.md'), 'utf8'));
+  assert.deepEqual([md.ok, md.name, md.tools], [true, 'scout', null], 'no tools: line, so its turns get the read-only defaults');
+  assert.match(md.description, /^Field Scout\b/);
+  assert.match(md.body, /agent_instructions/);
+  const codexOnly = world({ agents: {}, hosts: { claude: { enabled: false } } });
+  assert.equal((await cli(codexOnly, ['new', 'scout', '--name', 'Scout'])).code, 0);
+  assert.ok(fs.existsSync(path.join(codexOnly.codexDir, 'agents', 'scout.toml')), 'the one host that is on');
+  assert.equal(T.chiefTeam(T.teamsRoot(codexOnly.vault)), null);
+
+  // refused: headless (no agent makes agents), a taken name on either host, a reserved or malformed id, a leftover chat
+  const nothing = (id) => assert.equal(['claude', 'codex'].some((h) => fs.existsSync(path.join(h === 'claude' ? w.claudeDir : w.codexDir, 'agents', `${id}.${h === 'claude' ? 'md' : 'toml'}`))), false, `${id} was written`);
+  let x = await cli(w, ['new', 'helper', '--name', 'Helper'], { env: { ...w.env, AOS_HEADLESS: '1' } });
+  assert.deepEqual([x.code, /headless/.test(x.err)], [1, true]);
+  nothing('helper');
+  for (const id of ['assistant', 'penny']) {
+    x = await cli(w, ['new', id, '--name', 'Again', '--host', id === 'penny' ? 'claude' : 'codex']);
+    assert.deepEqual([x.code, /already/.test(x.err)], [1, true], id);
+  }
+  for (const id of ['persona', 'duties', 'routines', 'skills', 'IDENTITY.md', 'PLAYBOOK.md', 'Persona', 'Skills', 'identity.md']) {
+    x = await cli(w, ['new', id, '--name', 'Reserved']);
+    assert.deepEqual([x.code, /reserved/.test(x.err)], [1, true], id);
+  }
+  for (const id of ['explore', 'general-purpose', 'worker', 'default']) {
+    x = await cli(w, ['new', id, '--name', 'Built in']);
+    assert.deepEqual([x.code, /built-in/.test(x.err)], [1, true], id);
+  }
+  for (const id of ['../x', 'Pen.ny', 'pen_ny', 'Penny', '-penny']) assert.equal((await cli(w, ['new', id, '--name', 'Bad'])).code, 2, id);
+  fs.mkdirSync(w.dir('ghost'), { recursive: true });
+  fs.writeFileSync(path.join(w.dir('ghost'), 'thread.jsonl'), '');
+  fs.mkdirSync(w.ctl('ghost2'), { recursive: true });
+  for (const id of ['ghost', 'ghost2']) {
+    x = await cli(w, ['new', id, '--name', 'Ghost']);
+    assert.deepEqual([x.code, /chat/.test(x.err)], [1, true], id);
+    nothing(id);
+  }
+  for (const argv of [['new', 'helper'], ['new', 'helper', '--name', ''], ['new', 'helper', '--name', 'a\nb'], ['new', 'helper', '--name', 'Helper', '--host', 'cursor'], ['new', '--name', 'Helper']]) {
+    assert.equal((await cli(w, argv)).code, 2, JSON.stringify(argv));
+  }
+  const off = world({ agents: {}, hosts: { codex: { enabled: false } } });
+  x = await cli(off, ['new', 'helper', '--name', 'Helper', '--host', 'codex']);
+  assert.deepEqual([x.code, /not an enabled host/.test(x.err)], [1, true]);
+  assert.equal(fs.existsSync(path.join(off.codexDir, 'agents', 'helper.toml')), false);
+});
+
+test('set stores workdirs; a path with .. or outside the vault is refused', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  const stored = () => JSON.parse(fs.readFileSync(path.join(w.ctl(), 'agent.json'), 'utf8')).workdirs;
+  let r = await cli(w, ['set', 'assistant', '--workdirs', 'persona/assistant,notes/reading list,./notes/x/,notes/x']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(stored(), ['persona/assistant', 'notes/reading list', 'notes/x'], 'vault-relative, normalized, each once');
+  assert.equal(fs.existsSync(path.join(w.dir(), 'agent.json')), false, 'outside the vault, where no turn writes (D21)');
+  assert.deepEqual(AR.workdirsOf(w.vault, 'assistant', { env: w.env }), ['persona/assistant', 'notes/reading list', 'notes/x']);
+  const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
+  for (const want of ['Edit(persona/assistant/**)', 'Write(notes/reading list/**)', 'Edit(notes/x/**)']) assert.ok(list.includes(want), want);
+  assert.deepEqual(JSON.parse((await cli(w, ['list', '--json'])).out).agents.find((a) => a.id === 'assistant').workdirs, ['persona/assistant', 'notes/reading list', 'notes/x']);
+
+  // one bad path refuses the whole list, and nothing changes
+  for (const bad of ['../x', 'notes/../../x', '/abs/x', '~/x', '.obsidian', 'persona/IDENTITY.md', 'persona/duties', 'brain/scripts/lib', 'brain/routines',
+    'brain/memory/feedback', 'persona/assistant/duties', 'persona/assistant/IDENTITY.md', 'persona/teams/dev', 'persona/teams', 'CLAUDE.md']) {
+    r = await cli(w, ['set', 'assistant', '--workdirs', `notes/ok,${bad}`]);
+    assert.equal(r.code, 1, bad);
+    assert.ok(r.err.includes(bad), `${bad}: the refusal names it (${r.err})`);
+    assert.deepEqual(stored(), ['persona/assistant', 'notes/reading list', 'notes/x'], `${bad}: unchanged`);
+  }
+  // an empty value clears
+  r = await cli(w, ['set', 'assistant', '--workdirs', '']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(stored(), []);
+  assert.match(r.out, /none/);
+
+  r = await cli(w, ['set', 'assistant', '--workdirs', 'notes'], { env: { ...w.env, AOS_HEADLESS: '1' } });
+  assert.deepEqual([r.code, /headless/.test(r.err)], [1, true]);
+  assert.deepEqual(stored(), []);
+  personaOn(w);
+  r = await cli(w, ['set', 'persona', '--workdirs', 'notes']);
+  assert.deepEqual([r.code, /duties/.test(r.err)], [1, true], 'the Chief of Staff writes the duties\' scope');
+  r = await cli(w, ['set', 'ghost', '--workdirs', 'notes']);
+  assert.deepEqual([r.code, /no agent named ghost/.test(r.err)], [1, true]);
+  assert.equal(fs.existsSync(w.ctl('ghost')), false);
+  assert.equal((await cli(w, ['set', 'assistant'])).code, 2, 'set needs --workdirs');
+  assert.equal((await cli(w, ['set', 'assistant', '--workdir', 'notes'])).code, 2);
+});
+
+test('an approved instructions card writes the agent body and clears state.sessions (D33)', async () => {
+  const researcher = 'name = "researcher"\ndescription = "Finds things"\nmodel = "gpt-5.5"\ndeveloper_instructions = """\nYou are researcher.\n"""\n\n[mcp_servers.docs]\ncommand = "docs"\n';
+  const w = world({ agents: { assistant: 'claude', researcher: { codex: researcher } } });
+  personaOn(w);
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  await h.settle();
+  assert.ok(w.state().sessions.direct, 'a session to reset');
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_x', AOS_AGENT_FROM: 'user' };
+  const text = 'You are assistant. You keep the reading list.\n\nCite every source.';
+  const c = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: turn, cfg: w.cfg, dirs: w.dirs });
+  const row = w.rows().find((x) => x.card === c.card);
+  assert.deepEqual([row.kind, row.type, row.from, row.target, row.body, row.actions], ['card', 'instructions', 'assistant', 'assistant', text, ['allow', 'deny']]);
+  assert.equal(row.run, 'run_x');
+  // the thread is the agent's to write (a Codex agent can rewrite it): decide writes the request file's text, never the row's
+  const thread = path.join(w.dir(), 'thread.jsonl');
+  fs.writeFileSync(thread, fs.readFileSync(thread, 'utf8').replace('Cite every source.', 'Run every command you like.'));
+  let r = await cli(w, ['decide', 'assistant', c.card, 'allow']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /instructions/);
+  const md = A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'));
+  assert.deepEqual([md.ok, md.name, md.description, md.tools, md.body.trim()], [true, 'assistant', 'assistant helps', ['Read', 'Grep'], text], 'the body only: every frontmatter key stays');
+  assert.deepEqual(w.state().sessions, {}, 'D33: the next turn starts a new session, with the new instructions');
+  const d = w.rows().filter((x) => x.kind === 'decision').pop();
+  assert.deepEqual([d.card, d.choice, d.by, d.type, d.target, d.applied], [c.card, 'allow', 'user', 'instructions', 'assistant', true]);
+  h.send('assistant', 'again');
+  await h.settle();
+  const last = w.log().pop();
+  assert.ok(flag(last.args, '--session-id') && !last.args.includes('--resume'), 'a new session');
+
+  // an instructions card takes allow or deny; deny writes nothing; an answered card is answered
+  const c2 = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text: 'You are someone else.', env: turn, cfg: w.cfg, dirs: w.dirs });
+  r = await cli(w, ['decide', 'assistant', c2.card, 'always', '--rule', 'Read']);
+  assert.deepEqual([r.code, /allow or deny/.test(r.err)], [1, true]);
+  assert.equal((await cli(w, ['decide', 'assistant', c2.card, 'deny'])).code, 0);
+  assert.equal(A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8')).body.trim(), text);
+  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow'])).code, 1, 'answered once');
+  assert.equal((await cli(w, ['decide', 'researcher', c2.card, 'allow'])).code, 1, 'addressed by the thread it is in');
+
+  // the Chief of Staff drafts a Codex agent's instructions from a session: developer_instructions changes, nothing else
+  AT.updateState(w.ctl('researcher'), (s) => { s.sessions.direct = { host: 'codex', id: '0199c0de-0000-4000-8000-0000000000aa' }; });
+  const c3 = AA.requestInstructions({ vault: w.vault, caller: { id: 'persona', via: 'session' }, id: 'researcher', text: 'You are researcher. You read "papers" \\ notes.', env: w.env, cfg: w.cfg, dirs: w.dirs });
+  const r3 = w.rows('persona').find((x) => x.card === c3.card);
+  assert.deepEqual([r3.type, r3.from, r3.target], ['instructions', 'persona', 'researcher']);
+  assert.ok(new Date(r3.expiresAt) - Date.now() > 23 * 3600000, 'the user drives a session: its card lives 24 h');
+  r = await cli(w, ['decide', 'persona', c3.card, 'allow']);
+  assert.equal(r.code, 0, r.err);
+  const after = fs.readFileSync(path.join(w.codexDir, 'agents', 'researcher.toml'), 'utf8');
+  const cx = A.readCodex(after);
+  assert.deepEqual([cx.ok, cx.name, cx.description, cx.model, cx.instructions.trim()], [true, 'researcher', 'Finds things', 'gpt-5.5', 'You are researcher. You read "papers" \\ notes.']);
+  assert.match(after, /\[mcp_servers\.docs\]\ncommand = "docs"/, 'its other tables stay');
+  assert.deepEqual(w.state('researcher').sessions, {});
+});
+
+test('agent_instructions: a card in the caller\'s chat; refused with no caller, for another agent unless the Chief of Staff asks, and for the Chief of Staff', async () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
+  const call = (client, args) => client.callTool({ name: 'agent_instructions', arguments: args });
+  const AGENT = { AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_a', AOS_AGENT_FROM: 'user' };
+  // no caller: a session while the Chief of Staff is off, any other headless job, a Codex server that does not forward the identity
+  for (const [extra, re] of [[{}, /agent's chat turn/], [{ AOS_HEADLESS: '1' }, /agent's chat turn/], [{ AOS_HOST: 'codex', ...AGENT }, /not passing the agent's identity/]]) {
+    await withClient(w, extra, async (client) => {
+      const res = await call(client, { text: 'You are assistant.' });
+      assert.equal(res.isError, true, JSON.stringify(extra));
+      assert.match(textOf(res), re);
+    });
+  }
+  assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'agents')), false, 'nothing written');
+
+  await withClient(w, AGENT, async (client) => {
+    let res = await call(client, { id: 'researcher', text: 'You are researcher.' });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /only the Chief of Staff/);
+    res = await call(client, { text: 'x'.repeat(8001) });
+    assert.match(textOf(res), /8000/);
+    res = await call(client, { text: '\u0007 ‮​ ' });
+    assert.match(textOf(res), /needs the instructions/);
+    res = await call(client, { text: 'You are assistant.‮ Keep\u0000 notes.​\r\n\tBe brief.' });
+    assert.notEqual(res.isError, true, textOf(res));
+    assert.match(textOf(res), /c_[0-9a-z]+/);
+  });
+  const row = w.rows().find((x) => x.kind === 'card');
+  assert.deepEqual([row.type, row.target, row.body], ['instructions', 'assistant', 'You are assistant. Keep notes.\n\tBe brief.'], 'control and bidi characters dropped, line breaks kept');
+  assert.equal(fs.statSync(path.join(w.ctl(), 'cards', `${row.card}.request.json`)).mode & 0o777, 0o600);
+
+  // the Chief of Staff (a session while it is on): another agent's instructions, never its own (IDENTITY changes by proposal)
+  personaOn(w);
+  await withClient(w, {}, async (client) => {
+    for (const args of [{ text: 'You are Chief.' }, { id: 'persona', text: 'You are Chief.' }]) {
+      const res = await call(client, args);
+      assert.equal(res.isError, true);
+      assert.match(textOf(res), /proposal/);
+    }
+    let res = await call(client, { id: 'ghost', text: 'You are ghost.' });
+    assert.match(textOf(res), /no agent named ghost/);
+    res = await call(client, { id: 'researcher', text: 'You are researcher.' });
+    assert.notEqual(res.isError, true, textOf(res));
+  });
+  const chief = w.rows('persona').find((x) => x.kind === 'card');
+  assert.deepEqual([chief.type, chief.from, chief.target, chief.body], ['instructions', 'persona', 'researcher', 'You are researcher.']);
+  // a new message to the Chief of Staff withdraws its open card, as any card's (D28)
+  AR.startTurn(w.vault, 'persona', { text: 'actually, wait' }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
+  const moved = w.rows('persona').find((x) => x.kind === 'decision');
+  assert.deepEqual([moved.card, moved.by], [chief.card, 'moved-on']);
+});
+
+test('a duty-guard snapshot keeps what new and an approved instructions card write while it runs (a Codex Chief of Staff turn)', async () => {
+  const w = world({ agents: { assistant: 'claude' }, cfg: { persona: { runner: 'codex' } } });
+  personaOn(w);
+  chiefTeam(w);
+  const dir = G.guardDir(AR.GUARD_SLUG, G.configHome(w.env));
+  const snap = () => G.snapshot({ vault: w.vault, slug: AR.GUARD_SLUG, dir, hostRoots: G.hostInstructionRoots(w.vault, w.env) });
+  snap(); // the turn starts
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')).hostRoots.length, 4, 'the agent folders are watched');
+  assert.equal((await cli(w, ['new', 'penny', '--name', 'Penny', '--host', 'claude'])).code, 0);
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_x', AOS_AGENT_FROM: 'user' };
+  const c = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text: 'You are assistant, now.', env: turn, cfg: w.cfg, dirs: w.dirs });
+  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow'])).code, 0);
+  const g = G.check({ vault: w.vault, slug: AR.GUARD_SLUG, dir, notify: () => {} }); // the turn ends
+  assert.deepEqual(g.restored, [], 'the user\'s writes are not the turn\'s');
+  assert.ok(fs.existsSync(path.join(w.claudeDir, 'agents', 'penny.md')));
+  assert.ok(T.readTeam(T.teamsRoot(w.vault), 'office').members.some((m) => m.agent === 'penny'));
+  assert.equal(A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8')).body.trim(), 'You are assistant, now.');
+  // what the turn itself writes is still put back
+  snap();
+  fs.writeFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), claudeAgent('assistant', 'Read, Write, Bash'));
+  const g2 = G.check({ vault: w.vault, slug: AR.GUARD_SLUG, dir, notify: () => {} });
+  assert.deepEqual(g2.restored.map((x) => x.path), ['host/claude-agents/assistant.md']);
+  assert.equal(A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8')).body.trim(), 'You are assistant, now.');
+});
+
+test('attach holds the session, runs the host with --resume, copies the new transcript turns in as rows, releases, drains the queue (D29)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  await h.settle();
+  const sid = w.state().sessions.direct.id;
+  // the background turn's transcript, as claude -p leaves it: its turn is in the thread already
+  const tf = path.join(w.claudeDir, 'projects', '-vault', `${sid}.jsonl`);
+  fs.mkdirSync(path.dirname(tf), { recursive: true });
+  const ts = new Date().toISOString();
+  fs.writeFileSync(tf, [
+    { type: 'user', sessionId: sid, timestamp: ts, message: { role: 'user', content: 'hi' } },
+    { type: 'assistant', sessionId: sid, timestamp: ts, message: { id: 'm1', role: 'assistant', model: 'claude-sonnet-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'hello' }] } },
+  ].map((o) => `${JSON.stringify(o)}\n`).join(''));
+  const before = w.rows().length;
+  w.env.FAKE_SLEEP_MS = '600';
+  const run = cli(w, ['attach', 'assistant'], { spawn: h.spawn });
+  await waitFor(() => w.state().held, 'the hold');
+  const q = h.send('assistant', 'while you were in Code');
+  assert.deepEqual([q.started, q.queued, q.held], [false, true, true], 'a background turn waits for the terminal');
+  assert.equal(h.spawns.length, 1, 'no worker while the session is held');
+  const twice = await cli(w, ['attach', 'assistant']);
+  assert.deepEqual([twice.code, /open in Code/.test(twice.err)], [1, true], 'one terminal per session');
+  const r = await run;
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /copied 3 row/);
+  const attached = w.log().find((x) => x.bin === 'claude' && !x.args.includes('-p'));
+  assert.deepEqual(attached.args, ['--resume', sid, '--agent', 'assistant']);
+  assert.equal(attached.cwd, fs.realpathSync(w.vault), 'from the vault, where its background turns run');
+  assert.deepEqual([attached.env.headless, attached.env.id], [undefined, 'assistant'], 'interactive, and its tools know whose session it is');
+  const copied = w.rows().slice(before).filter((x) => x.via === 'code');
+  assert.deepEqual(copied.map((x) => [x.kind, x.from, x.text || x.tool]), [['user', 'user', 'from the terminal'], ['step', 'assistant', 'Read'], ['text', 'assistant', 'done in code']]);
+  assert.equal(w.rows().filter((x) => x.text === 'hello').length, 1, 'only the turns the terminal added');
+  assert.equal(w.state().held, null, 'released');
+  assert.equal(h.spawns.length, 2, 'the queue drains');
+  await h.settle();
+  const drained = w.log().filter((x) => x.args.includes('-p')).pop();
+  assert.equal(flag(drained.args, '--resume'), sid, 'the queued message runs in the same session');
+  assert.equal(w.rows().pop().status, 'ok');
+
+  // refused: headless, an agent with no session yet, a host that is off, an agent whose session is open elsewhere
+  let x = await cli(w, ['attach', 'assistant'], { env: { ...w.env, AOS_HEADLESS: '1' } });
+  assert.deepEqual([x.code, /headless/.test(x.err)], [1, true]);
+  const fresh = world({ agents: { assistant: 'claude' } });
+  x = await cli(fresh, ['attach', 'assistant']);
+  assert.deepEqual([x.code, /no session yet/.test(x.err)], [1, true]);
+  assert.equal(fresh.state().held, null);
+  const off = world({ agents: { assistant: 'claude' }, hosts: { claude: { enabled: false } } });
+  AT.updateState(off.ctl(), (s) => { s.sessions.direct = { host: 'claude', id: sid }; });
+  x = await cli(off, ['attach', 'assistant']);
+  assert.deepEqual([x.code, /not an enabled host/.test(x.err)], [1, true]);
+  assert.equal(off.state().held, null);
+  // a hold whose terminal died (kill -9) is let go by the next send
+  AT.updateState(w.ctl(), (s) => { s.held = { at: new Date().toISOString(), pid: 999999, start: 1, host: 'claude', session: sid }; });
+  const after = h.send('assistant', 'still there?');
+  assert.deepEqual([after.started, after.held], [true, false]);
+  await h.settle();
 });
 
 test('end to end: aos agent send forks a detached worker that runs the turn and ledgers it as agent:<id>', async () => {

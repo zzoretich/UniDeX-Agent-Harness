@@ -67,6 +67,26 @@
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
  *     never reads the config home.
+ *   newAgent(vault, id, { name, host, env, cfg, dirs })  →  { id, host, file, team, member, seat } (§4.8, D18, D30): refused
+ *     headless, for a malformed id (both hosts load an agent by its name: lowercase letters, digits and hyphens), a
+ *     RESERVED_IDS one, a host's built-in agent's, a name either host's agents folder has, or one with a chat or control
+ *     folder left over. The host is the one given, else the configured default (lib/host.js resolveHost on the config:
+ *     the one enabled host, else Claude Code); one that is off or has no CLI is refused with the reason. Writes that host's
+ *     agent file (agent-translate.js agentFile) with a stub that asks the user for its job and drafts its instructions with
+ *     agent_instructions, and seats it in the Chief of Staff's team (teams.js chiefTeam, addMember) when there is one
+ *     (`seat` says why not otherwise). Both writes go through duty-guard's accept.
+ *   setWorkdirs(vault, id, list, { env, cfg, dirs })  →  the workdirs written to agent.json (D24): `list` is comma-separated
+ *     and vault-relative, each through write-areas vaultRel and workdirRefusal, normalized, each once; an empty list clears
+ *     them. Refused headless, for the Chief of Staff (it writes the duties' scope), for an agent that does not exist, and
+ *     wholly for one bad path.
+ *   attachAgent(vault, id, { env, cfg, dirs, spawn, deps })  →  Promise<{ host, session, status, signal, error, copied, note }>
+ *     (D29, Open in Code): refused headless, for an agent with no saved session, a session whose host is off or has no CLI,
+ *     a session held already, and an agent with a turn running or starting. Holds the session (state.held: this process's
+ *     pid and start), runs the host in this terminal (headless.js attachArgs; stdio inherited, the agent's id in
+ *     AOS_AGENT_ID for its tools), and when it exits copies the turns it added to the transcript (code-mirror.js mirrorOnce,
+ *     the turns past the last one before it started) in as `user`, `text` and `step` rows marked `via: code`, then
+ *     releaseHold. A hold whose process is gone is let go by the next startTurn, runWorker or attach (liveHold).
+ *   nativeHosts(files)  →  the hosts whose agent file is the agent's own, not an `aos agents sync` mirror.
  */
 const fs = require('fs');
 const path = require('path');
@@ -89,12 +109,17 @@ const HOST_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 /** Tools that write (Bash can write anywhere): never in an agent's allowlist, whatever its file or allow.json says. */
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Skill'];
-/** The agenticos tools every agent turn may call without a card (D24: to-dos and notifications go through these). */
-const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'recall', 'memory_search', 'memory_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
+/** The agenticos tools every agent turn may call without a card (D24: to-dos and notifications go through these;
+ *  agent_instructions posts a card of its own). */
+const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'agent_instructions', 'recall', 'memory_search', 'memory_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
 /** The Chief of Staff's handoff tools (D22): in its allowlist only; agent-ask.js refuses anyone else anyway. */
 const CHIEF_TOOLS = ['agent_ask', 'agent_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
-/** Where no agent workdir may be: what decides what runs, and the runtime (write-areas.js's guarded and executable areas). */
-const WORKDIR_DENY = ['brain/scripts/', 'brain/routines/', 'persona/teams/'];
+/** persona/ folders that are no agent's working folder, though write-areas.js reads persona/<name>/ as one. */
+const NOT_AGENT_FOLDERS = ['agents', 'groups', 'teams'];
+/** Agent ids `new` never makes (compared lowercased): the Chief of Staff's, and the names write-areas.js instructionKind
+ *  reads as instructions under persona/agents/, where the agent's chat folder would be. */
+const RESERVED_IDS = ['persona', 'duties', 'routines', 'skills', 'identity.md', 'playbook.md'];
+const NAME_MAX = 60;
 const FROM_RE = /^(user|agent:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}|routine:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80})$/;
 const REF_RE = /^[A-Za-z0-9._:-]{1,80}$/;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
@@ -163,10 +188,15 @@ function seatOf(vault, id) {
   return null;
 }
 
+/** See the module comment. `files` is teams.js agentFiles'. */
+function nativeHosts(files) {
+  const A = require('./agent-translate.js');
+  return H.HOSTS.filter((h) => files[h] && !A.readMarker(readText(files[h]) || '', h === 'claude' ? 'md' : 'toml'));
+}
+
 /** The one host whose agent file is the agent's own (not an `aos agents sync` mirror), or null. */
 function ownHost(files) {
-  const A = require('./agent-translate.js');
-  const native = H.HOSTS.filter((h) => files[h] && !A.readMarker(readText(files[h]) || '', h === 'claude' ? 'md' : 'toml'));
+  const native = nativeHosts(files);
   return native.length === 1 ? native[0] : null;
 }
 
@@ -215,15 +245,17 @@ async function resolveAgent(vault, id, { cfg, env = process.env, dirs, deps = {}
 
 // ── what a turn may do (D24) ──
 
-/** Why an agent.json workdir is left out, or null: a vault-relative folder that holds nothing guarded or executable. */
+/** Why a vault-relative folder may not be an agent's working folder (agent.json workdirs, D24), or null: write-areas.js
+ *  refusal() (the vault itself, a dot-path, a guarded or executable area, an instruction area, or a folder holding one).
+ *  The one such folder an agent may have is a working folder of its own, persona/<name>/ (D21; refusal() names it for
+ *  the instructions it can hold): the IDENTITY.md, PLAYBOOK.md, duties/, routines/ and skills/ in it stay refused as
+ *  workdirs, and instruction-guard denies a headless turn's writes to them. */
 function workdirRefusal(rel) {
   const WA = require('./write-areas.js');
-  const f = WA.fold(rel);
-  for (const g of [...WA.GUARDED, WA.LEDGER, ...WORKDIR_DENY]) {
-    const gr = WA.fold(g.replace(/\/$/, ''));
-    if (f === gr || f.startsWith(`${gr}/`) || gr.startsWith(`${f}/`)) return `guarded (${g})`;
-  }
-  return null;
+  const why = WA.refusal(rel);
+  const p = WA.fold(rel).split('/');
+  const agentFolder = p.length === 2 && p[0] === 'persona' && !NOT_AGENT_FOLDERS.includes(p[1]) && WA.instructionKind(rel) === 'agent';
+  return why && !agentFolder ? why : null;
 }
 
 /** The agent's working folders from its agent.json (in the control folder, never the vault), vault-relative, each
@@ -319,6 +351,23 @@ function sameProcess(pid, start) {
 function signal(pid, sig) {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
   try { process.kill(pid, sig); } catch { /* gone */ }
+}
+
+/** Whether a worker is starting (state.spawning, set by whoever started it, cleared by the worker; stale after
+ *  STALE_LOCK_MS). */
+function starting(s) { return !!s.spawning && Number.isFinite(s.spawning.at) && Date.now() - s.spawning.at < STALE_LOCK_MS; }
+
+/** Whether state.held is a live Open in Code terminal: attachAgent's process, by its pid and the start time it recorded
+ *  (by its pid alone when ps could not tell the start). A hold whose process is gone (a killed terminal) is dropped, so its
+ *  agent's turns run again. Call it under the state lock. */
+function liveHold(s) {
+  const h = s.held;
+  if (!h) return false;
+  let live = false;
+  if (Number.isFinite(h.start)) live = sameProcess(h.pid, h.start);
+  else if (Number.isInteger(h.pid) && h.pid > 0) { try { process.kill(h.pid, 0); live = true; } catch (e) { live = !!e && e.code === 'EPERM'; } }
+  if (!live) s.held = null;
+  return live;
 }
 
 /** The `run` start and end rows of `run` in the thread's tail: { start, end } (null each when absent). */
@@ -437,9 +486,8 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
     if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
     row = AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}), ...extra });
     s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ts: row.ts });
-    held = !!s.held;
-    const starting = !!s.spawning && Number.isFinite(s.spawning.at) && Date.now() - s.spawning.at < STALE_LOCK_MS;
-    started = !held && !starting && !AT.lockInfo(P.ctl);
+    held = liveHold(s);
+    started = !held && !starting(s) && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: Date.now() };
   });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps: { workerSpawn: spawn, cfg, dirs } });
@@ -746,7 +794,7 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
     AT.updateState(P.ctl, (s) => {
       delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
       reaped = reapIfDead(P);
-      if (s.held || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
+      if (liveHold(s) || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
       // The lock records which input this run serves (never its text), so a reaper can answer a handoff it ends.
       const q = s.queue[0];
       const served = { row: q.row || null, kind: q.kind, from: q.from, ref: q.ref || null, via: q.via || null, chain: q.chain || '', hops: Number(q.hops) || 0 };
@@ -855,14 +903,217 @@ function listThreads(vault, { env = process.env } = {}) {
     const live = !!(lock && lock.alive);
     const saved = st.sessions[DIRECT];
     return {
-      id, running: live, run: live ? lock.run || null : null, held: !!st.held, queued: st.queue.length, workdirs: workdirsOf(vault, id, { env }),
+      id, running: live, run: live ? lock.run || null : null, held: liveHold(st), queued: st.queue.length, workdirs: workdirsOf(vault, id, { env }),
       sessionHost: saved && H.HOSTS.includes(saved.host) ? saved.host : null, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null,
     };
   });
 }
 
+// ── new, set, attach (the user's: refused headless) ──
+
+/** The stub a new agent starts with (§4.8): it asks for its job, then drafts its instructions as a card (D18). */
+function stubBody(name) {
+  return [
+    `You are ${name}, a new agent. Your job is not set yet.`,
+    '',
+    'In your first reply, greet the user and ask what they want you to do: the work, how often, what to read, where to keep '
+      + 'your notes, and anything to stay away from. Ask only what you need.',
+    '',
+    `When you know enough, write your instructions in the second person ("You are ${name}. You ..."), complete, and call the `
+      + 'agenticos tool agent_instructions with them. The user reads them on a card in this chat and approves or denies them; '
+      + 'once approved, your next turn starts with them. If the user asks for changes, call it again with the new text.',
+  ].join('\n');
+}
+
+/** See the module comment. */
+function newAgent(vault, id, { name, host: wanted, env = process.env, cfg, dirs, deps = {} } = {}) {
+  if (env.AOS_HEADLESS === '1') throw new T.Refusal('new is refused headless: only the user makes an agent (the Agents tab)');
+  checkId(id);
+  const title = String(name === undefined || name === null ? '' : name).trim();
+  if (!title || title.length > NAME_MAX || /[\0-\x1f\x7f-\x9f\u2028\u2029]/.test(String(name))) {
+    throw new T.UsageError(`--name must be 1 to ${NAME_MAX} characters on one line, with no control character`);
+  }
+  if (RESERVED_IDS.includes(id.toLowerCase())) throw new T.Refusal(`${id} is reserved: the Chief of Staff's id, or a name the vault reads as instructions under persona/agents/`);
+  if (require('./skill-translate.js').codexName(id) !== id) throw new T.UsageError(`an agent id is lowercase letters, digits and hyphens (both hosts load an agent by its name): ${id}`);
+  const A = require('./agent-translate.js');
+  for (const h of H.HOSTS) if (A.RESERVED[h].includes(id)) throw new T.Refusal(`${id} is ${HOST_NAMES[h]}'s built-in agent: pick another name`);
+  if (wanted !== undefined && wanted !== null && !H.HOSTS.includes(wanted)) throw new T.UsageError(`--host is claude or codex, not ${wanted}`);
+  const c = cfg || defaultConfig();
+  const d = dirs || dirsFor(env, c);
+  const files = T.agentFiles(id, d);
+  if (files.claude || files.codex) throw new T.Refusal(`an agent named ${id} already exists (${files.claude || files.codex})`);
+  const P = pathsFor(vault, id, env);
+  if (fs.existsSync(P.thread) || fs.existsSync(P.ctl)) throw new T.Refusal(`${id} already has a chat (${chatRel(id)}/ or its control folder), which a removed agent leaves: pick another name`);
+  // The configured default, never the host of a session this runs in: the Agents tab names a host whenever both are on.
+  const host = wanted || require('./host.js').resolveHost({ env: {}, userConfig: c }).host;
+  const r = H.resolveRunner({ cfg: c, env, kind: 'agents', host, lookup: deps.lookup, candidates: deps.candidates });
+  if (!r.host) throw new T.Refusal(`${id} cannot be made on ${HOST_NAMES[host]}: ${r.reason}`);
+  const file = path.join(host === 'claude' ? d.claudeDir : d.codexDir, 'agents', `${id}.${host === 'claude' ? 'md' : 'toml'}`);
+  const text = A.agentFile(host, { name: id, description: `${title}, an agent you chat with in the Agents tab`, body: stubBody(title) });
+  const team = T.chiefTeam(T.teamsRoot(vault));
+  const G = require('../persona/duty-guard.js');
+  return G.accept({ vault, home: G.configHome(env), paths: [file, ...(team ? [path.join(team.dir, 'TEAM.md')] : [])] }, () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, { flag: 'wx' }); // never over a file made since the check above
+    if (!team) return { id, host, file, team: null, member: null, seat: 'no team is led by the Chief of Staff' };
+    try {
+      return { id, host, file, team: team.id, member: T.addMember(team, { agent: id, env, ...d }).member, seat: null };
+    } catch (e) { return { id, host, file, team: team.id, member: null, seat: e.message }; }
+  });
+}
+
+/** See the module comment. */
+function setWorkdirs(vault, id, list, { env = process.env, cfg, dirs } = {}) {
+  if (env.AOS_HEADLESS === '1') throw new T.Refusal('set is refused headless: only the user sets an agent\'s working folders (the Agents tab)');
+  checkId(id);
+  if (id === AT.PERSONA_ID) throw new T.Refusal('the Chief of Staff writes the duties\' scope; it has no working folders of its own');
+  const why = missingAgent(vault, id, dirs || dirsFor(env, cfg || defaultConfig()));
+  if (why) throw new T.Refusal(why);
+  const WA = require('./write-areas.js');
+  const out = [];
+  for (const raw of String(list === undefined || list === null ? '' : list).split(',')) {
+    if (!raw.trim()) continue;
+    const v = WA.vaultRel(raw);
+    const bad = v.why || workdirRefusal(v.rel);
+    if (bad) throw new T.Refusal(`${raw.trim()}: ${bad}`);
+    if (!out.includes(v.rel)) out.push(v.rel);
+  }
+  const file = path.join(pathsFor(vault, id, env).ctl, 'agent.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  T.withLock(file, () => {
+    let cur = {};
+    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); if (v && typeof v === 'object' && !Array.isArray(v)) cur = v; } catch { /* missing or corrupt */ }
+    fsx.writeAtomic(file, `${JSON.stringify({ ...cur, schema: 1, workdirs: out }, null, 2)}\n`);
+  });
+  return out;
+}
+
+/** A mirror cache's events (code-mirror.js mirrorOnce), [] when it cannot be read. */
+function cacheEvents(file) {
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const out = [];
+  for (const l of text.split('\n')) {
+    if (!l.trim()) continue;
+    try { const e = JSON.parse(l); if (e && typeof e === 'object') out.push(e); } catch { /* a torn line */ }
+  }
+  return out;
+}
+
+/** The last turn a mirror holds (0 when there is no transcript yet). */
+const lastTurn = (m) => (m && m.ok ? cacheEvents(m.cache).reduce((n, e) => Math.max(n, Number(e.turn) || 0), 0) : 0);
+
+/** The transcript events of turns past `after` as rows in the thread, marked via: code; → how many. */
+function copyTurns(thread, id, cache, after) {
+  let n = 0;
+  for (const e of cacheEvents(cache)) {
+    if (!(Number(e.turn) > after)) continue;
+    let row = null;
+    if (e.kind === 'prompt') row = { kind: 'user', from: 'user', text: String(e.text || '') };
+    else if (e.kind === 'text') row = { kind: 'text', from: id, text: String(e.text || '') };
+    else if (e.kind === 'tool') row = { kind: 'step', from: id, tool: e.name, toolKind: e.toolKind, summary: e.summary, filePath: e.filePath || null };
+    else if (e.kind === 'patch') row = { kind: 'step', from: id, tool: 'apply_patch', toolKind: 'edit', summary: (e.files || []).map((f) => f.path).join(', '), files: e.files };
+    if (!row || (typeof row.text === 'string' && !row.text.trim())) continue;
+    AT.appendRow(thread, { ...row, via: 'code' });
+    n++;
+  }
+  return n;
+}
+
+/** Run the host in this terminal (stdio inherited) until it exits. This process outlives a Ctrl-C, a hang-up or a stop
+ *  sent to the terminal's process group meanwhile, so the hold is always let go. → { status, signal, error } */
+function runInteractive(bin, argv, { cwd, env, spawn = nodeSpawn }) {
+  return new Promise((resolve) => {
+    const keep = () => {};
+    const sigs = ['SIGINT', 'SIGHUP', 'SIGTERM', 'SIGQUIT'];
+    for (const sig of sigs) process.on(sig, keep);
+    let settled = false;
+    const done = (r) => {
+      if (settled) return;
+      settled = true;
+      for (const sig of sigs) process.removeListener(sig, keep);
+      resolve(r);
+    };
+    let child;
+    try { child = spawn(bin, argv, { cwd, env, stdio: 'inherit' }); } catch (e) { done({ status: null, signal: null, error: e }); return; }
+    child.on('error', (e) => done({ status: null, signal: null, error: e }));
+    child.on('close', (status, sig) => done({ status, signal: sig, error: null }));
+  });
+}
+
+/** Let go of this process's hold on the session (attachAgent's) and start a worker for what queued meanwhile (D29).
+ *  → whether one started. */
+function releaseHold(vault, id, { env = process.env, spawn = nodeSpawn, deps = {} } = {}) {
+  const P = pathsFor(vault, id, env);
+  let started = false;
+  let reaped = null;
+  AT.updateState(P.ctl, (s) => {
+    if (s.held && s.held.pid === process.pid) s.held = null;
+    reaped = reapIfDead(P);
+    started = !liveHold(s) && s.queue.length > 0 && !starting(s) && !AT.lockInfo(P.ctl);
+    if (started) s.spawning = { at: Date.now() };
+  });
+  if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps: { ...deps, workerSpawn: spawn } });
+  if (started) {
+    try { spawnWorker(vault, id, { env, spawn }); } catch { AT.updateState(P.ctl, (s) => { delete s.spawning; }); started = false; }
+  }
+  return started;
+}
+
+/** See the module comment. `spawn` starts the queue's worker afterwards (startTurn's); deps.hostSpawn runs the host. */
+async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = nodeSpawn, deps = {} } = {}) {
+  if (env.AOS_HEADLESS === '1') throw new T.Refusal('attach is refused headless: Open in Code is the user\'s');
+  checkId(id);
+  const c = cfg || defaultConfig();
+  const d = dirs || dirsFor(env, c);
+  const missing = missingAgent(vault, id, d);
+  if (missing) throw new T.Refusal(missing);
+  const persona = id === AT.PERSONA_ID;
+  const label = persona ? 'The Chief of Staff' : id;
+  const P = pathsFor(vault, id, env);
+  const CM = require('./code-mirror.js');
+  const saved = AT.readState(P.ctl).sessions[DIRECT];
+  if (!saved || !H.HOSTS.includes(saved.host) || !CM.validId(saved.id)) throw new T.Refusal(`${label} has no session yet: send it a message first, then Open in Code`);
+  const host = saved.host;
+  const r = H.resolveRunner({ cfg: c, env, kind: 'agents', host, lookup: deps.lookup, candidates: deps.candidates });
+  if (!r.host) throw new T.Refusal(`${label}'s conversation is a ${HOST_NAMES[host]} session, and ${r.reason}`);
+  if (host === 'claude' && !persona && !T.agentFiles(id, d).claude) throw new T.Refusal(`${id} has no Claude Code agent file, which claude --agent needs`);
+  let refusal = null;
+  let reaped = null;
+  AT.updateState(P.ctl, (s) => {
+    reaped = reapIfDead(P);
+    if (liveHold(s)) refusal = `${label}'s session is open in Code already`;
+    else if (starting(s) || AT.lockInfo(P.ctl)) refusal = `${label} is working on a turn: Open in Code once it ends, or stop it first`;
+    else s.held = { at: new Date().toISOString(), pid: process.pid, start: T.processStart(process.pid), host, session: saved.id };
+  });
+  if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps: { ...deps, workerSpawn: spawn, cfg: c, dirs: d } });
+  if (refusal) throw new T.Refusal(refusal);
+  const hostDirs = require('./host.js').hostDirs(host, { env, userConfig: c });
+  let before = 0;
+  let res = { status: null, signal: null, error: null };
+  let copied = 0;
+  let note = null;
+  try {
+    before = lastTurn(CM.mirrorOnce({ host, id: saved.id, vault, dirs: hostDirs }));
+    const childEnv = { ...env, ...(r.home && !env.CODEX_HOME ? { CODEX_HOME: r.home } : {}), ...(persona ? {} : { AOS_AGENT_ID: id }) };
+    const cwd = host === 'claude' ? vault : P.thread;
+    fs.mkdirSync(cwd, { recursive: true });
+    res = await runInteractive(r.bin, H.attachArgs(host, { session: saved.id, agent: persona ? null : id }), { cwd, env: childEnv, spawn: deps.hostSpawn });
+  } finally {
+    // D29: the terminal's turns go in before anything that queued meanwhile runs
+    try {
+      const m = CM.mirrorOnce({ host, id: saved.id, vault, dirs: hostDirs });
+      if (m.ok) copied = copyTurns(P.thread, id, m.cache, before);
+      else note = m.reason;
+    } catch (e) { note = e.message; }
+    releaseHold(vault, id, { env, spawn, deps: { ...deps, cfg: c, dirs: d } });
+  }
+  return { host, session: saved.id, status: res.status, signal: res.signal, error: res.error ? res.error.message : null, copied, note };
+}
+
 module.exports = {
   resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, startTurn, runWorker, stopAgent, reapIfDead, noteRow, listThreads,
+  newAgent, setWorkdirs, attachAgent, releaseHold, nativeHosts,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
-  READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS,
+  READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,
 };

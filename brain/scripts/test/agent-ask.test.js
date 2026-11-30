@@ -240,7 +240,7 @@ test('a Codex server without the identity marker refuses all four tools; with it
   await withClient(w, { AOS_HOST: 'codex', [AK.IDENTITY_MARKER]: '1', ...AGENT_TURN }, async (client) => {
     // what Codex approves (cli/codex-host.js): the tools that write; agent_read is read-only and needs no approval
     const hints = Object.fromEntries((await client.listTools()).tools.filter((t) => /^(agent_|todo_|notify_)/.test(t.name)).map((t) => [t.name, t.annotations.readOnlyHint]));
-    assert.deepEqual(hints, { agent_ask: false, agent_read: true, todo_add: false, notify_post: false });
+    assert.deepEqual(hints, { agent_ask: false, agent_read: true, todo_add: false, notify_post: false, agent_instructions: false });
     assert.deepEqual(require('../sdk/lib/agent-tools.js').CODEX_APPROVED, Object.keys(hints).filter((n) => !hints[n]));
     const res = await call(client, 'agent_ask', { to: 'researcher', task: 'help me' });
     assert.equal(res.isError, true);

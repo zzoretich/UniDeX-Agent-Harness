@@ -16,24 +16,30 @@
  *   todo_add {text}  →  a `- [ ] … #agent/<id>` line under ## Open in TODO.md. notify_post {title, body, level}  →  an
  *     item in the Notifications tab from the agent. Both only in an agent turn (D24: an agent's to-dos and notices go
  *     through these, not file writes).
+ *   agent_instructions {text, id}  →  an `instructions` card in the caller's chat with the whole text, which the user
+ *     approves or denies there (`aos agent decide`); approved, it becomes the agent's instructions and its next turn starts
+ *     a new session (D18, D33; lib/agent-approve.js requestInstructions). Its own instructions for an agent turn; the Chief
+ *     of Staff (its turn, or a session while it is on) drafts another agent's with `id`, and its own change by proposal.
  *
  * Who calls is agent-ask.js callerOf: AOS_AGENT_ID, which the worker (agent-run.js) sets on its host and so on this
  * server, never the model; any other headless job is nobody. A Codex server whose registration does not forward the
- * agent's identity (no AOS_MCP_IDENTITY=1) has no caller: the four tools below refuse with agent-ask.js identityGap.
+ * agent's identity (no AOS_MCP_IDENTITY=1) has no caller: the five tools below refuse with agent-ask.js identityGap.
  * CODEX_APPROVED are the tools here that are not read-only and that Codex runs: cli/codex-host.js approves them.
  *
  * These tools and wrap_session write the vault; under AOS_HEADLESS=1 (every agent turn is headless) only these do, each in
  * its own place: approve appends a card row (and on expiry a decision row) to its own agent's thread only and writes its
  * request file outside the vault (without AOS_AGENT_ID, as in an interactive session or Codex, it denies: "not an agent
  * turn"); agent_ask appends the handoff's rows to the Chief of Staff's thread and the receiver's and starts the receiver's
- * turn; todo_add writes TODO.md under its lock, one line; notify_post writes one notification item.
+ * turn; todo_add writes TODO.md under its lock, one line; notify_post writes one notification item; agent_instructions
+ * appends one card row to the caller's own thread and writes its request outside the vault (the agent file changes only
+ * when the user approves it, through decide, which is refused headless).
  */
 const WRITES_VAULT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 /** The tools Codex must approve (approval_mode "approve"), or a headless Codex turn refuses them: the ones that write.
  *  approve is Claude Code's permission prompt, never Codex's. */
-const CODEX_APPROVED = ['agent_ask', 'todo_add', 'notify_post'];
+const CODEX_APPROVED = ['agent_ask', 'todo_add', 'notify_post', 'agent_instructions'];
 
 const said = (text) => ({ content: [{ type: 'text', text: String(text) }] });
 function refused(tool, e) {
@@ -173,6 +179,34 @@ function registerAgentTools(server, z, { vault, env = process.env } = {}) {
         return said(`Posted ${r.id} to the Notifications tab${r.downgraded ? ' as info: over notifications.maxPerSenderPerHour' : ''}`);
       } catch (e) {
         return refused('notify_post', e);
+      }
+    }
+  );
+
+  server.registerTool(
+    'agent_instructions',
+    {
+      title: 'Draft an agent\'s instructions for the user to approve',
+      annotations: WRITES_VAULT,
+      description: 'Drafts your instructions (your agent file\'s prompt) as a card in your chat: the user reads them there and approves or '
+        + 'denies them. Approved, they replace your instructions whole, and your next turn starts a new session with them, so write all of '
+        + 'them, in the second person ("You are …"), at most 8000 characters. A new message from the user withdraws the card. The Chief of '
+        + 'Staff drafts another agent\'s instructions with `id`; its own change through a proposal.',
+      inputSchema: {
+        text: z.string().max(20000).describe('The whole instructions'),
+        id: z.string().max(100).optional().describe('Chief of Staff only: the agent they are for (default: you)'),
+      },
+    },
+    async (args) => {
+      try {
+        const cfg = config();
+        const who = caller(cfg);
+        const r = require('../../lib/agent-approve.js').requestInstructions({ vault, caller: who, id: args.id, text: args.text, env, cfg });
+        const whose = r.target === who.id ? 'your' : `${r.target}'s`;
+        return said(`Posted card ${r.card} in your chat with ${whose} instructions; it waits for the user until ${r.expiresAt}. Tell them it is `
+          + `there to approve or deny, and that a new message withdraws it. Once approved, ${whose} next turn starts a new session with them.`);
+      } catch (e) {
+        return refused('agent_instructions', e);
       }
     }
   );

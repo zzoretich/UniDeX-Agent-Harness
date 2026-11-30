@@ -55,6 +55,9 @@
         },
         "notify_post": {
           "approval_mode": "approve"
+        },
+        "agent_instructions": {
+          "approval_mode": "approve"
         }
       }
     }

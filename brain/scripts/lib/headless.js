@@ -418,6 +418,17 @@ function agentArgs(host, { agent, persona = false, system = '', prompt = '', con
   return { argv, stdin: '' };
 }
 
+/**
+ * The argv of `aos agent attach` (agents-chat D29, §4.7 Open in Code): the agent's saved session, resumed interactively in
+ * the terminal it runs in. Claude: `--resume <session>`, plus `--agent <name>` for an agent (the Chief of Staff gets its
+ * IDENTITY from the session's own injection); Codex: `resume <session>`.
+ */
+function attachArgs(host, { session, agent = null } = {}) {
+  if (!session) throw new Error('attachArgs: a session to resume');
+  if (host === 'codex') return ['resume', String(session)];
+  return ['--resume', String(session), ...(agent ? ['--agent', String(agent)] : [])];
+}
+
 /** What a headless child never inherits: CLAUDECODE would tell claude it runs inside another session. */
 const HEADLESS_UNSET = ['CLAUDECODE'];
 
@@ -441,4 +452,4 @@ function main(argv) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { resolveRunner, resolveChief, chiefEffort, graphRunner, resolveBin, runnerArgs, crossArgs, seatArgs, agentArgs, contextBlock, codexMcpServers, headlessEnv, hostEnabled, codexHomeOf, HEADLESS_UNSET, HOSTS, CODEX_EFFORTS, CLAUDE_EFFORTS, CROSS_CLAUDE_EFFORTS, CROSS_MODES, CODEX_OFF, SEAT_CODEX_TAIL, SESSION_EFFORTS };
+module.exports = { resolveRunner, resolveChief, chiefEffort, graphRunner, resolveBin, runnerArgs, crossArgs, seatArgs, agentArgs, attachArgs, contextBlock, codexMcpServers, headlessEnv, hostEnabled, codexHomeOf, HEADLESS_UNSET, HOSTS, CODEX_EFFORTS, CLAUDE_EFFORTS, CROSS_CLAUDE_EFFORTS, CROSS_MODES, CODEX_OFF, SEAT_CODEX_TAIL, SESSION_EFFORTS };

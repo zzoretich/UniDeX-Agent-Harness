@@ -115,8 +115,9 @@ channel post for a lead, D22), `run` (`{phase, run, host, model, session, usd, s
 
 ### 4.2 The runner: `aos agent` (PR 1)
 Verbs: `send <id> [--group <g>] [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>`, `decide <id> <card>
-allow|always|deny`, `set <id> --workdir <path>…`, `stop <id>`, `new <id> --name <text> [--host claude|codex]`,
-`list --json`; `decide`, `set` and `new` are refused headless. `send` appends the input row and starts a detached worker
+allow|deny` and `decide <id> <card> always --rule <the rule shown>`, `set <id> --workdirs <a,b>` (vault-relative,
+comma-separated; empty clears), `stop <id>`, `new <id> --name <text> [--host claude|codex]`, `attach <id>` (Open in Code,
+D29), `list --json`; `decide`, `set`, `new` and `attach` are refused headless. `send` appends the input row and starts a detached worker
 unless one holds `running.json` or the session is held (D29); input arriving mid-turn is queued and becomes the next
 turn. The worker's argv comes from a new `agentArgs(host, …)` in `headless.js`:
 - **Claude:** `-p --output-format stream-json --verbose`, `--resume <id>` (or `--session-id <new>`), `--agent <name>`

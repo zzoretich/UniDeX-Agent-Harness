@@ -350,6 +350,42 @@ test('new: refused headless, for an unknown agent, a taken id, a bad id, a missi
   assert.equal(fs.existsSync(path.join(w.root, 'field')), false);
 });
 
+/** A team whose lead member's agent is `lead`, written as the user would; `parent` makes it a sub-team. */
+function leadTeam(w, id, lead, parent = null) {
+  fs.mkdirSync(path.join(w.root, id), { recursive: true });
+  fs.writeFileSync(path.join(w.root, id, 'TEAM.md'), ['---', 'type: team', `id: ${id}`, `name: ${id}`, 'lead: boss', ...(parent ? [`parent: ${parent}`] : []),
+    'members:', '  - id: boss', '    name: Boss', '    role: Team lead', `    agent: ${lead}`, '---', ''].join('\n'));
+}
+
+test('chiefTeam: the top-level team whose lead is agent: persona; none → null; two → the first by orderTeams (agents-chat D30)', () => {
+  const w = world();
+  assert.equal(T.chiefTeam(w.root), null, 'dev\'s lead is an agent, not the Chief of Staff');
+  assert.equal(T.chiefTeam(path.join(w.vault, 'nowhere')), null, 'no teams folder');
+  leadTeam(w, 'zeta', 'persona');
+  assert.equal(T.chiefTeam(w.root).id, 'zeta');
+  leadTeam(w, 'office', 'persona');
+  leadTeam(w, 'admin', 'persona', 'office'); // a sub-team: never the Chief of Staff's team, though it sorts first
+  assert.equal(T.chiefTeam(w.root).id, 'office', 'two top-level teams: the first in id order, as orderTeams lists them');
+  leadTeam(w, 'alpha', 'persona', 'ghost'); // a missing parent makes it top-level, as orderTeams does
+  assert.equal(T.chiefTeam(w.root).id, 'alpha');
+  fs.mkdirSync(path.join(w.root, 'aaa-broken'));
+  fs.writeFileSync(path.join(w.root, 'aaa-broken', 'TEAM.md'), 'not a team'); // unreadable: skipped
+  assert.equal(T.chiefTeam(w.root).id, 'alpha');
+});
+
+test('a lead with agent: persona is admitted although it has no agent file; only as the lead (agents-chat D30)', () => {
+  const w = world();
+  const dirs = agentDirs();
+  assert.deepEqual(T.newTeam(w.root, { id: 'office', name: 'Office', lead: 'persona', templatesDir: TEMPLATES, env: INTERACTIVE, ...dirs }),
+    { team: 'office', member: 'persona', agent: 'persona', dir: path.join(w.root, 'office') });
+  const t = T.readTeam(w.root, 'office');
+  assert.deepEqual([t.lead, t.members.length, t.members[0].agent, t.members[0].name, t.members[0].role], ['persona', 1, 'persona', 'Chief of Staff', 'Team lead']);
+  assert.equal(t.members[0].provider, undefined, 'the Chief of Staff\'s host is persona.runner\'s, not the team\'s');
+  assert.equal(T.chiefTeam(w.root).id, 'office');
+  assert.throws(() => T.addMember(t, { agent: 'persona', env: INTERACTIVE, ...dirs }), /no agent named persona/, 'never as a seat');
+  assert.throws(() => T.newTeam(w.root, { id: 'other', name: 'Other', lead: 'persona', templatesDir: TEMPLATES, env: HEADLESS, ...dirs }), T.Refusal);
+});
+
 test('the CLI: new prints the team it made; a missing --lead is exit 2', async () => {
   const w = world();
   const dirs = agentDirs();

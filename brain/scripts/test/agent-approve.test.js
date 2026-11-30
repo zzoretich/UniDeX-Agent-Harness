@@ -145,7 +145,7 @@ test('always adds the exact rule to allow.json outside the vault', async () => {
   const allowFile = path.join(w.ctl(), 'allow.json');
   const always = async (toolName, input) => {
     const a = await ask(w, toolName, input);
-    const r = AA.decide(w.vault, 'assistant', a.card, 'always', { env: w.env });
+    const r = AA.decide(w.vault, 'assistant', a.card, 'always', { env: w.env, rule: a.row.rule });
     assert.deepEqual(await a.p, { behavior: 'allow', updatedInput: input });
     return { ...r, row: a.row };
   };
@@ -193,12 +193,31 @@ test('always adds the exact rule to allow.json outside the vault', async () => {
   const s = await ask(w, 'Bash', { command: 'ls -la' });
   const reqFile = path.join(w.cards(), `${s.card}.request.json`);
   fs.writeFileSync(reqFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(reqFile, 'utf8')), rule: 'Bash(ls:*)' }));
-  const late = AA.decide(w.vault, 'assistant', s.card, 'always', { env: w.env });
+  assert.throws(() => AA.decide(w.vault, 'assistant', s.card, 'always', { env: w.env, rule: s.row.rule }), /the rule shown is not the rule requested/);
+  assert.equal(s.state.settled, false, 'a rule shown that is not the one requested leaves the card open');
+  const late = AA.decide(w.vault, 'assistant', s.card, 'always', { env: w.env, rule: 'Bash(ls:*)' });
   assert.deepEqual([late.kept, (await s.p).behavior], [false, 'allow']);
   const d = w.rows().filter((x) => x.kind === 'decision').pop();
   assert.deepEqual([d.card, d.choice, d.by, d.kept], [s.card, 'always', 'user', false]);
   assert.match(d.note, /not kept/);
   assert.deepEqual(JSON.parse(fs.readFileSync(allowFile, 'utf8')), kept);
+});
+
+test('always takes --rule, which must be the rule the request holds: a different or missing one is refused and the card stays open', async () => {
+  const w = world();
+  const a = await ask(w, 'Bash', { command: 'git status --short' });
+  // the HUD sends the rule the card shows; a Codex agent can rewrite its own thread, so the row's rule is never trusted
+  for (const argv of [['always'], ['always', '--rule', 'Bash(git status)'], ['always', '--rule', 'Bash(git status --short) ']]) {
+    const r = await cli(w, ['decide', 'assistant', a.card, ...argv]);
+    assert.deepEqual([r.code, /the rule shown is not the rule requested/.test(r.err)], [1, true], argv.join(' '));
+    assert.equal(a.state.settled, false);
+  }
+  assert.equal(fs.existsSync(path.join(w.ctl(), 'allow.json')), false);
+  assert.equal((await cli(w, ['decide', 'assistant', a.card, 'allow', '--rule', 'Bash(git status --short)'])).code, 2, '--rule goes with always only');
+  const r = await cli(w, ['decide', 'assistant', a.card, 'always', '--rule', 'Bash(git status --short)']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Bash\(git status --short\) is in assistant's allow list/);
+  assert.equal((await a.p).behavior, 'allow');
 });
 
 test('approve never approves a call to itself', async () => {

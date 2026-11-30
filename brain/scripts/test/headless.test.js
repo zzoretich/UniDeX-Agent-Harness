@@ -363,6 +363,13 @@ test('agentArgs: codex, first turn and resume', () => {
   assert.throws(() => H.agentArgs('codex', { prompt: 'hi' }), /a codex turn needs its cwd/);
 });
 
+test('attachArgs: Open in Code resumes the saved session interactively; an agent by name on Claude Code (agents-chat D29)', () => {
+  assert.deepEqual(H.attachArgs('claude', { session: 'S1', agent: 'assistant' }), ['--resume', 'S1', '--agent', 'assistant']);
+  assert.deepEqual(H.attachArgs('claude', { session: 'S1' }), ['--resume', 'S1'], 'the Chief of Staff: its IDENTITY comes from the session');
+  assert.deepEqual(H.attachArgs('codex', { session: 'T1', agent: 'assistant' }), ['resume', 'T1']);
+  assert.throws(() => H.attachArgs('claude', {}), /a session to resume/);
+});
+
 test('contextBlock: empty is empty; a group rows come last', () => {
   assert.equal(H.contextBlock({}), '');
   assert.equal(H.contextBlock({ state: ' ', memory: '' }), '');

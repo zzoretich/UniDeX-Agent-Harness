@@ -11,9 +11,10 @@
  * one:
  *
  *   <card>.request.json  { schema, card, run, toolName, input, toolUseId, rule, from, started, expiresAt }, written once by
- *                        requestApproval; `rule` is the exact rule Always would keep, or null when none may be kept.
- *                        decide's only source of truth: a Codex agent can rewrite its own thread.jsonl, so a thread row is
- *                        never trusted.
+ *                        requestApproval; `rule` is the exact rule Always would keep, or null when none may be kept. An
+ *                        instructions card's (requestInstructions) is { schema, card, type: 'instructions', run, target,
+ *                        text, rule: null, from, started, expiresAt }. decide's only source of truth: a Codex agent can
+ *                        rewrite its own thread.jsonl, so a thread row is never trusted.
  *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on, at }. Whoever creates it first
  *                        decides the card, so it is answered once; a waiting tool allows only `by: user` allow/always.
  *
@@ -26,11 +27,25 @@
  *     control and bidi characters dropped); a call whose shown body passes BODY_MAX is denied with no card, as too long to
  *     review. A Bash call's description (the model's words) goes in the row's `detail`, shown the same way and cut at
  *     DETAIL_MAX, never in the body. A call to approve itself is denied.
- *   decide(vault, id, card, choice, { env, now, cfg })  →  { card, choice, rule, kept, why, warning }. Throws T.Refusal
- *     headless (AOS_HEADLESS=1), for an unknown card, an answered one, an expired one, and `always` on a card with no rule
- *     (the card stays open); T.UsageError for a bad card id or choice. `always` keeps the request's rule in allow.json when
- *     ruleRefusal still passes it; when it no longer does, the card resolves as a one-time allow and its decision row says
- *     the rule was not kept.
+ *   decide(vault, id, card, choice, { env, now, cfg, rule, dirs })  →  { card, choice, rule, kept, why, warning }. `id` is
+ *     the thread the card is in (its owner's), never a row's `from`. Throws T.Refusal headless (AOS_HEADLESS=1), for an
+ *     unknown card, an answered one, an expired one, `always` on a card with no rule, and `always` whose `rule` (the one
+ *     the card showed, `--rule`) is not the request's (the card stays open); T.UsageError for a bad card id or choice, and
+ *     `rule` with another choice. `always` keeps the request's rule in allow.json when ruleRefusal still passes it; when it
+ *     no longer does, the card resolves as a one-time allow and its decision row says the rule was not kept. An
+ *     instructions card takes allow or deny: allow writes the request's text through applyInstructions (→ { card, choice,
+ *     type, target, applied, why, hosts }; a write that fails leaves the card answered and its decision row says why).
+ *   requestInstructions({ vault, caller, id, text, env, now, cfg, dirs })  →  { card, target, expiresAt } (agents-chat D18,
+ *     D33; MCP agent_instructions): an `instructions` card in the caller's thread, which carries the whole text, and its
+ *     request in the caller's cards/. `id` (default the caller) may name another agent only for the Chief of Staff (D22);
+ *     the Chief of Staff's own instructions change through a proposal. Refused (T.Refusal, nothing written) with no
+ *     caller, for an id that is no agent or has no file of its own, over INSTRUCTIONS_MAX characters, or with nothing left
+ *     once HIDDEN characters go (line breaks and tabs stay). It waits for nothing: the card lives as long as an approval
+ *     card of the same turn (a session's as a user-started one's), and a new user message withdraws it (moveOn, D28).
+ *   applyInstructions(vault, target, text, { env, cfg, dirs })  →  the files written ({ host, file }): each of the target's
+ *     own agent files (never an aos agents sync mirror, which the next sync rewrites from its source) with its
+ *     instructions replaced and every other key kept (agent-translate.js withInstructions), under duty-guard's accept;
+ *     then the target's sessions are cleared, so its next turn starts a new one with them (D33).
  *   expireCards(vault, id, { now, cfg, env })  →  the card ids it expired: every pending request past its expiresAt gets
  *     an answer `by: expired` (a waiting tool returns) and a decision row. startTurn and decide call it.
  *   moveOn(vault, id, { now, env })  →  the card ids it denied: D28, a new user message answers every open card `by:
@@ -105,6 +120,11 @@ const SELF_TOOLS = ['mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos_
 const SELF_SERVERS = ['mcp__plugin_agenticos_agenticos', 'mcp__agenticos'];
 /** What shown() drops after collapsing whitespace: C0 controls, DEL, and the bidi marks, embeddings and isolates. */
 const INVISIBLE = /[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+/** The longest instructions an instructions card carries. */
+const INSTRUCTIONS_MAX = 8000;
+/** What instructions lose before they are shown and written (line feeds and tabs stay): C0 and C1 controls, DEL, the soft
+ *  hyphen, the Arabic letter mark, the zero-width characters and the bidi marks, embeddings and isolates. */
+const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
 /** persona/ folders that are no agent's working folder (write-areas instructionKind's own exceptions). */
 const PERSONA_SHARED = ['journal', 'proposals', 'flag-closer'];
 const READ_NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -211,7 +231,7 @@ function decisionRow(vault, id, row) {
 /** Answer a pending card deny `by` (expired, moved-on) unless an answer landed first; its decision row when it did not. */
 function closeCard(vault, id, dir, req, by, t) {
   if (!createOnce(answerFile(dir, req.card), `${JSON.stringify({ choice: 'deny', by, at: iso(t) })}\n`)) return false;
-  decisionRow(vault, id, { card: req.card, choice: 'deny', by, run: req.run || null, tool: req.toolName || null });
+  decisionRow(vault, id, { card: req.card, choice: 'deny', by, run: req.run || null, tool: req.toolName || null, ...(req.type ? { type: req.type } : {}) });
   return true;
 }
 
@@ -512,11 +532,89 @@ function answeredRefusal(dir, card) {
   return new T.Refusal(a && a.by === 'expired' ? `card ${card} expired before it was answered` : `card ${card} is already answered`);
 }
 
+// ── instructions cards (agents-chat D18, D33) ──
+
 /** See the module comment. */
-function decide(vault, id, card, choice, { env = process.env, now, cfg } = {}) {
+function requestInstructions({ vault, caller, id, text, env = process.env, now, cfg, dirs } = {}) {
+  if (!caller) throw new T.Refusal('agent_instructions works only in an agent\'s chat turn, or in a session while the Chief of Staff is on');
+  const target = id === undefined || id === null || id === '' ? caller.id : id;
+  if (typeof target !== 'string' || !T.AGENT_RE.test(target)) throw new T.Refusal(`agent_instructions needs an agent id (got ${JSON.stringify(String(target)).slice(0, 90)})`);
+  if (target === AT.PERSONA_ID) throw new T.Refusal('the Chief of Staff\'s instructions (persona/IDENTITY.md) change through a proposal (/propose), never a card');
+  if (target !== caller.id && caller.id !== AT.PERSONA_ID) throw new T.Refusal(`only the Chief of Staff drafts another agent's instructions; ${caller.id} cannot (D22): draft your own`);
+  const raw = typeof text === 'string' ? text : '';
+  if (raw.length > INSTRUCTIONS_MAX) throw new T.Refusal(`the instructions are ${raw.length} characters; agent_instructions takes at most ${INSTRUCTIONS_MAX}`);
+  const body = raw.replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(HIDDEN, '').trim();
+  if (!body) throw new T.Refusal('agent_instructions needs the instructions text');
+  const c = cfg || defaultConfig();
+  const files = T.agentFiles(target, dirs || AR.dirsFor(env, c));
+  if (!files.claude && !files.codex) throw new T.Refusal(`no agent named ${target} in either host's agents folder`);
+  if (!AR.nativeHosts(files).length) throw new T.Refusal(`${target} has only aos agents sync copies, no agent file of its own: change its source`);
+  const t0 = clock(now);
+  // A session's card is the user's own doing, as a user-started turn's is (D28's 24 h).
+  const from = caller.via === 'session' ? 'user' : typeof env.AOS_AGENT_FROM === 'string' && AR.FROM_RE.test(env.AOS_AGENT_FROM) ? env.AOS_AGENT_FROM : null;
+  const expiresAt = iso(t0 + cardTtlMs(from, c));
+  const run = caller.via === 'turn' && typeof env.AOS_AGENT_RUN === 'string' && env.AOS_AGENT_RUN.length <= 200 ? env.AOS_AGENT_RUN : null;
+  const card = AR.newCardId();
+  const req = { schema: 1, card, type: 'instructions', run, target, text: body, rule: null, from, started: iso(t0), expiresAt };
+  const dir = cardsDir(caller.id, env, { make: true });
+  if (!createOnce(requestFile(dir, card), `${JSON.stringify(req, null, 2)}\n`)) throw new Error(`card ${card} already exists`);
+  try {
+    AT.appendRow(AT.threadDir(vault, caller.id), {
+      kind: 'card', type: 'instructions', id: card, card, from: caller.id, run, target, body, actions: ['allow', 'deny'], expiresAt,
+      title: target === caller.id ? `${label(caller.id)} drafted its instructions` : `${label(caller.id)} drafted instructions for ${target}`,
+    });
+  } catch (e) {
+    try { fs.unlinkSync(requestFile(dir, card)); } catch { /* decide finds no card either way */ }
+    throw e;
+  }
+  return { card, target, expiresAt };
+}
+
+/** See the module comment. */
+function applyInstructions(vault, target, text, { env = process.env, cfg, dirs } = {}) {
+  const A = require('./agent-translate.js');
+  const G = require('../persona/duty-guard.js');
+  const files = T.agentFiles(target, dirs || AR.dirsFor(env, cfg || defaultConfig()));
+  const own = AR.nativeHosts(files).map((host) => ({ host, file: files[host] }));
+  if (!own.length) throw new Error(`${target} has no agent file of its own to write`);
+  // Every file is read and rewritten in memory first: one that cannot be read leaves them all as they were. A file that is
+  // a link is written where it leads, so the link stays.
+  const next = own.map((f) => {
+    const real = fs.realpathSync(f.file);
+    return { real, mode: fs.statSync(real).mode & 0o777, text: A.withInstructions(f.host, fs.readFileSync(real, 'utf8'), text) };
+  });
+  G.accept({ vault, home: G.configHome(env), paths: [...own.map((f) => f.file), ...next.map((f) => f.real)] }, () => {
+    for (const f of next) fsx.writeAtomic(f.real, f.text, { mode: f.mode });
+  });
+  const ctl = AT.approvalDir(target, env);
+  if (fs.existsSync(ctl)) AT.updateState(ctl, (s) => { s.sessions = {}; });
+  return own;
+}
+
+/** decide for an instructions card: allow or deny, answered once; allow writes the request's text. */
+function decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs }) {
+  if (choice === 'always') throw new T.Refusal(`card ${req.card} is an instructions card: allow or deny it`);
+  if (!createOnce(answerFile(dir, req.card), `${JSON.stringify({ choice, by: 'user', at: iso(t) })}\n`)) throw answeredRefusal(dir, req.card);
+  let applied = false;
+  let why = null;
+  let written = [];
+  if (choice === 'allow') {
+    try { written = applyInstructions(vault, req.target, req.text, { env, cfg, dirs }); applied = true; } catch (e) { why = e.message; }
+  }
+  const row = decisionRow(vault, id, {
+    card: req.card, choice, by: 'user', type: 'instructions', target: req.target, run: req.run || null,
+    ...(choice === 'allow' ? { applied, ...(why ? { note: `The instructions were not written: ${why}` } : {}) } : {}),
+  });
+  return { card: req.card, choice, type: 'instructions', target: req.target, applied, why, hosts: written.map((f) => f.host), ...(row.error ? { warning: `the decision row was not written: ${row.error}` } : {}) };
+}
+
+/** See the module comment. */
+function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: shown, dirs } = {}) {
   checkId(id);
   checkCard(card);
   if (!CHOICES.includes(choice)) throw new T.UsageError(`decide takes allow, always or deny, not ${choice || '(nothing)'}`);
+  const given = shown !== undefined && shown !== null;
+  if (given && choice !== 'always') throw new T.UsageError('--rule goes with always only');
   if (env.AOS_HEADLESS === '1') throw new T.Refusal('decide is refused headless: only the user answers a card (the Agents tab)');
   const t = clock(now);
   expireCards(vault, id, { now: t, cfg, env });
@@ -530,8 +628,13 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg } = {}) {
     closeCard(vault, id, dir, req, 'expired', t);
     throw answeredRefusal(dir, card);
   }
+  if (req.type === 'instructions') return decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs });
   const rule = typeof req.rule === 'string' ? req.rule : null;
   if (choice === 'always' && !rule) throw new T.Refusal(`card ${card} has no rule Always could keep: allow it once or deny it`);
+  // The HUD sends the rule the card showed; a Codex agent can rewrite its own thread, rows included.
+  if (choice === 'always' && shown !== rule) {
+    throw new T.Refusal(`the rule shown is not the rule requested: card ${card} keeps ${rule}${given ? `, not ${shown}` : ' (always takes --rule with the rule the card shows)'}`);
+  }
   if (!createOnce(answerFile(dir, card), `${JSON.stringify({ choice, by: 'user', at: iso(t) })}\n`)) throw answeredRefusal(dir, card);
   let kept = false;
   let why = null;
@@ -550,5 +653,6 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg } = {}) {
 
 module.exports = {
   requestApproval, decide, expireCards, moveOn, ruleFor, ruleRefusal, commandRefusal, readAllow, cardTtlMs, cardsDir, shown,
-  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, BODY_MAX, DETAIL_MAX, SELF_TOOLS,
+  requestInstructions, applyInstructions,
+  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, BODY_MAX, DETAIL_MAX, SELF_TOOLS, INSTRUCTIONS_MAX,
 };

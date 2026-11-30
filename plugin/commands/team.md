@@ -1,12 +1,17 @@
 ---
-description: Show and run the vault's agent teams (the Workbench Agent Workspace tab) - boards, pending gates and live runs; record a gate the user decides; and how a lead dispatches seats and every member posts with `aos team`
+description: Show and run the vault's agent teams (the Workbench Agents tab) - boards, pending gates and live runs; record a gate the user decides; and how a lead dispatches seats and every member posts with `aos team`
 allowed-tools: Bash, Read
 argument-hint: [list | status <team> | board <team> | tail <team> [--item <id>] | gate approve|redirect <team> <item> | init | new <id> --name <text> --lead <agent>]
 ---
 
 Agent teams live in `<vault>/persona/teams/<team>/`: `TEAM.md` (the roster), `board.jsonl` (work items), `channel.jsonl`
-(the team's thread) and `runs.jsonl` (one row per seat run). The Workbench **Agent Workspace** tab shows the same files.
+(the team's thread) and `runs.jsonl` (one row per seat run). The Workbench **Agents** tab shows the same files.
 Arguments: $ARGUMENTS
+
+Team work stays on the board, with its gates and budgets. A one-off task is not team work: the Chief of Staff hands it to
+an agent with `mcp__plugin_agenticos_agenticos__agent_ask`, which runs it in that agent's own chat in the Agents tab and
+brings the answer back. The top-level team whose lead is `agent: persona` is the Chief of Staff's own, and new agents
+join it.
 
 Run `aos team` with those arguments in the shell (fallback launcher: `sh "${CLAUDE_PLUGIN_ROOT}/bin/aos" team`).
 

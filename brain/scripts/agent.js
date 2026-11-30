@@ -7,10 +7,18 @@
  *
  *   send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
  *        append the input row and start the agent's background worker, or queue it behind the running turn
- *   decide <id> <card> allow|always|deny
- *        answer an approval card (the Agents tab's buttons): the waiting turn goes on or is denied; always also keeps
- *        the card's rule in the agent's allow list (lib/agent-approve.js). Refused headless, so no agent answers its own
- *        card
+ *   decide <id> <card> allow|deny
+ *   decide <id> <card> always --rule <the rule the card shows>
+ *        answer a card in <id>'s chat (the Agents tab's buttons): an approval card's waiting turn goes on or is denied, and
+ *        always keeps the card's rule in the agent's allow list when it is the rule the request holds; an instructions
+ *        card's allow writes the agent's instructions and its next turn starts a new session (lib/agent-approve.js).
+ *        Refused headless, so no agent answers its own card
+ *   new <id> --name <text> [--host claude|codex]
+ *        make an agent: its agent file on that host (else the configured default) with a stub that asks for its job, seated
+ *        in the Chief of Staff's team when there is one. Refused headless
+ *   set <id> --workdirs <a,b>     the vault folders the agent may write (comma-separated; empty clears). Refused headless
+ *   attach <id>                   Open in Code: the agent's session in this terminal; its turns come into the chat when it
+ *                                 exits, and messages sent meanwhile wait for it. Refused headless
  *   stop <id>                     drop the queue and stop the running turn (its run row ends `killed`)
  *   list [--json]                 each agent: running, held, queued, workdirs, its session's host, last row
  *   note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
@@ -18,19 +26,23 @@
  *   --worker <id>                 the detached worker `send` starts (not for people)
  *
  * Exit 0 on success, 1 when the request is refused (no such agent, the Chief of Staff is off; a card that is unknown,
- * answered or expired; decide headless), 2 on a usage error.
+ * answered or expired, or instructions that could not be written; decide, new, set or attach headless), 2 on a usage error.
  */
 const T = require('./lib/teams.js');
 const AR = require('./lib/agent-run.js');
 
 const USAGE = `usage: aos agent send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
-       aos agent decide <id> <card> allow|always|deny
+       aos agent decide <id> <card> allow|deny
+       aos agent decide <id> <card> always --rule <rule>
+       aos agent new <id> --name <text> [--host claude|codex]
+       aos agent set <id> --workdirs <a,b>
+       aos agent attach <id>
        aos agent stop <id>
        aos agent list [--json]
        aos agent note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
 `;
 const BOOL = new Set(['json']);
-const VALUE = new Set(['from', 'ref', 'kind', 'slug', 'status', 'worker']);
+const VALUE = new Set(['from', 'ref', 'kind', 'slug', 'status', 'worker', 'rule', 'name', 'host', 'workdirs']);
 
 /** { flags, positional, text }: `text` is everything after the first `--`, joined (null when there is no `--`). */
 function parseArgs(argv) {
@@ -85,11 +97,39 @@ async function main(argv, {
       case 'decide': {
         needId();
         if (!card || !choice) throw new T.UsageError('decide needs <id> <card> allow|always|deny');
-        const r = require('./lib/agent-approve.js').decide(v, id, card, choice, { env, ...(cfg ? { cfg } : {}) });
+        const r = require('./lib/agent-approve.js').decide(v, id, card, choice, { env, rule: flags.rule, ...(cfg ? { cfg } : {}) });
+        if (r.type === 'instructions') {
+          if (choice === 'deny') say(`denied ${card}`);
+          else if (r.applied) say(`allowed ${card}: ${r.target}'s instructions are written (${r.hosts.join(', ')}), and its next turn starts a new session`);
+          else { err(`agent: allowed ${card}, but ${r.target}'s instructions were not written: ${r.why}\n`); return 1; }
+          if (r.warning) err(`agent: ${r.warning}\n`);
+          return 0;
+        }
         if (choice === 'deny') say(`denied ${card}`);
         else if (r.kept) say(`allowed ${card}; ${r.rule} is in ${id}'s allow list now`);
         else say(`allowed ${card} once${choice === 'always' ? `; the rule was not kept: ${r.why}` : ''}`);
         if (r.warning) err(`agent: ${r.warning}\n`);
+        return 0;
+      }
+      case 'new': {
+        needId();
+        if (flags.name === undefined) throw new T.UsageError('new needs --name <text>');
+        const r = AR.newAgent(v, id, { name: flags.name, host: flags.host, env, deps, ...(cfg ? { cfg } : {}) });
+        say(`made ${id} on ${r.host === 'claude' ? 'Claude Code' : 'Codex'} (${r.file}); ${r.member ? `it joined the ${r.team} team` : `not seated: ${r.seat}`}`);
+        return 0;
+      }
+      case 'set': {
+        needId();
+        if (flags.workdirs === undefined) throw new T.UsageError('set needs --workdirs <a,b> (an empty value clears them)');
+        const list = AR.setWorkdirs(v, id, flags.workdirs, { env, ...(cfg ? { cfg } : {}) });
+        say(`${id}'s working folders: ${list.length ? list.join(', ') : 'none'}`);
+        return 0;
+      }
+      case 'attach': {
+        needId();
+        const r = await AR.attachAgent(v, id, { env, spawn, deps, ...(cfg ? { cfg } : {}) });
+        say(`copied ${r.copied} row(s) from the Code session into ${id}'s chat${r.note ? ` (${r.note})` : ''}`);
+        if (r.error) { err(`agent: the ${r.host === 'claude' ? 'Claude Code' : 'Codex'} session did not start: ${r.error}\n`); return 1; }
         return 0;
       }
       case 'stop': {
