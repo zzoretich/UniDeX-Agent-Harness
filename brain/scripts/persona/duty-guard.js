@@ -160,10 +160,7 @@ function codexDirs({ vault, writes = '', duty = '', now = new Date(), mkdir = tr
 // ── snapshot / check ────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The folder holding agenticos.json (AOS_CONFIG, else the config dir lib/host.js names) — the same on both hosts. */
-function configHome(env = process.env) {
-  const cfg = env.AOS_CONFIG || path.join(require('../lib/host.js').claudeConfigDir(env), 'agenticos.json');
-  return path.dirname(path.resolve(cfg));
-}
+function configHome(env = process.env) { return require('../lib/host.js').aosConfigHome(env); }
 function guardDir(slug, home = configHome()) { return path.join(home, 'agenticos-duty-guard', slug); }
 
 function sha(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }

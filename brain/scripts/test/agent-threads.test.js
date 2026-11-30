@@ -1,0 +1,106 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const T = require('../lib/agent-threads.js');
+
+function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'aos-threads-')); }
+const env = (cfgDir) => ({ ...process.env, AOS_CONFIG: path.join(cfgDir, 'agenticos.json') });
+
+test('threadDir: agents and groups beside persona/teams', () => {
+  const v = tmp();
+  assert.equal(T.threadDir(v, 'assistant'), path.join(v, 'persona', 'agents', 'assistant'));
+  assert.equal(T.threadDir(v, 'crew', { group: true }), path.join(v, 'persona', 'groups', 'crew'));
+  assert.equal(T.PERSONA_ID, 'persona');
+  assert.throws(() => T.threadDir(v, '../x'));
+  assert.throws(() => T.threadDir(v, '..'));
+  assert.throws(() => T.threadDir(v, '.'));
+});
+
+test('approvalDir is outside the vault, beside duty-guard', () => {
+  const cfg = tmp();
+  assert.equal(T.approvalDir('assistant', env(cfg)), path.join(path.resolve(cfg), 'agenticos-agents', 'assistant'));
+  assert.throws(() => T.approvalDir('../x', env(cfg)));
+});
+
+test('appendRow stamps schema, id and ts and refuses an unknown kind', () => {
+  const d = path.join(tmp(), 't');
+  const a = T.appendRow(d, { kind: 'user', text: 'hi' });
+  const b = T.appendRow(d, { kind: 'text', text: 'yo' });
+  assert.equal(a.schema, 1);
+  assert.match(a.id, /^r_[0-9a-z]+[0-9a-f]{4}$/);
+  assert.ok(a.ts);
+  assert.notEqual(a.id, b.id);
+  assert.throws(() => T.appendRow(d, { kind: 'nope' }));
+  assert.equal(T.readRows(d).rows.length, 2);
+});
+
+test('a torn tail: the next append starts a fresh line and readRows skips the torn one', () => {
+  const d = path.join(tmp(), 't');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'thread.jsonl'), '{"kind":"text"');
+  T.appendRow(d, { kind: 'user', text: 'after' });
+  const r = T.readRows(d);
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.torn, 1);
+});
+
+test('readRows last: 200 of 50,000 rows without reading them all into JSON', () => {
+  const d = path.join(tmp(), 't');
+  fs.mkdirSync(d, { recursive: true });
+  const lines = [];
+  for (let n = 0; n < 50000; n++) lines.push(JSON.stringify({ schema: 1, id: `r_${n}`, kind: 'text', n }));
+  fs.writeFileSync(path.join(d, 'thread.jsonl'), lines.join('\n') + '\n');
+  const r = T.readRows(d, { last: 200 });
+  assert.equal(r.rows.length, 200);
+  assert.equal(r.rows[199].n, 49999);
+  assert.equal(r.rows[0].n, 49800);
+  assert.equal(r.torn, 0);
+  assert.equal(T.readRows(path.join(d, 'none')).rows.length, 0);
+});
+
+test('state: default, update (mutate or return), corrupt reads as default', () => {
+  const d = path.join(tmp(), 't');
+  assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null });
+  T.updateState(d, (s) => { s.queue.push('a'); });
+  const s2 = T.updateState(d, (s) => ({ ...s, held: 'x' }));
+  assert.deepEqual(s2.queue, ['a']);
+  assert.equal(T.readState(d).held, 'x');
+  fs.writeFileSync(path.join(d, 'state.json'), '{nope');
+  assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null });
+});
+
+test('readAgentConfig keeps string workdirs only', () => {
+  const d = tmp();
+  assert.deepEqual(T.readAgentConfig(d), { workdirs: [] });
+  fs.writeFileSync(path.join(d, 'agent.json'), JSON.stringify({ workdirs: ['a', 3, null, 'b'] }));
+  assert.deepEqual(T.readAgentConfig(d).workdirs, ['a', 'b']);
+  fs.writeFileSync(path.join(d, 'agent.json'), 'garbage');
+  assert.deepEqual(T.readAgentConfig(d), { workdirs: [] });
+});
+
+test('the lock: one taker; a dead pid\'s lock is reported dead', () => {
+  const d = path.join(tmp(), 't');
+  assert.equal(T.lockInfo(d), null);
+  assert.equal(T.takeLock(d, { run: 'r1' }), true);
+  assert.equal(T.takeLock(d, { run: 'r2' }), false);
+  const info = T.lockInfo(d);
+  assert.equal(info.pid, process.pid);
+  assert.equal(info.run, 'r1');
+  assert.equal(info.alive, true);
+  T.releaseLock(d);
+  assert.equal(T.lockInfo(d), null);
+  fs.writeFileSync(path.join(d, 'running.json'), JSON.stringify({ pid: 999999, start: 1, run: 'x' }));
+  assert.equal(T.lockInfo(d).alive, false);
+  assert.equal(T.takeLock(d, { run: 'r3' }), false);
+  T.releaseLock(d);
+  T.releaseLock(d);
+});
+
+test("duty-guard's snapshot dir is unchanged", () => {
+  const cfg = tmp();
+  const G = require('../persona/duty-guard.js');
+  assert.equal(G.guardDir('x', G.configHome(env(cfg))), path.join(path.resolve(cfg), 'agenticos-duty-guard', 'x'));
+});

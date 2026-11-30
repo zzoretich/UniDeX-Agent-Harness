@@ -695,7 +695,7 @@ function readState(t) {
 }
 
 module.exports = {
-  KINDS, DEFAULT_STAGES, STATUSES, GATE_STATES, PROVIDERS, EFFORTS, SET_KEYS, ID_RE, ITEM_RE, Refusal, UsageError,
+  KINDS, DEFAULT_STAGES, STATUSES, GATE_STATES, PROVIDERS, EFFORTS, SET_KEYS, ID_RE, ITEM_RE, AGENT_RE, Refusal, UsageError,
   teamsRoot, parseScalar, formatScalar, parseFrontmatter, rewriteMember, addMemberBlock, removeMemberBlock, readTeam, listTeams,
   guardPut, readJsonl, appendJsonl, boardItems, owners, member, leadOf, post, tail, withLock, withBoard, matches, checkExpect, writeItem, put,
   decideGate, setBudget, setPaused, presetsFor, setMember, agentFiles, memberIdFor, addMember, removeMember, initTeam, newTeam,

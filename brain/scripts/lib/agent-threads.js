@@ -1,0 +1,174 @@
+'use strict';
+/**
+ * agent-threads.js — the files behind the Agents chat (spec 2026-11-29-agents-chat-design, D21, D24). A thread lives in
+ * <vault>/persona/agents/<id>/ (or persona/groups/<id>/ for a group):
+ *
+ *   thread.jsonl   the chat, one row per line, append-only
+ *   state.json     sessions, queue, held
+ *   running.json   the one-turn lock: the runner's pid, its start time and the run id
+ *   agent.json     workdirs the agent may write (D24)
+ *
+ * Approval state lives outside the vault, in <config home>/agenticos-agents/<id>/, so an agent cannot answer its own
+ * card. Readers skip a line that does not parse: an unparsable last line is an append that was cut short.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const fsx = require('./fsx.js');
+const teams = require('./teams.js');
+const host = require('./host.js');
+
+const PERSONA_ID = 'persona';
+const ROW_KINDS = ['user', 'text', 'step', 'ask', 'asked', 'answer', 'card', 'decision', 'routine', 'team', 'run'];
+const THREAD = 'thread.jsonl';
+const BLOCK = 64 * 1024;
+
+function checkId(id) {
+  if (typeof id !== 'string' || !teams.AGENT_RE.test(id) || id === '.' || id === '..') throw new Error(`bad agent id: ${id}`);
+  return id;
+}
+
+/** <vault>/persona/agents/<id>, or persona/groups/<id> for a group. Throws on a bad id. */
+function threadDir(vault, id, { group = false } = {}) {
+  return path.join(vault, 'persona', group ? 'groups' : 'agents', checkId(id));
+}
+
+/** The agent's approval folder, outside the vault. */
+function approvalDir(id, env = process.env) {
+  return path.join(host.aosConfigHome(env), 'agenticos-agents', checkId(id));
+}
+
+function newRowId() { return `r_${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`; }
+
+/** Append one row to the thread; a torn last line (no newline) is ended first. Returns the stamped row. */
+function appendRow(dir, row) {
+  if (!row || !ROW_KINDS.includes(row.kind)) throw new Error(`bad row kind: ${row && row.kind}`);
+  const stamped = { ...row, schema: 1, id: row.id || newRowId(), ts: row.ts || new Date().toISOString() };
+  fs.mkdirSync(dir, { recursive: true });
+  const fd = fs.openSync(path.join(dir, THREAD), 'a+');
+  try {
+    const size = fs.fstatSync(fd).size;
+    let prefix = '';
+    if (size > 0) {
+      const b = Buffer.alloc(1);
+      fs.readSync(fd, b, 0, 1, size - 1);
+      if (b[0] !== 0x0a) prefix = '\n';
+    }
+    fs.writeSync(fd, prefix + JSON.stringify(stamped) + '\n');
+  } finally { fs.closeSync(fd); }
+  return stamped;
+}
+
+/** The thread's rows (the last `last` complete lines when given) and how many lines did not parse. */
+function readRows(dir, { last } = {}) {
+  const file = path.join(dir, THREAD);
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return { rows: [], torn: 0 }; }
+  let lines;
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (!last) {
+      lines = fs.readFileSync(fd, 'utf8').split('\n');
+    } else {
+      // read blocks backwards until there are more than `last` newlines (the first piece may be partial)
+      let pos = size;
+      let chunks = [];
+      let newlines = 0;
+      while (pos > 0 && newlines <= last) {
+        const len = Math.min(BLOCK, pos);
+        pos -= len;
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, pos);
+        for (let i = 0; i < len; i++) if (buf[i] === 0x0a) newlines++;
+        chunks.unshift(buf);
+      }
+      const text = Buffer.concat(chunks).toString('utf8');
+      lines = text.split('\n');
+      if (pos > 0) lines.shift(); // starts mid-line
+    }
+  } finally { fs.closeSync(fd); }
+  lines = lines.filter((l) => l.trim());
+  if (last) lines = lines.slice(-last);
+  const rows = [];
+  let torn = 0;
+  for (const l of lines) {
+    try {
+      const r = JSON.parse(l);
+      if (r && typeof r === 'object') rows.push(r); else torn++;
+    } catch { torn++; }
+  }
+  return { rows, torn };
+}
+
+const defaultState = () => ({ schema: 1, sessions: {}, queue: [], held: null });
+const stateFile = (dir) => path.join(dir, 'state.json');
+
+/** state.json, or the default state when it is missing or corrupt. */
+function readState(dir) {
+  try {
+    const s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8'));
+    if (s && typeof s === 'object' && !Array.isArray(s)) return { ...defaultState(), ...s };
+  } catch { /* missing or corrupt */ }
+  return defaultState();
+}
+
+/** Read, change (fn mutates or returns a new state) and write state.json under its lock. Returns the written state. */
+function updateState(dir, fn) {
+  fs.mkdirSync(dir, { recursive: true });
+  return teams.withLock(stateFile(dir), () => {
+    const cur = readState(dir);
+    const out = fn(cur);
+    const next = out === undefined ? cur : out;
+    fsx.writeAtomic(stateFile(dir), JSON.stringify(next, null, 2) + '\n');
+    return next;
+  });
+}
+
+/** agent.json's workdirs (strings only); missing or corrupt reads as none. */
+function readAgentConfig(dir) {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(dir, 'agent.json'), 'utf8'));
+    const w = c && Array.isArray(c.workdirs) ? c.workdirs.filter((x) => typeof x === 'string') : [];
+    return { workdirs: w };
+  } catch { return { workdirs: [] }; }
+}
+
+const lockFile = (dir) => path.join(dir, 'running.json');
+
+/** Take the one-turn lock: false when a lock file exists, alive or not (reaping a dead one is releaseLock's caller's job). */
+function takeLock(dir, info = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  let fd;
+  try { fd = fs.openSync(lockFile(dir), 'wx'); } catch (e) { if (e && e.code === 'EEXIST') return false; throw e; }
+  try {
+    const rec = { ...info, pid: process.pid, start: teams.processStart(process.pid), startedAt: new Date().toISOString() };
+    fs.writeSync(fd, JSON.stringify(rec));
+  } finally { fs.closeSync(fd); }
+  return true;
+}
+
+/** The lock record plus `alive`, or null when there is no lock. */
+function lockInfo(dir) {
+  let rec;
+  try { rec = JSON.parse(fs.readFileSync(lockFile(dir), 'utf8')); } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    return { alive: false }; // present but unreadable: a lock nobody can vouch for
+  }
+  if (!rec || typeof rec !== 'object') return { alive: false };
+  let alive = false;
+  if (Number.isInteger(rec.pid) && rec.pid > 0) {
+    try { process.kill(rec.pid, 0); alive = true; } catch (e) { alive = !!e && e.code === 'EPERM'; }
+    if (alive && Number.isFinite(rec.start)) {
+      const now = teams.processStart(rec.pid);
+      if (now !== null && Math.abs(now - rec.start) > 2000) alive = false;
+    }
+  }
+  return { ...rec, alive };
+}
+
+function releaseLock(dir) { try { fs.unlinkSync(lockFile(dir)); } catch { /* already gone */ } }
+
+module.exports = {
+  PERSONA_ID, ROW_KINDS, threadDir, approvalDir, appendRow, readRows, readState, updateState, readAgentConfig,
+  takeLock, lockInfo, releaseLock,
+};
