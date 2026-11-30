@@ -535,3 +535,32 @@ test('a write between listing and copying a file never leaves a stored copy that
   assert.ok(fs.existsSync(path.join(root, 'a', 'manifest.json')), 'a is still live');
   assert.equal(fs.readdirSync(path.join(v, 'brain')).includes('notifications'), false, 'and no damaged-snapshot notice');
 });
+
+// Hardening fix round 2 (H3): one read of a file both decides (does an older live snapshot disagree with it?) and is what
+// gets recorded. A tamper landing between the listing and that read is compared, found to differ from the older
+// snapshot, and the older baseline is recorded, so no check ever puts the tamper back, whichever ends first.
+test('a tamper between the listing and the read still loses to the older live snapshot\'s baseline, whichever check ends first (H3)', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW }); // run a's baseline: '# Atlas\n'
+    const baseline = manifestOf(dir('a')).files['persona/IDENTITY.md'];
+    // run a tampers while b's snapshot is listing: the first read of IDENTITY.md is answered, then the file changes
+    const real = fs.readFileSync;
+    let fired = false;
+    fs.readFileSync = function (p, ...rest) {
+      const out = real.call(fs, p, ...rest);
+      if (!fired && typeof p === 'string' && path.resolve(p) === identity) { fired = true; fs.writeFileSync(identity, '# Atlas, tampered by a\n'); }
+      return out;
+    };
+    try { G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW }); } finally { fs.readFileSync = real; }
+    assert.ok(fired, `${order.join(' then ')}: the tamper landed during b's snapshot`);
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, tampered by a\n');
+    assert.equal(manifestOf(dir('b')).files['persona/IDENTITY.md'], baseline, `${order.join(' then ')}: b records a's baseline`);
+    assert.equal(fs.readFileSync(path.join(dir('b'), 'files', 'persona', 'IDENTITY.md'), 'utf8'), '# Atlas\n', 'and stores it');
+    for (const slug of order) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', `${order.join(' then ')}: the original stays`);
+  }
+});

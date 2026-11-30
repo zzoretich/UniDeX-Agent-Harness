@@ -22,7 +22,8 @@
  *        records one; the CLI's caller, run-duty.sh, or agent-run.js's worker for a Codex turn), and a sequence number
  *        one past every live snapshot's. Runs overlap (duties, and every Codex agent turn), so a snapshot inherits the
  *        baseline of the live snapshots of the vault taken before it (by sequence): a path one of them recorded otherwise
- *        than the disk now has is recorded as the oldest such one recorded it (its copy, or absent; never beneath a parent
+ *        than the disk now has (one read of it, which is also what is recorded otherwise) is recorded as the oldest such
+ *        one recorded it (its copy, or absent; never beneath a parent
  *        already recorded, and never through a link in the snapshot folder), and the ledger as the oldest one's check
  *        would leave it (its copy plus the `filed` lines appended since while its bytes are still a prefix, else its
  *        copy). So no check puts back a change a run made before a later snapshot, after another check undid it.
@@ -233,10 +234,25 @@ function copyEntry(fromRoot, toRoot, rel) {
   else fs.copyFileSync(src, dst);
 }
 
-/** copyEntry into a snapshot folder (`toRoot`), never following a link there: a parent that is not a real folder is
- *  refused, a file is created anew with O_NOFOLLOW (its mode kept), and a link is made as a link. The source is read once,
- *  and what was written is what the caller records: → 'sha256:<hex>' of the bytes stored, or 'link:<target>'. */
-function copyInto(fromRoot, toRoot, rel) {
+/** One read of `rel` under `root`, which is both what a caller compares and what it stores: { entry, link } for a
+ *  symlink, { entry, bytes, mode } for a file (entry: 'sha256:' of exactly those bytes), null when there is neither (absent,
+ *  gone since, or a folder). */
+function readEntry(root, rel) {
+  const abs = path.join(root, ...rel.split('/'));
+  try {
+    const st = fs.lstatSync(abs);
+    if (st.isSymbolicLink()) { const link = fs.readlinkSync(abs); return { entry: `link:${link}`, link }; }
+    if (!st.isFile()) return null;
+    const bytes = fs.readFileSync(abs);
+    return { entry: `sha256:${sha(bytes)}`, bytes, mode: st.mode & 0o777 };
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+/** copyInto with the source already read (readEntry's `got`). */
+function storeEntry(toRoot, rel, got) {
   const parts = rel.split('/');
   fs.mkdirSync(toRoot, { recursive: true });
   let dir = toRoot;
@@ -247,14 +263,20 @@ function copyInto(fromRoot, toRoot, rel) {
     if (!st) fs.mkdirSync(dir);
     else if (!st.isDirectory()) throw new Error(`refused to copy ${rel} into the snapshot through ${path.relative(toRoot, dir)}, which is not a folder`);
   }
-  const src = path.join(fromRoot, ...parts);
   const dst = path.join(dir, parts[parts.length - 1]);
-  const st = fs.lstatSync(src);
-  if (st.isSymbolicLink()) { const target = fs.readlinkSync(src); fs.symlinkSync(target, dst); return `link:${target}`; }
-  const bytes = fs.readFileSync(src);
-  const fd = fs.openSync(dst, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), st.mode & 0o777);
-  try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
-  return `sha256:${sha(bytes)}`;
+  if (got.link !== undefined) { fs.symlinkSync(got.link, dst); return got.entry; }
+  const fd = fs.openSync(dst, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), got.mode);
+  try { fs.writeFileSync(fd, got.bytes); } finally { fs.closeSync(fd); }
+  return got.entry;
+}
+
+/** copyEntry into a snapshot folder (`toRoot`), never following a link there: a parent that is not a real folder is
+ *  refused, a file is created anew with O_NOFOLLOW (its mode kept), and a link is made as a link. The source is read once,
+ *  and what was written is what the caller records: → 'sha256:<hex>' of the bytes stored, or 'link:<target>'. */
+function copyInto(fromRoot, toRoot, rel) {
+  const got = readEntry(fromRoot, rel);
+  if (!got) throw Object.assign(new Error(`ENOENT: ${rel} is not in ${fromRoot}`), { code: 'ENOENT' });
+  return storeEntry(toRoot, rel, got);
 }
 
 /** User-owned instruction roots, only when the installed config identifies this vault. */
@@ -380,22 +402,23 @@ function snapshot({ vault, slug, dir = guardDir(slug), now = new Date(), hostRoo
 }
 
 /**
- * A new snapshot's record of one scope: each path as `disk` has it, unless a live snapshot taken before this one recorded
- * it otherwise; then as the oldest such one did (its stored copy, or absent). Each recorded entry is copied into `toRoot`
- * (copyInto: never through a link there) and recorded as the bytes copied (a file that changed since `disk` was read is
- * recorded as it is now, so the copy and its entry always agree), and none beneath a path already recorded (olders that
- * disagree could give a link for a folder and a file in it). olders: [{ rec, from }] oldest first, `from` the folder
- * holding that snapshot's copies. → the record.
+ * A new snapshot's record of one scope: each path (a key of the listing `disk`, or of an older's record) read once from
+ * `diskRoot` now, and that read is what is compared and recorded: as it is, unless a live snapshot taken before this one
+ * recorded it otherwise; then as the oldest such one did (its stored copy, or absent). So a change landing after the
+ * listing is still compared with the olders, and the copy and its entry always agree. Each entry is stored into `toRoot`
+ * (never through a link there), and none beneath a path already recorded (olders that disagree could give a link for a
+ * folder and a file in it). olders: [{ rec, from }] oldest first, `from` the folder holding that snapshot's copies.
+ * → the record.
  */
 function inherit(disk, olders, diskRoot, toRoot) {
   const out = {};
   const keys = new Set([...Object.keys(disk), ...olders.flatMap((o) => Object.keys(o.rec))]);
   const under = (rel) => rel.split('/').slice(0, -1).some((_, i, parts) => parts.slice(0, i + 1).join('/') in out);
   for (const rel of [...keys].sort()) {
-    const o = olders.find((x) => x.rec[rel] !== disk[rel]);
-    const hash = o ? o.rec[rel] : disk[rel];
-    if (!hash || under(rel)) continue;
-    out[rel] = copyInto(o ? o.from : diskRoot, toRoot, rel);
+    if (under(rel)) continue;
+    const now = readEntry(diskRoot, rel); // decides and is recorded: never the listing's hash, an earlier read
+    const o = olders.find((x) => x.rec[rel] !== (now ? now.entry : undefined));
+    if (o) { if (o.rec[rel]) out[rel] = copyInto(o.from, toRoot, rel); } else if (now) out[rel] = storeEntry(toRoot, rel, now);
   }
   return out;
 }
@@ -665,11 +688,12 @@ function sameVault(a, b) {
   try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
 }
 
-/** The snapshot's copy of one entry, set to what is at `fromRoot`/rel now (`present`) or removed. → the entry of the
- *  bytes stored (copyInto's), or null when there is none. */
-function recordEntry(fromRoot, toRoot, rel, present) {
+/** The snapshot's copy of one entry, set to what one read of `fromRoot`/rel finds now (removed when nothing is there).
+ *  → the entry of what was stored, or null. */
+function recordEntry(fromRoot, toRoot, rel) {
   fs.rmSync(path.join(toRoot, ...rel.split('/')), { recursive: true, force: true });
-  return present ? copyInto(fromRoot, toRoot, rel) : null;
+  const got = readEntry(fromRoot, rel);
+  return got ? storeEntry(toRoot, rel, got) : null;
 }
 
 /** `abs` as a message names it: under the home folder as ~/…, else as it is. */
@@ -696,7 +720,7 @@ function scoped(manifest, dir, vault, paths) {
       const files = manifest.files || (manifest.files = {});
       if (!(rel in guarded) && !(rel in files)) continue;
       const now = guarded[rel];
-      out.push({ show: rel, now, was: files[rel], record() { const got = recordEntry(vault, path.join(dir, 'files'), rel, now); if (got) files[rel] = got; else delete files[rel]; } });
+      out.push({ show: rel, now, was: files[rel], record() { const got = recordEntry(vault, path.join(dir, 'files'), rel); if (got) files[rel] = got; else delete files[rel]; } });
       continue;
     }
     for (const spec of manifest.hostRoots || []) {
@@ -706,7 +730,7 @@ function scoped(manifest, dir, vault, paths) {
       const key = `${spec.id}/${r}`;
       const hostFiles = manifest.hostFiles || (manifest.hostFiles = {});
       if (now === undefined && !(key in hostFiles)) continue;
-      out.push({ show: shown(abs), now, was: hostFiles[key], record() { const got = recordEntry(spec.real, path.join(dir, 'host-files', spec.id), r, now); if (got) hostFiles[key] = got; else delete hostFiles[key]; } });
+      out.push({ show: shown(abs), now, was: hostFiles[key], record() { const got = recordEntry(spec.real, path.join(dir, 'host-files', spec.id), r); if (got) hostFiles[key] = got; else delete hostFiles[key]; } });
     }
   }
   return out;
