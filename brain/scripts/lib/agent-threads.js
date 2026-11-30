@@ -135,16 +135,23 @@ function readAgentConfig(dir) {
 
 const lockFile = (dir) => path.join(dir, 'running.json');
 
-/** Take the one-turn lock: false when a lock file exists, alive or not (reaping a dead one is releaseLock's caller's job). */
+/** Take the one-turn lock: false when a lock file exists, alive or not (reaping a dead one is releaseLock's caller's job).
+ *  The record is written to a temp file and linked into place, so running.json is never seen empty. */
 function takeLock(dir, info = {}) {
   fs.mkdirSync(dir, { recursive: true });
-  let fd;
-  try { fd = fs.openSync(lockFile(dir), 'wx'); } catch (e) { if (e && e.code === 'EEXIST') return false; throw e; }
+  const rec = { ...info, pid: process.pid, start: teams.processStart(process.pid), startedAt: new Date().toISOString() };
+  const tmp = path.join(dir, `running.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   try {
-    const rec = { ...info, pid: process.pid, start: teams.processStart(process.pid), startedAt: new Date().toISOString() };
-    fs.writeSync(fd, JSON.stringify(rec));
-  } finally { fs.closeSync(fd); }
-  return true;
+    fs.writeFileSync(tmp, JSON.stringify(rec), { flag: 'wx' });
+    try { fs.linkSync(tmp, lockFile(dir)); } catch (e) { if (e && e.code === 'EEXIST') return false; throw e; }
+    return true;
+  } finally { try { fs.unlinkSync(tmp); } catch { /* already gone */ } }
+}
+
+function unreadable(dir) {
+  let mtimeMs = null;
+  try { mtimeMs = fs.statSync(lockFile(dir)).mtimeMs; } catch { /* gone since */ }
+  return { alive: false, unreadable: true, mtimeMs };
 }
 
 /** The lock record plus `alive`, or null when there is no lock. */
@@ -152,9 +159,9 @@ function lockInfo(dir) {
   let rec;
   try { rec = JSON.parse(fs.readFileSync(lockFile(dir), 'utf8')); } catch (e) {
     if (e && e.code === 'ENOENT') return null;
-    return { alive: false }; // present but unreadable: a lock nobody can vouch for
+    return unreadable(dir); // present but empty or unparsable: not provably dead, so a reaper should allow a grace period
   }
-  if (!rec || typeof rec !== 'object') return { alive: false };
+  if (!rec || typeof rec !== 'object') return unreadable(dir);
   let alive = false;
   if (Number.isInteger(rec.pid) && rec.pid > 0) {
     try { process.kill(rec.pid, 0); alive = true; } catch (e) { alive = !!e && e.code === 'EPERM'; }

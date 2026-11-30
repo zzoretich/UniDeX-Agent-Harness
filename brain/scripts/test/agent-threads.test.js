@@ -99,6 +99,21 @@ test('the lock: one taker; a dead pid\'s lock is reported dead', () => {
   T.releaseLock(d);
 });
 
+test('an empty or unparsable lock is reported unreadable, with its mtime', () => {
+  const d = path.join(tmp(), 't');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'running.json'), '');
+  const i = T.lockInfo(d);
+  assert.equal(i.alive, false);
+  assert.equal(i.unreadable, true);
+  assert.ok(i.mtimeMs > 0);
+  assert.equal(T.takeLock(d, { run: 'x' }), false);
+  T.releaseLock(d);
+  assert.equal(T.takeLock(d, { run: 'x' }), true);
+  assert.deepEqual(fs.readdirSync(d).filter((f) => f.endsWith('.tmp')), []);
+  assert.equal(T.lockInfo(d).unreadable, undefined);
+});
+
 test("duty-guard's snapshot dir is unchanged", () => {
   const cfg = tmp();
   const G = require('../persona/duty-guard.js');
