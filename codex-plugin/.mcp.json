@@ -8,12 +8,20 @@
       ],
       "cwd": ".",
       "env": {
-        "AOS_HOST": "codex"
+        "AOS_HOST": "codex",
+        "AOS_MCP_IDENTITY": "1"
       },
       "env_vars": [
         "AOS_CONFIG",
-        "CLAUDE_CONFIG_DIR"
+        "CLAUDE_CONFIG_DIR",
+        "AOS_HEADLESS",
+        "AOS_AGENT_ID",
+        "AOS_AGENT_RUN",
+        "AOS_AGENT_CHAIN",
+        "AOS_AGENT_HOPS",
+        "AOS_AGENT_FROM"
       ],
+      "tool_timeout_sec": 3660,
       "tools": {
         "computer_open": {
           "approval_mode": "approve"
@@ -37,6 +45,15 @@
           "approval_mode": "approve"
         },
         "computer_hover": {
+          "approval_mode": "approve"
+        },
+        "agent_ask": {
+          "approval_mode": "approve"
+        },
+        "todo_add": {
+          "approval_mode": "approve"
+        },
+        "notify_post": {
           "approval_mode": "approve"
         }
       }

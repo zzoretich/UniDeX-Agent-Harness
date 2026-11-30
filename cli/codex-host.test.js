@@ -19,7 +19,7 @@ const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
 const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
 const err = (stderr, status = 1) => ({ status, stdout: '', stderr });
-const PLUGIN_SERVER = { name: 'agenticos', transport: { type: 'stdio', command: 'sh', args: ['./bin/aos', 'mcp-server'], env: { AOS_HOST: 'codex' }, cwd: '/cache/agenticos/1.0.0/.' } };
+const PLUGIN_SERVER = { name: 'agenticos', transport: { type: 'stdio', command: 'sh', args: ['./bin/aos', 'mcp-server'], env: { AOS_HOST: 'codex', AOS_MCP_IDENTITY: '1' }, cwd: '/cache/agenticos/1.0.0/.' } };
 
 /** What codex-cli 0.167 does to config.toml, checked in a scratch CODEX_HOME: `mcp remove` drops every table of the
  *  server (its per-tool approvals too); `mcp add` writes the server's own tables in place of any it had. */
@@ -75,7 +75,7 @@ function fakeRun(state = {}) {
     }
     if (key === 'mcp list') {
       const arr = [];
-      if (state.installed) arr.push(PLUGIN_SERVER);
+      if (state.installed) arr.push(state.olderPlugin ? { ...PLUGIN_SERVER, transport: { ...PLUGIN_SERVER.transport, env: { AOS_HOST: 'codex' } } } : PLUGIN_SERVER);
       if (state.registered) arr.push({ name: 'agenticos', transport: { type: 'stdio', command: 'sh', args: [state.registered, 'mcp-server'], env: { AOS_CONFIG: CONFIG, AOS_HOST: 'codex' } } });
       return ok(JSON.stringify(arr));
     }
@@ -351,17 +351,37 @@ test('the plugin wiring names nothing on this machine: ${PLUGIN_ROOT} in hooks, 
   assert.equal(CH.pluginHookCount(), 18);
 });
 
-// ── the computer tools' approvals (agent-computer D33) ───────────────────────
+// ── the server's approvals and identity (agent-computer D33, agents-chat Task 6 fix R-C1) ─────────────
 const ACTING = ['computer_open', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_tab', 'computer_nav', 'computer_hover'];
-const block = (eol = '\n') => ACTING.map((t) => `${eol}[mcp_servers.agenticos.tools.${t}]${eol}approval_mode = "approve"${eol}`).join('');
+/** The agent tools that write: Codex must approve them too, or a headless agent turn is refused them. */
+const AGENT_ACTING = ['agent_ask', 'todo_add', 'notify_post'];
+const APPROVED = [...ACTING, ...AGENT_ACTING];
+/** What the server needs forwarded to know an agent turn's identity (lib/agent-ask.js AGENT_ENV_VARS). */
+const FORWARDED = ['AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'];
+const block = (eol = '\n') => APPROVED.map((t) => `${eol}[mcp_servers.agenticos.tools.${t}]${eol}approval_mode = "approve"${eol}`).join('');
+/** The server's tables as `codex mcp add` writes them. */
 const codexServer = `[mcp_servers.agenticos]\ncommand = "sh"\nargs = ["${LAUNCHER}", "mcp-server"]\n\n[mcp_servers.agenticos.env]\nAOS_CONFIG = "${CONFIG}"\nAOS_HOST = "codex"\n`;
+const SERVER_KEYS = `env_vars = [${FORWARDED.map((v) => JSON.stringify(v)).join(', ')}]\ntool_timeout_sec = 3660\n`;
+/** Those tables as the edit leaves them: env_vars and tool_timeout_sec after the server's last line, the marker after its
+ *  env table's (in one edit, never by `codex mcp add`). */
+const done = (text) => text.replace(`"mcp-server"]\n`, `"mcp-server"]\n${SERVER_KEYS}`).replace('AOS_HOST = "codex"\n', 'AOS_HOST = "codex"\nAOS_MCP_IDENTITY = "1"\n');
+const serverDone = done(codexServer);
+const GAPS = [`approval_mode = "approve" for ${APPROVED.join(', ')}`, `env_vars forwarding ${FORWARDED.join(', ')}`, 'tool_timeout_sec = 3660',
+  'AOS_MCP_IDENTITY = "1" in [mcp_servers.agenticos.env]'];
 
-test('the acting computer tools are the runtime\'s, and the plugin\'s server entry approves exactly those eight (agent-computer D33)', () => {
+test('the plugin\'s server entry approves the eight acting computer tools and the three writing agent tools, forwards the agent identity with its marker, and lets agent_ask wait (agent-computer D33, Task 6 fix R-C1)', () => {
   const { COMPUTER_TOOLS, COMPUTER_LOOK } = require('../brain/scripts/sdk/computer-tools.js');
   assert.deepEqual(CH.approvedComputerTools(), COMPUTER_TOOLS.filter((t) => !COMPUTER_LOOK.includes(t)));
   assert.deepEqual(CH.approvedComputerTools(), ACTING);
+  assert.deepEqual(CH.approvedAgentTools(), require('../brain/scripts/sdk/lib/agent-tools.js').CODEX_APPROVED);
+  assert.deepEqual(CH.approvedAgentTools(), AGENT_ACTING);
+  assert.deepEqual(CH.forwardedVars(), require('../brain/scripts/lib/agent-ask.js').AGENT_ENV_VARS, 'one list, shared with the runtime');
+  assert.deepEqual(CH.forwardedVars(), FORWARDED);
   const server = CH.pluginMcpServers().mcpServers.agenticos;
-  assert.deepEqual(server.tools, Object.fromEntries(ACTING.map((t) => [t, { approval_mode: 'approve' }])), 'the look tools need none: they are read-only');
+  assert.deepEqual(server.tools, Object.fromEntries(APPROVED.map((t) => [t, { approval_mode: 'approve' }])), 'the look tools and agent_read need none: they are read-only');
+  assert.deepEqual(server.env, { AOS_HOST: 'codex', AOS_MCP_IDENTITY: '1' }, 'the marker: this entry forwards the identity');
+  assert.deepEqual(server.env_vars, ['AOS_CONFIG', 'CLAUDE_CONFIG_DIR', ...FORWARDED]);
+  assert.equal(server.tool_timeout_sec, 3660, 'agents.askTimeoutSec can be 3600 s');
   // What the plugin build commits (`npm run build:codex-plugin`): the same entry, so a plugin-mode session runs them.
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(ROOT, 'codex-plugin', '.mcp.json'), 'utf8')), CH.pluginMcpServers());
 });
@@ -378,7 +398,8 @@ test('direct mode: after `codex mcp add` the eight approvals land in config.toml
   const r = CH.installCodexHost({ cfg: {}, launcher: LAUNCHER, config: CONFIG, pluginDir: PLUGIN, bin: '/x/codex', run, env, dir });
   assert.equal(r.mcp, 'added');
   const text = fs.readFileSync(file, 'utf8');
-  assert.equal(text, `${mine}\n${codexServer}${block()}`, 'the approvals follow the server Codex wrote; every other line is as it was');
+  assert.equal(text, `${mine}\n${serverDone}${block()}`, 'the server keys, marker and approvals in place in what Codex wrote; every other line is as it was');
+  assert.ok(!argvOf(calls).some((c) => c.includes('AOS_MCP_IDENTITY')), 'the marker is written with the forwarding, never by `codex mcp add`');
   assert.ok(!/computer_(status|snapshot|screenshot|wait)\]/.test(text), 'no table for a look tool');
   assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the file keeps its mode');
   assert.deepEqual(fs.readdirSync(home).filter((f) => f.includes('.tmp')), [], 'no temp file left');
@@ -396,7 +417,7 @@ test('direct mode: a registration without the approvals reads as unapproved, and
   const dir = tmp('aos-skills-unapproved-');
   const env = { CODEX_HOME: home };
   const file = path.join(home, 'config.toml');
-  // What a release before this one left: Codex's own tables for the server, and no approvals.
+  // What a release before agent-computer D33 left: Codex's own tables for the server, and none of the edit.
   fs.writeFileSync(file, `model = "x"\n\n${codexServer}`);
   const { run, calls } = fakeRun({ home, registered: LAUNCHER, hostEnv: true });
   const at = { bin: '/x/codex', run, launcher: LAUNCHER, cfg: {}, env };
@@ -409,7 +430,7 @@ test('direct mode: a registration without the approvals reads as unapproved, and
   const r = CH.installCodexHost({ cfg: {}, launcher: LAUNCHER, config: CONFIG, pluginDir: PLUGIN, bin: '/x/codex', run, env, dir, io });
   assert.equal(r.mcp, 'approved');
   assert.deepEqual(argvOf(calls).filter((c) => /^mcp (remove|add)/.test(c)), [], 'the registration is right: it stays as it is');
-  assert.equal(fs.readFileSync(file, 'utf8'), `model = "x"\n\n${codexServer}${block()}`);
+  assert.equal(fs.readFileSync(file, 'utf8'), `model = "x"\n\n${serverDone}${block()}`);
   assert.equal(CH.mcpState(at), 'ok');
   assert.deepEqual(notes, []);
   // A tool the user set to prompt: approved again in place, and the upgrade says so in one line naming it.
@@ -432,7 +453,7 @@ test('direct mode: the in-place repair keeps every other setting of the agentico
   fs.writeFileSync(file, mine);
   const { run, calls } = fakeRun({ home, registered: LAUNCHER, hostEnv: true });
   assert.equal(CH.installCodexHost({ cfg: {}, launcher: LAUNCHER, config: CONFIG, pluginDir: PLUGIN, bin: '/x/codex', run, env, dir }).mcp, 'approved');
-  assert.equal(fs.readFileSync(file, 'utf8'), `${mine}${block()}`, 'the timeout, the disabled tools and another tool\'s own mode all stay');
+  assert.equal(fs.readFileSync(file, 'utf8'), `${done(mine)}${block()}`, 'the startup timeout, the disabled tools and another tool\'s own mode all stay');
   assert.ok(!calls.some((c) => c[1] === 'mcp' && ['remove', 'add'].includes(c[2])));
 });
 
@@ -447,7 +468,7 @@ test('direct mode: registration, approvals and read-back use one Codex home: the
   const mcpCalls = calls.map((c, i) => [c[1], c[2], homes[i]]).filter(([v]) => v === 'mcp');
   assert.deepEqual(mcpCalls.map(([, verb]) => verb), ['get', 'remove', 'add', 'get']);
   assert.ok(mcpCalls.every(([, , h]) => h === path.resolve(recorded)), JSON.stringify(mcpCalls));
-  assert.equal(fs.readFileSync(path.join(recorded, 'config.toml'), 'utf8'), `${codexServer}${block()}`);
+  assert.equal(fs.readFileSync(path.join(recorded, 'config.toml'), 'utf8'), `${serverDone}${block()}`);
   assert.ok(!fs.existsSync(path.join(other, 'config.toml')), 'the other home is never written');
   assert.equal(CH.mcpState({ bin: '/x/codex', run, launcher: LAUNCHER, cfg, env }), 'ok');
   calls.length = 0; homes.length = 0;
@@ -463,12 +484,15 @@ test('mcpApprovalProblem says why config.toml does not approve the tools, and wh
   assert.match(CH.mcpApprovalProblem({}, env).why, /there is no such file/);
   assert.equal(CH.mcpApprovalProblem({}, env).fix, 'by-hand');
   fs.writeFileSync(file, codexServer);
-  assert.deepEqual(CH.mcpApprovalProblem({}, env), { file, why: 'the approvals are missing', fix: 'upgrade' });
+  assert.deepEqual(CH.mcpApprovalProblem({}, env), { file, why: GAPS.join('; '), fix: 'upgrade' });
+  // a registration from the D33 era: the computer tools' approvals only
+  fs.writeFileSync(file, `${codexServer}${block().split('\n[mcp_servers.agenticos.tools.agent_ask]')[0]}`);
+  assert.deepEqual(CH.mcpApprovalProblem({}, env), { file, why: [`approval_mode = "approve" for ${AGENT_ACTING.join(', ')}`, ...GAPS.slice(1)].join('; '), fix: 'upgrade' });
   fs.writeFileSync(file, `${codexServer}oops = \n`);
   assert.deepEqual([CH.mcpApprovalProblem({}, env).fix, /does not parse/.test(CH.mcpApprovalProblem({}, env).why)], ['by-hand', true]);
   fs.writeFileSync(file, 'model = "x"\n');
   assert.match(CH.mcpApprovalProblem({}, env).why, /no \[mcp_servers\.agenticos\] table/);
-  fs.writeFileSync(file, `${codexServer}${block()}`);
+  fs.writeFileSync(file, `${serverDone}${block()}`);
   assert.equal(CH.mcpApprovalProblem({}, env), null);
 });
 
@@ -498,36 +522,41 @@ test('withMcpApprovals edits only what it must: a wrong mode in place, a missing
   const once = ok(codexServer);
   assert.equal(once.changed, true);
   assert.deepEqual(ok(once.text), { text: once.text, changed: false, replaced: [] });
-  assert.deepEqual(CH.mcpApprovalsIn(once.text), ACTING);
+  assert.deepEqual(CH.mcpApprovalsIn(once.text), APPROVED);
+  assert.deepEqual(CH.mcpGaps(once.text), []);
   assert.deepEqual(CH.mcpApprovalsIn(codexServer), []);
+  assert.deepEqual(CH.mcpGaps(codexServer), GAPS);
   // A table already there: its approval_mode is set in place, its other keys and comments stay; a table with no key gets
   // the key right under its header; the rest are added after the server's last table, before the next one.
   const partial = `${codexServer}\n[mcp_servers.agenticos.tools.computer_type]\napproval_mode = "prompt" # mine\nenabled = true\n\n[mcp_servers.agenticos.tools.computer_key]\n# a note\n\n[mcp_servers.zeta]\ncommand = "z"\n`;
-  assert.equal(ok(partial).text, `${codexServer}\n[mcp_servers.agenticos.tools.computer_type]\napproval_mode = "approve"\nenabled = true\n\n[mcp_servers.agenticos.tools.computer_key]\napproval_mode = "approve"\n# a note\n`
+  assert.equal(ok(partial).text, `${serverDone}\n[mcp_servers.agenticos.tools.computer_type]\napproval_mode = "approve"\nenabled = true\n\n[mcp_servers.agenticos.tools.computer_key]\napproval_mode = "approve"\n# a note\n`
     + '\n[mcp_servers.agenticos.tools.computer_open]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.computer_click]\napproval_mode = "approve"\n'
     + '\n[mcp_servers.agenticos.tools.computer_scroll]\napproval_mode = "approve"\n'
     + '\n[mcp_servers.agenticos.tools.computer_tab]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.computer_nav]\napproval_mode = "approve"\n'
-    + '\n[mcp_servers.agenticos.tools.computer_hover]\napproval_mode = "approve"\n\n[mcp_servers.zeta]\ncommand = "z"\n');
-  assert.deepEqual(CH.mcpApprovalsIn(ok(partial).text), ACTING);
+    + '\n[mcp_servers.agenticos.tools.computer_hover]\napproval_mode = "approve"\n'
+    + '\n[mcp_servers.agenticos.tools.agent_ask]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.todo_add]\napproval_mode = "approve"\n'
+    + '\n[mcp_servers.agenticos.tools.notify_post]\napproval_mode = "approve"\n\n[mcp_servers.zeta]\ncommand = "z"\n');
+  assert.deepEqual(CH.mcpApprovalsIn(ok(partial).text), APPROVED);
   assert.deepEqual(ok(partial).replaced, [{ tool: 'computer_type', was: 'prompt' }], 'a mode the user set is reported');
   // Already approved in single quotes counts; a quoted header counts.
-  const quoted = `${codexServer}${block().replace(/"approve"/g, "'approve'").replace(/tools\.computer_open\]/, 'tools."computer_open"]')}`;
+  const quoted = `${serverDone}${block().replace(/"approve"/g, "'approve'").replace(/tools\.computer_open\]/, 'tools."computer_open"]')}`;
   assert.deepEqual(ok(quoted), { text: quoted, changed: false, replaced: [] });
   // CRLF in, CRLF out; a file with no final newline gets one.
   const crlf = codexServer.replace(/\n/g, '\r\n');
-  assert.equal(ok(crlf).text, `${crlf}${block('\r\n')}`);
-  assert.equal(ok(codexServer.trimEnd()).text, `${codexServer}${block()}`);
+  const crlfDone = serverDone.replace(/\n/g, '\r\n');
+  assert.equal(ok(crlf).text, `${crlfDone}${block('\r\n')}`);
+  assert.equal(ok(codexServer.trimEnd()).text, `${serverDone}${block()}`);
   // A CRLF file with no final newline, ending in a tool's approval_mode line or in its header: no bare CR, no lone LF.
-  const crlfEnd = (tail) => `${crlf}\r\n[mcp_servers.agenticos.tools.computer_open]${tail}`;
-  const rest = ACTING.slice(1).map((t) => `\r\n[mcp_servers.agenticos.tools.${t}]\r\napproval_mode = "approve"\r\n`).join('');
+  const crlfEnd = (server, tail) => `${server}\r\n[mcp_servers.agenticos.tools.computer_open]${tail}`;
+  const rest = APPROVED.slice(1).map((t) => `\r\n[mcp_servers.agenticos.tools.${t}]\r\napproval_mode = "approve"\r\n`).join('');
   for (const tail of ['\r\napproval_mode = "prompt"', '']) {
-    const out = ok(crlfEnd(tail)).text;
-    assert.equal(out, `${crlfEnd('\r\napproval_mode = "approve"')}\r\n${rest}`, JSON.stringify(tail));
+    const out = ok(crlfEnd(crlf, tail)).text;
+    assert.equal(out, `${crlfEnd(crlfDone, '\r\napproval_mode = "approve"')}\r\n${rest}`, JSON.stringify(tail));
     assert.ok(!/[^\r]\n/.test(out) && !/\r(?!\n)/.test(out), 'every line ends in CRLF');
   }
   // A header-looking line inside a multi-line string is not a table.
   const multi = `notes = """\n[mcp_servers.agenticos.tools.computer_open]\napproval_mode = "approve"\n"""\n\n${codexServer}`;
-  assert.equal(ok(multi).text, `${multi}${block()}`);
+  assert.equal(ok(multi).text, `${done(multi)}${block()}`);
   // Refusals: no server table (a tool table alone would declare a server with no transport), a file that does not parse,
   // and tools set in a form this edit does not write (adding tables would declare them twice).
   assert.throws(() => ok('model = "x"\n'), /no \[mcp_servers\.agenticos\] table/);
@@ -536,6 +565,31 @@ test('withMcpApprovals edits only what it must: a wrong mode in place, a missing
   assert.throws(() => ok(codexServer.replace('command = "sh"', 'command = "sh"\ntools.computer_open.approval_mode = "approve"')), /tools set in a form/);
   assert.throws(() => ok(`${codexServer}\n[mcp_servers.agenticos.tools]\ncomputer_click = { approval_mode = "approve" }\n`), /tools set in a form/);
   assert.throws(() => ok(`${codexServer}\n[[mcp_servers.agenticos.tools.computer_open]]\napproval_mode = "approve"\n`), /\[\[array\]\] table/);
+});
+
+test('withMcpApprovals merges the forwarded identity into an env_vars list the server has, raises a short tool_timeout_sec in place, and refuses forms it cannot edit (Task 6 fix R-C1)', () => {
+  const ok = (text) => CH.withMcpApprovals(text);
+  const theirs = codexServer.replace('command = "sh"', 'command = "sh"\nenv_vars = ["GH_TOKEN", "AOS_AGENT_ID"]\ntool_timeout_sec = 7200');
+  const merged = `env_vars = ["GH_TOKEN", "AOS_AGENT_ID", ${FORWARDED.filter((v) => v !== 'AOS_AGENT_ID').map((v) => JSON.stringify(v)).join(', ')}]`;
+  const a = ok(theirs);
+  assert.equal(a.text, `${theirs.replace('env_vars = ["GH_TOKEN", "AOS_AGENT_ID"]', merged).replace('AOS_HOST = "codex"\n', 'AOS_HOST = "codex"\nAOS_MCP_IDENTITY = "1"\n')}${block()}`,
+    'the user\'s names stay first, ours follow once; a longer timeout stays; no key twice');
+  assert.deepEqual(a.replaced, []);
+  assert.equal(ok(a.text).changed, false);
+  const short = ok(codexServer.replace('command = "sh"', 'command = "sh"\n  tool_timeout_sec = 60'));
+  assert.match(short.text, /^ {2}tool_timeout_sec = 3660$/m);
+  assert.equal(short.text.match(/tool_timeout_sec/g).length, 1);
+  assert.deepEqual(short.replaced, [{ key: 'tool_timeout_sec', was: 60 }]);
+  // another marker value is set to "1" and reported; a server with no env table gets one holding the marker
+  assert.deepEqual(ok(codexServer.replace('AOS_HOST = "codex"\n', 'AOS_HOST = "codex"\nAOS_MCP_IDENTITY = "0"\n')).replaced, [{ key: 'AOS_MCP_IDENTITY', was: '0' }]);
+  const bare = `[mcp_servers.agenticos]\ncommand = "sh"\nargs = ["${LAUNCHER}", "mcp-server"]\n`;
+  assert.equal(ok(bare).text, `${done(bare)}\n[mcp_servers.agenticos.env]\nAOS_MCP_IDENTITY = "1"\n${block()}`);
+  // forms this edit does not write: a list over several lines, names that are not strings, keys set from elsewhere
+  assert.throws(() => ok(codexServer.replace('command = "sh"', 'command = "sh"\nenv_vars = [\n  "GH_TOKEN",\n]')), /env_vars set in a form/);
+  assert.throws(() => ok(codexServer.replace('command = "sh"', 'command = "sh"\nenv_vars = [1]')), /env_vars set in a form/);
+  assert.throws(() => ok(`mcp_servers.agenticos.tool_timeout_sec = 10\n${codexServer}`), /tool_timeout_sec set in a form/);
+  assert.throws(() => ok(bare.replace('command = "sh"', 'command = "sh"\nenv = { AOS_HOST = "codex" }')), /env set in a form/);
+  assert.throws(() => ok(codexServer.replace('AOS_HOST = "codex"\n', 'AOS_HOST = "codex"\nAOS_MCP_IDENTITY = """\n0"""\n')), /AOS_MCP_IDENTITY set in a form/);
 });
 
 test('the approvals are written through a symlinked config.toml to its target, which keeps its mode', () => {
@@ -548,7 +602,7 @@ test('the approvals are written through a symlinked config.toml to its target, w
   const { run } = fakeRun({ registered: LAUNCHER, hostEnv: true });
   assert.equal(CH.registerMcp({ bin: '/x/codex', run, launcher: LAUNCHER, config: CONFIG, cfg: {}, env: { CODEX_HOME: home } }), 'approved');
   assert.ok(fs.lstatSync(path.join(home, 'config.toml')).isSymbolicLink(), 'still a link');
-  assert.equal(fs.readFileSync(real, 'utf8'), `${codexServer}${block()}`);
+  assert.equal(fs.readFileSync(real, 'utf8'), `${serverDone}${block()}`);
   assert.equal(fs.statSync(real).mode & 0o777, 0o640);
 });
 
@@ -675,4 +729,7 @@ test('codexPluginStatus reports the plugin, its MCP server and any direct wiring
   assert.deepEqual(both.direct, { hookEvents: 6, mcp: true, skills: 29 });
   CH.removeDirectWiring({ cfg: {}, bin: '/x/codex', run, env, dir });
   assert.deepEqual(CH.codexPluginStatus({ cfg: {}, launcher: LAUNCHER, run, env, dir }).direct, { hookEvents: 0, mcp: false, skills: 0 });
+  // an older plugin's server: no AOS_MCP_IDENTITY, so it forwards no agent identity (aos upgrade installs the new one)
+  const older = fakeRun({ home, installed: true, mkt: 'owner/repo', olderPlugin: true });
+  assert.equal(CH.codexPluginStatus({ cfg: {}, launcher: LAUNCHER, run: older.run, env, dir }).mcp, 'stale');
 });

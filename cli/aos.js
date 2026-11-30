@@ -396,10 +396,12 @@ function mcpProbe({ vault, tool = null, args = {}, timeoutMs = 20000 }) {
  * (agent-computer D33): why, and the fix — `aos upgrade` writes them in place; a file it refuses is fixed by hand.
  */
 function codexApprovalRow(p) {
-  const tools = CH.approvedComputerTools().join(', ');
-  if (!p) return `registered, but config.toml does not approve ${tools} — run: aos upgrade`;
-  if (p.fix === 'upgrade') return `registered, but ${p.file} does not approve ${tools} — run: aos upgrade (it writes them in place, and says so if this Codex refuses them)`;
-  return `registered, but ${p.file} does not approve ${tools}, and aos cannot add them there (${p.why}) — add approval_mode = "approve" under [mcp_servers.agenticos.tools.<tool>] for each yourself`;
+  const tools = CH.approvedTools().join(', ');
+  if (!p) return `registered, but config.toml lacks the agenticos server's approvals, forwarded agent identity or timeout — run: aos upgrade`;
+  if (p.fix === 'upgrade') return `registered, but ${p.file} lacks ${p.why} — run: aos upgrade (it writes them in place, and says so if this Codex refuses them)`;
+  return `registered, but ${p.file} lacks what the agenticos server needs, and aos cannot add it there (${p.why}) — add it yourself: `
+    + `approval_mode = "approve" under [mcp_servers.agenticos.tools.<tool>] for ${tools}; env_vars = ${JSON.stringify(CH.forwardedVars())} `
+    + `and tool_timeout_sec = ${CH.toolTimeoutSec()} under [mcp_servers.agenticos]; ${CH.identityVar()} = "1" under [mcp_servers.agenticos.env]`;
 }
 
 async function doctor() {
@@ -476,7 +478,11 @@ async function doctor() {
     add('codex plugin', cx.installed, cx.installed ? `${CH.PLUGIN_ID}${cx.version ? ` ${cx.version}` : ''}` : 'not installed — run: aos upgrade');
     add('codex hooks trusted', cx.trusted >= cx.hooksTotal,
       `${cx.trusted} of ${cx.hooksTotal}${cx.trusted < cx.hooksTotal ? ' — open codex, run /hooks, and trust the agenticos plugin entries (until then they do not run)' : ''}`, 'warn');
-    if (cx.bin) add('codex MCP declared', cx.mcp === 'ok', cx.mcp === 'ok' ? 'agenticos from the plugin (./bin/aos, AOS_HOST=codex)' : 'codex mcp list shows no agenticos server from the plugin — run: aos upgrade');
+    if (cx.bin) {
+      add('codex MCP declared', cx.mcp === 'ok', cx.mcp === 'ok' ? 'agenticos from the plugin (./bin/aos, AOS_HOST=codex)'
+        : cx.mcp === 'stale' ? `agenticos from an older plugin, which does not pass an agent turn's identity to the server (no ${CH.identityVar()}=1) — run: aos upgrade`
+          : 'codex mcp list shows no agenticos server from the plugin — run: aos upgrade');
+    }
     const d = cx.direct;
     const left = [d.hookEvents && `${d.hookEvents} hook events in ${CH.hooksFile(cfg)}`, d.mcp && 'the MCP registration', d.skills && `${d.skills} skills under ${CH.skillsDir()}`].filter(Boolean);
     if (left.length) add('codex direct wiring', false, `still present beside the plugin: ${left.join(', ')} — run: aos upgrade`, 'warn');

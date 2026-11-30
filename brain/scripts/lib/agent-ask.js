@@ -7,7 +7,10 @@
  *   callerOf(env, { vault, cfg })  →  { id, via: 'turn' | 'session' } | null: who calls a tool. An agent turn is its
  *     AOS_AGENT_ID (set by the worker, agent-run.js, never by the model); any other headless job (a duty, a routine) is
  *     nobody; an interactive session is the Chief of Staff (`persona`, via session) while the persona is on, as it is
- *     injected there (D31; agent-run personaOff).
+ *     injected there (D31; agent-run personaOff). Codex starts the server with only the variables its config names, so
+ *     a Codex server knows its caller only when its registration forwards AGENT_ENV_VARS, which IDENTITY_MARKER=1 in
+ *     its own env vouches for (cli/codex-host.js writes both together); without the marker there is no caller at all
+ *     (identityGap says why), never a session's Chief of Staff.
  *   ask({ vault, caller, to, task, env, cfg, spawn, dirs, pollMs })  →  Promise<{ status: 'answered', text, ref, result } |
  *     { status: 'started', ref }>. Only the Chief of Staff (D22). Refused (T.Refusal), writing nothing: a `to` that is no
  *     agent id, itself, or no agent in either host's folder; a `to` already in the chain (D27: AOS_AGENT_CHAIN for a turn,
@@ -28,6 +31,8 @@
  *   postNotice({ vault, caller, title, body, level, cfg, now })  →  notifications.post's result, from the agent (its id,
  *     or that id as a sender slug when it is not one); title ≤ TITLE_MAX, body ≤ BODY_MAX, level (default info) and the
  *     rest checked by notifications.js. Only an agent turn.
+ *   identityGap(env)  →  why this server cannot know its caller (a Codex server without IDENTITY_MARKER), or null; the
+ *     MCP tools refuse with it before anything else.
  */
 const fs = require('fs');
 const path = require('path');
@@ -51,6 +56,14 @@ const SCAN_ROWS = 500;
 const LATE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** The variables a worker sets on its turn's host (agent-run runTurn): the receiver's worker gets its own, never these. */
 const TURN_ENV = ['AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'];
+/** What the agenticos server reads from its host's environment to know its caller: a worker's turn variables and the
+ *  headless flag. A Codex registration forwards exactly these (`env_vars`, cli/codex-host.js, both install modes). */
+const AGENT_ENV_VARS = ['AOS_HEADLESS', ...TURN_ENV];
+/** "1" in the server's own env when its Codex registration forwards AGENT_ENV_VARS (written with them, never alone). */
+const IDENTITY_MARKER = 'AOS_MCP_IDENTITY';
+/** Codex's tool_timeout_sec for the agenticos server: agent_ask may wait the schema's longest agents.askTimeoutSec
+ *  (3600 s), plus a minute. */
+const MCP_TOOL_TIMEOUT_SEC = 3660;
 /** /todo's seed for a missing TODO.md (plugin/commands/todo.md; vault-template/TODO.md). */
 const TODO_SEED = '# To-Do\n\nWritten by the Workbench To-Do tab and `/todo`. Tasks-plugin syntax: 📅 due date, ⏫ 🔼 🔽 priority, #tags.\n'
   + 'Ticking an item moves it to Done with its completion date (✅).\n\n## Open\n\n## Done\n';
@@ -61,7 +74,14 @@ const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 function defaultConfig() { return require('./config.js').loadConfig(); }
 
 /** See the module comment. */
+function identityGap(env = process.env) {
+  if (env.AOS_HOST === 'codex' && env[IDENTITY_MARKER] !== '1') return 'Codex is not passing the agent\'s identity to the agenticos server yet; run `aos upgrade`.';
+  return null;
+}
+
+/** See the module comment. */
 function callerOf(env = process.env, { vault } = {}) {
+  if (identityGap(env)) return null;
   const id = env.AOS_AGENT_ID;
   if (id) return T.AGENT_RE.test(id) ? { id, via: 'turn' } : null;
   if (env.AOS_HEADLESS === '1') return null;
@@ -249,6 +269,6 @@ function postNotice({ vault, caller, title, body, level, cfg, now } = {}) {
 }
 
 module.exports = {
-  callerOf, ask, readThread, addTodo, postNotice, askTimeoutSec, insertOpen,
-  TODO_SEED, TASK_MAX, READ_MAX, TODO_MAX, TITLE_MAX, BODY_MAX,
+  callerOf, identityGap, ask, readThread, addTodo, postNotice, askTimeoutSec, insertOpen,
+  TODO_SEED, TASK_MAX, READ_MAX, TODO_MAX, TITLE_MAX, BODY_MAX, TURN_ENV, AGENT_ENV_VARS, IDENTITY_MARKER, MCP_TOOL_TIMEOUT_SEC,
 };

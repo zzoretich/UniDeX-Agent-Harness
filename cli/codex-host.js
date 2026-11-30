@@ -10,19 +10,25 @@
  *            entries and unknown top-level keys survive a merge and a removal. SessionEnd entries carry the
  *            3 s cap Codex enforces; every one of those handlers detaches its real work.
  *   mcp      `codex mcp add agenticos --env AOS_CONFIG=<config> --env AOS_HOST=codex -- sh <launcher> mcp-server`,
- *            skipped when `codex mcp get agenticos --json` already names that launcher with that env; then
- *            `[mcp_servers.agenticos.tools.<tool>]` tables with `approval_mode = "approve"` go into config.toml for the
- *            acting computer tools, in place, keeping every other key of the server (agent-computer D33: `codex mcp add`
- *            takes no per-tool approval, and the app's own ask gate is those tools' only gate). Every `codex mcp` call
- *            runs with CODEX_HOME set to the home aos resolves, so the registration and the approvals share one file.
+ *            skipped when `codex mcp get agenticos --json` already names that launcher with that env; then one edit of
+ *            config.toml, in place, keeping every other key of the server: `[mcp_servers.agenticos.tools.<tool>]` tables
+ *            with `approval_mode = "approve"` for the acting computer tools (agent-computer D33: `codex mcp add` takes no
+ *            per-tool approval, and the app's own ask gate is those tools' only gate) and the agent tools that write
+ *            (agents-chat D24); on the server, `env_vars` naming the agent identity variables (merged into any list it
+ *            has) and `tool_timeout_sec` long enough for agent_ask; and `AOS_MCP_IDENTITY = "1"` in its env, which the
+ *            server reads as "this registration forwards the identity" (lib/agent-ask.js: without it a Codex server has no
+ *            caller). The marker is written in that same edit, never by `codex mcp add`, so it never stands without the
+ *            forwarding. Every `codex mcp` call runs with CODEX_HOME set to the home aos resolves, so the registration and
+ *            the edit share one file.
  *   skills   <skillsDir>/<name>/SKILL.md carries GENERATED_MARKER right under its frontmatter; only
  *            directories with that marker are ever removed or overwritten.
  *
  * That is the `direct` install. Where the Codex CLI installs plugins, `aos init` installs the `agenticos` plugin
  * instead (design 2026-09-23-codex-plugin): codex-plugin/ in the repo, generated from plugin/ by
  * tools/build-codex-plugin.js with the same HOOKS table and skill transforms (target 'plugin'), and the direct
- * wiring above is removed so the two never run side by side. The plugin's .mcp.json carries the same approvals in its
- * server entry (pluginMcpServers): a launch-time `-c mcp_servers.agenticos…` override breaks a plugin-mode session.
+ * wiring above is removed so the two never run side by side. The plugin's .mcp.json carries the same approvals, forwarded
+ * variables, timeout and marker in its server entry (pluginMcpServers): a launch-time `-c mcp_servers.agenticos…` override
+ * breaks a plugin-mode session.
  *
  * Zero dependencies. Test seams: every entry point takes { run, env, io } overrides; AOS_CODEX_BIN names
  * the binary and AOS_NO_CODEX=1 hides it.
@@ -166,9 +172,10 @@ function mcpAddArgs({ config, launcher }) {
 }
 /**
  * 'ok' | 'stale' (names the launcher but its env lacks AOS_HOST=codex — a 0.5.0 registration) | 'unapproved' (right, but
- * config.toml lacks the acting computer tools' approvals — a registration from before agent-computer D33) | 'missing' |
- * 'no-binary'. registerMcp replaces a stale registration and approves an unapproved one in place, so `aos upgrade`
- * repairs either; mcpApprovalProblem says why one is unapproved.
+ * config.toml lacks what mcpGaps lists: the tool approvals of agent-computer D33, or the agent identity's forwarding,
+ * timeout and marker of agents-chat — a registration from before either) | 'missing' | 'no-binary'. registerMcp replaces
+ * a stale registration and completes an unapproved one in place, so `aos upgrade` repairs either; mcpApprovalProblem
+ * says why one is unapproved.
  */
 function mcpState({ bin, run = defaultRun, launcher, cfg = null, env = process.env }) {
   if (!bin) return 'no-binary';
@@ -205,19 +212,32 @@ function registerMcp({ bin, run = defaultRun, launcher, config, io, cfg = null, 
   return approveMcp({ bin, run, cfg, env, io }) ? 'added' : 'unapproved';
 }
 
-// ── the computer tools' approvals (agent-computer D33) ────────────────────────
+// ── the server's approvals and identity (agent-computer D33, agents-chat D24 and D31) ──
 // The app's own ask gate is the computer tools' only gate, so a Workbench session must not meet a Codex refusal first:
 // Codex refuses a tool that is not read-only under approval_policy "never" (a headless run) unless the server's
-// `tools.<tool>.approval_mode` is "approve". The five look tools carry the read-only hint and need nothing.
+// `tools.<tool>.approval_mode` is "approve". The five look tools carry the read-only hint and need nothing. The agent
+// tools that write (agent_ask, todo_add, notify_post) run in headless agent turns, so they are approved too; agent_read
+// is read-only. Codex starts the server with only the variables its config names, so the server learns whose turn calls
+// it only through `env_vars`; agent_ask waits up to agents.askTimeoutSec, past Codex's default tool timeout.
 
 /** The computer tools that act: the runtime's COMPUTER_TOOLS less COMPUTER_LOOK (sdk/computer-tools.js). */
 function approvedComputerTools() {
   const { COMPUTER_TOOLS, COMPUTER_LOOK } = runtime('sdk/computer-tools.js');
   return COMPUTER_TOOLS.filter((t) => !COMPUTER_LOOK.includes(t));
 }
+/** The agent tools that write (sdk/lib/agent-tools.js CODEX_APPROVED). */
+function approvedAgentTools() { return runtime('sdk/lib/agent-tools.js').CODEX_APPROVED; }
+/** Every tool the server's config approves: the acting computer tools, then the writing agent tools. */
+function approvedTools() { return [...approvedComputerTools(), ...approvedAgentTools()]; }
+/** The agent identity the server needs forwarded, its marker and the tool timeout (lib/agent-ask.js). */
+function forwardedVars() { return runtime('lib/agent-ask.js').AGENT_ENV_VARS; }
+function identityVar() { return runtime('lib/agent-ask.js').IDENTITY_MARKER; }
+function toolTimeoutSec() { return runtime('lib/agent-ask.js').MCP_TOOL_TIMEOUT_SEC; }
 
 const SERVER_TABLE = 'mcp_servers.agenticos';
-const APPROVAL_KEY = /^\s*(?:approval_mode|"approval_mode"|'approval_mode')\s*=/;
+/** A line that sets `key` (bare or quoted). */
+const keyLine = (key) => new RegExp(`^\\s*(?:${key}|"${key}"|'${key}')\\s*=`);
+const APPROVAL_KEY = keyLine('approval_mode');
 
 /**
  * config.toml's lines as tables, through the runtime's TOML reader (lib/agent-translate.js parseToml, as
@@ -245,28 +265,48 @@ function tomlTables(lines) {
 
 const toolTable = (tables, tool) => tables.find((t) => t.table === `${SERVER_TABLE}.tools.${tool}` && !t.array);
 
-/** The acting computer tools config.toml approves: `approval_mode = "approve"` under [mcp_servers.agenticos.tools.<tool>]. */
+/** The approvedTools config.toml approves: `approval_mode = "approve"` under [mcp_servers.agenticos.tools.<tool>]. */
 function mcpApprovalsIn(text) {
   const tables = tomlTables(String(text).split('\n'));
-  return approvedComputerTools().filter((t) => { const tab = toolTable(tables, t); return !!tab && tab.top.approval_mode === 'approve'; });
+  return approvedTools().filter((t) => { const tab = toolTable(tables, t); return !!tab && tab.top.approval_mode === 'approve'; });
 }
 
-/** Whether the Codex home's config.toml approves every acting computer tool (false when it is missing or does not parse). */
+/** What config.toml lacks for the agenticos server, one phrase each ([] when nothing): the approvals, the forwarded
+ *  identity variables, the tool timeout, the marker. Throws when the file does not parse. */
+function mcpGaps(text) {
+  const tables = tomlTables(String(text).split('\n'));
+  const own = tables.find((t) => t.table === SERVER_TABLE && !t.array);
+  const env = tables.find((t) => t.table === `${SERVER_TABLE}.env` && !t.array);
+  const gaps = [];
+  const tools = approvedTools().filter((t) => { const tab = toolTable(tables, t); return !(tab && tab.top.approval_mode === 'approve'); });
+  if (tools.length) gaps.push(`approval_mode = "approve" for ${tools.join(', ')}`);
+  const have = own && Array.isArray(own.top.env_vars) ? own.top.env_vars : [];
+  const vars = forwardedVars().filter((v) => !have.includes(v));
+  if (vars.length) gaps.push(`env_vars forwarding ${vars.join(', ')}`);
+  const timeout = own ? own.top.tool_timeout_sec : undefined;
+  if (!(typeof timeout === 'number' && timeout >= toolTimeoutSec())) gaps.push(`tool_timeout_sec = ${toolTimeoutSec()}`);
+  if (!(env && env.top[identityVar()] === '1')) gaps.push(`${identityVar()} = "1" in [${SERVER_TABLE}.env]`);
+  return gaps;
+}
+
+/** Whether the Codex home's config.toml has everything mcpGaps checks (false when it is missing or does not parse). */
 function mcpApproved(cfg, env) {
-  try {
-    return mcpApprovalsIn(fs.readFileSync(path.join(codexHome(cfg, env), 'config.toml'), 'utf8')).length === approvedComputerTools().length;
-  } catch { return false; }
+  try { return mcpGaps(fs.readFileSync(path.join(codexHome(cfg, env), 'config.toml'), 'utf8')).length === 0; } catch { return false; }
 }
 
 /**
- * Pure: config.toml with `approval_mode = "approve"` for every acting computer tool, as { text, changed, replaced }. A
- * tool table already there gets the key set in place (or added under its header); the missing tables follow the
- * server's last table, in Codex's own form. Every other line stays as it was with its own line ending; the lines added
- * take the file's (CRLF when it has any), and a last line without one gets it only when lines follow. `replaced` lists
- * the tools whose approval_mode said something else ({ tool, was }). Throws (and the caller writes nothing) when the file
+ * Pure: config.toml with everything mcpGaps checks, as { text, changed, replaced }. `approval_mode = "approve"` for every
+ * approvedTools tool: a tool table already there gets the key set in place (or added under its header); the missing
+ * tables follow the server's last table, in Codex's own form. On [mcp_servers.agenticos], each on a line of its own:
+ * `env_vars` with the forwarded identity variables added after whatever names it already lists (none dropped), and
+ * `tool_timeout_sec` raised to toolTimeoutSec when it is lower (a key that is missing goes after the table's last line).
+ * `AOS_MCP_IDENTITY = "1"` under [mcp_servers.agenticos.env] (a new table when there is none). Every other line stays as
+ * it was with its own line ending; the lines added take the file's (CRLF when it has any), and a last line without one
+ * gets it only when lines follow. `replaced` lists what said something else: { tool, was } for an approval_mode,
+ * { key, was } for a lower tool_timeout_sec or another marker value. Throws (and the caller writes nothing) when the file
  * does not parse, has no [mcp_servers.agenticos] table (a tool table alone would declare a server with no transport,
- * which Codex refuses), has an [[array]] table of the server, or sets the server's tools some other way (inline or
- * dotted), where added tables would define them twice.
+ * which Codex refuses), has an [[array]] table of the server, or sets the server's tools, env_vars, tool_timeout_sec or
+ * env some other way (inline, dotted, or a value over several lines), where an added line would define it twice.
  */
 function withMcpApprovals(text) {
   const src = String(text);
@@ -288,19 +328,71 @@ function withMcpApprovals(text) {
   if (mine.some((t) => t.array)) throw new Error('it has an [[array]] table of the agenticos server, which this edit does not write');
   const own = mine.find((t) => t.table === SERVER_TABLE);
   if (!own) throw new Error(`it has no [${SERVER_TABLE}] table`);
-  const acting = approvedComputerTools();
+  const acting = approvedTools();
   const head = (d) => d.split('.')[0];
+  const form = (what) => new Error(`it has the agenticos server's ${what} set in a form this edit does not write`);
+  // `key` of the server set from outside its own table: a dotted key in the root or in [mcp_servers].
+  const dottedElsewhere = (key) => tables[0].dotted.some((d) => d === `${SERVER_TABLE}.${key}` || d.startsWith(`${SERVER_TABLE}.${key}.`))
+    || tables.some((t) => t.table === 'mcp_servers' && t.dotted.some((d) => d === `agenticos.${key}` || d.startsWith(`agenticos.${key}.`)));
   const toolsTable = mine.find((t) => t.table === `${SERVER_TABLE}.tools`);
   if ('tools' in own.top || own.dotted.some((d) => head(d) === 'tools')
     || (toolsTable && acting.some((t) => t in toolsTable.top || toolsTable.dotted.some((d) => head(d) === t)))
-    || tables[0].dotted.some((d) => d.startsWith(`${SERVER_TABLE}.tools`))) {
-    throw new Error('it has the agenticos server\'s tools set in a form this edit does not write');
+    || dottedElsewhere('tools')) {
+    throw form('tools');
   }
+  const { parseToml } = runtime('lib/agent-translate.js');
+  const indent = (n) => lines[n].match(/^\s*/)[0];
+  const lastLine = (t) => [t.header, ...t.body].filter((n) => lines[n].trim()).pop();
+  /** `key` of table `t` on a line of its own: { at, value }, or null when the table does not set it. */
+  const keyOf = (t, key, outside = false) => {
+    const at = t.body.find((n) => keyLine(key).test(lines[n]));
+    if (outside || t.dotted.some((d) => head(d) === key)) throw form(key);
+    if (at === undefined) { if (key in t.top) throw form(key); return null; }
+    let value;
+    try { value = parseToml(lines[at]).top[key]; } catch { value = undefined; } // a value that goes on past its line
+    if (value === undefined) throw form(key);
+    return { at, value };
+  };
   const replace = new Map();
   const after = new Map();
   const insert = (n, more) => after.set(n, [...(after.get(n) || []), ...more]);
   const missing = [];
   const replaced = [];
+  // The server's own keys go after its table's last line, before any table that follows.
+  // Each key is looked at only when it must change: what is already right stays exactly as written.
+  const ownLines = [];
+  const has = Array.isArray(own.top.env_vars) ? own.top.env_vars : [];
+  if (forwardedVars().some((v) => !has.includes(v))) {
+    const vars = keyOf(own, 'env_vars', dottedElsewhere('env_vars'));
+    const listed = vars ? vars.value : [];
+    if (!Array.isArray(listed) || listed.some((v) => typeof v !== 'string')) throw form('env_vars');
+    const line = `env_vars = [${[...listed, ...forwardedVars().filter((v) => !listed.includes(v))].map((v) => JSON.stringify(v)).join(', ')}]`;
+    if (vars) replace.set(vars.at, indent(vars.at) + line); else ownLines.push(line);
+  }
+  const want = toolTimeoutSec();
+  if (!(typeof own.top.tool_timeout_sec === 'number' && own.top.tool_timeout_sec >= want)) {
+    const timeout = keyOf(own, 'tool_timeout_sec', dottedElsewhere('tool_timeout_sec'));
+    if (timeout) {
+      replace.set(timeout.at, `${indent(timeout.at)}tool_timeout_sec = ${want}`);
+      replaced.push({ key: 'tool_timeout_sec', was: timeout.value });
+    } else ownLines.push(`tool_timeout_sec = ${want}`);
+  }
+  if (ownLines.length) insert(lastLine(own), ownLines);
+  // The marker, in the server's env table: written with the forwarding above, in this one edit.
+  const mark = identityVar();
+  const envTable = mine.find((t) => t.table === `${SERVER_TABLE}.env`);
+  const newTables = [];
+  if (envTable && envTable.top[mark] !== '1') {
+    const m = keyOf(envTable, mark);
+    if (!m) insert(lastLine(envTable), [`${mark} = "1"`]);
+    else {
+      replace.set(m.at, `${indent(m.at)}${mark} = "1"`);
+      replaced.push({ key: mark, was: m.value });
+    }
+  } else if (!envTable) {
+    if ('env' in own.top || own.dotted.some((d) => head(d) === 'env') || dottedElsewhere('env')) throw form('env');
+    newTables.push('', `[${SERVER_TABLE}.env]`, `${mark} = "1"`);
+  }
   for (const tool of acting) {
     const tab = toolTable(tables, tool);
     if (!tab) { missing.push(tool); continue; }
@@ -312,35 +404,36 @@ function withMcpApprovals(text) {
     } else if ('approval_mode' in tab.top) throw new Error('it has the agenticos server\'s tools set in a form this edit does not write');
     else insert(tab.header, ['approval_mode = "approve"']);
   }
-  if (missing.length) {
-    const last = mine[mine.length - 1];
-    const end = [last.header, ...last.body].filter((n) => lines[n].trim()).pop();
-    const block = missing.flatMap((tool) => ['', `[${SERVER_TABLE}.tools.${tool}]`, 'approval_mode = "approve"']);
+  if (missing.length || newTables.length) {
+    const end = lastLine(mine[mine.length - 1]);
+    const block = [...newTables, ...missing.flatMap((tool) => ['', `[${SERVER_TABLE}.tools.${tool}]`, 'approval_mode = "approve"'])];
     if (end < lines.length - 1 && lines[end + 1].trim()) block.push('');
     insert(end, block);
   }
   if (!replace.size && !after.size) return { text: src, changed: false, replaced };
   const out = lines.map((l, n) => {
-    const more = after.get(n) || [];
-    return (replace.has(n) ? replace.get(n) : l) + (ends[n] || (more.length ? eol : '')) + more.map((m) => m + eol).join('');
+    const added = after.get(n) || [];
+    return (replace.has(n) ? replace.get(n) : l) + (ends[n] || (added.length ? eol : '')) + added.map((a) => a + eol).join('');
   }).join('');
-  let back;
-  try { back = mcpApprovalsIn(out); } catch (e) { throw new Error(`the edit did not read back: ${e.message}`); }
-  if (back.length !== acting.length) throw new Error('the edit did not read back');
+  let gaps;
+  try { gaps = mcpGaps(out); } catch (e) { throw new Error(`the edit did not read back: ${e.message}`); }
+  if (gaps.length) throw new Error(`the edit did not read back (${gaps.join('; ')})`);
   return { text: out, changed: true, replaced };
 }
 
 /**
- * Why the Codex home's config.toml does not approve every acting computer tool, or null when it does: { file, why, fix },
- * fix 'upgrade' when `aos upgrade` can write them in place, 'by-hand' when this edit refuses the file (doctor).
+ * Why the Codex home's config.toml lacks something mcpGaps checks, or null when it has it all: { file, why, fix }. fix
+ * 'upgrade' (why: what is missing) when `aos upgrade` can write it in place, 'by-hand' (why: what stops the edit) when this
+ * edit refuses the file (doctor).
  */
 function mcpApprovalProblem(cfg, env = process.env) {
   const file = path.join(codexHome(cfg, env), 'config.toml');
+  let text;
   let next;
-  try { next = withMcpApprovals(fs.readFileSync(file, 'utf8')); } catch (e) {
+  try { text = fs.readFileSync(file, 'utf8'); next = withMcpApprovals(text); } catch (e) {
     return { file, why: e.code === 'ENOENT' ? 'there is no such file' : e.message, fix: 'by-hand' };
   }
-  return next.changed ? { file, why: 'the approvals are missing', fix: 'upgrade' } : null;
+  return next.changed ? { file, why: mcpGaps(text).join('; '), fix: 'upgrade' } : null;
 }
 
 /** Replace a file's text atomically (a temp file beside it, then a rename), keeping its mode; a symlink's target is the file. */
@@ -359,14 +452,15 @@ function replaceFile(file, text) {
 }
 
 /**
- * Write the approvals into the Codex home's config.toml (right after `codex mcp add`), then let the Codex CLI read the
- * file back: one it refuses is put back as it was. True when every acting tool is approved; false (with a warning that
+ * Write withMcpApprovals' edit into the Codex home's config.toml (right after `codex mcp add`), then let the Codex CLI
+ * read the file back: one it refuses is put back as it was. True when config.toml has it all; false (with a warning that
  * says why and what Codex will do) otherwise.
  */
 function approveMcp({ bin, run, cfg, env, io }) {
   const file = path.join(codexHome(cfg, env), 'config.toml');
-  const list = approvedComputerTools().join(', ');
-  const consequence = `Codex refuses ${list} in a Workbench session until each has approval_mode = "approve" under [${SERVER_TABLE}.tools.<tool>] there`;
+  const list = approvedTools().join(', ');
+  const consequence = `Codex refuses ${list} in a Workbench session or an agent turn until each has approval_mode = "approve" under [${SERVER_TABLE}.tools.<tool>] there, `
+    + `and without env_vars, tool_timeout_sec and ${identityVar()} = "1" on the server the agent tools refuse to act`;
   const warn = (m) => { if (io) io.warn(m); };
   const say = (m) => { if (io) (io.log || io.warn)(m); };
   let before;
@@ -377,18 +471,22 @@ function approveMcp({ bin, run, cfg, env, io }) {
     if (!next.changed) return true;
     replaceFile(file, next.text);
   } catch (e) {
-    warn(`the computer tools' approvals were not written to ${file} (${e.code === 'ENOENT' ? 'there is no such file' : e.message}); ${consequence}`);
+    warn(`the agenticos server's approvals were not written to ${file} (${e.code === 'ENOENT' ? 'there is no such file' : e.message}); ${consequence}`);
     return false;
   }
   const check = run(bin, ['mcp', 'get', 'agenticos', '--json'], mcpRunOpts(cfg, env));
   if (check.status === 0) {
     // D33 needs them approved; a user who chose otherwise still sees what changed.
-    for (const { tool, was } of next.replaced) say(`${tool}: approval_mode was ${JSON.stringify(was)} in ${file}; now "approve" (the UniDeX Computer pane asks before irreversible actions instead, agent-computer D33)`);
+    for (const { tool, key, was } of next.replaced) {
+      if (tool) say(`${tool}: approval_mode was ${JSON.stringify(was)} in ${file}; now "approve" (the UniDeX Computer pane asks before irreversible actions instead, agent-computer D33)`);
+      else if (key === 'tool_timeout_sec') say(`tool_timeout_sec was ${JSON.stringify(was)} on [${SERVER_TABLE}] in ${file}; now ${toolTimeoutSec()} (agent_ask waits up to agents.askTimeoutSec)`);
+      else say(`${key} was ${JSON.stringify(was)} in [${SERVER_TABLE}.env] in ${file}; now "1"`);
+    }
     return true;
   }
   let back = 'is back as it was';
   try { replaceFile(file, before); } catch (e) { back = `could not be put back (${e.message})`; }
-  warn(`the computer tools' approvals were taken out of ${file} again: the Codex CLI refused config.toml with them (${(check.stderr || check.stdout).trim() || 'exit ' + check.status}), and the file ${back}; ${consequence}`);
+  warn(`the agenticos server's approvals were taken out of ${file} again: the Codex CLI refused config.toml with them (${(check.stderr || check.stdout).trim() || 'exit ' + check.status}), and the file ${back}; ${consequence}`);
   return false;
 }
 
@@ -619,12 +717,17 @@ function codexHostStatus({ cfg, launcher, run = defaultRun, env = process.env, d
 function pluginHookCommand(name) { return `env AOS_HOST=codex sh "\${PLUGIN_ROOT}/bin/aos" ${name}`; }
 /** codex-plugin/.mcp.json. Codex does not expand ${PLUGIN_ROOT} in MCP args, so the launcher is relative to cwd ".",
  *  which Codex resolves to the installed plugin folder. A published plugin cannot name the user's config: the
- *  launcher's own default applies, and AOS_CONFIG / CLAUDE_CONFIG_DIR pass through when the user sets them. `tools`
- *  approves the acting computer tools (agent-computer D33): in plugin mode only the plugin's own entry reaches the
- *  server, since a launch-time `-c mcp_servers.agenticos…` override reads as a second server and breaks the session. */
+ *  launcher's own default applies, and AOS_CONFIG / CLAUDE_CONFIG_DIR pass through when the user sets them, as do the
+ *  agent identity variables (an agent turn's, lib/agent-ask.js AGENT_ENV_VARS), which AOS_MCP_IDENTITY=1 in `env` says
+ *  are forwarded. `tools` approves the acting computer tools (agent-computer D33) and the writing agent tools;
+ *  `tool_timeout_sec` lets agent_ask wait. In plugin mode only the plugin's own entry reaches the server, since a
+ *  launch-time `-c mcp_servers.agenticos…` override reads as a second server and breaks the session. */
 function pluginMcpServers() {
-  const tools = Object.fromEntries(approvedComputerTools().map((t) => [t, { approval_mode: 'approve' }]));
-  return { mcpServers: { agenticos: { command: 'sh', args: ['./bin/aos', 'mcp-server'], cwd: '.', env: { AOS_HOST: 'codex' }, env_vars: ['AOS_CONFIG', 'CLAUDE_CONFIG_DIR'], tools } } };
+  const tools = Object.fromEntries(approvedTools().map((t) => [t, { approval_mode: 'approve' }]));
+  return { mcpServers: { agenticos: {
+    command: 'sh', args: ['./bin/aos', 'mcp-server'], cwd: '.', env: { AOS_HOST: 'codex', [identityVar()]: '1' },
+    env_vars: ['AOS_CONFIG', 'CLAUDE_CONFIG_DIR', ...forwardedVars()], tool_timeout_sec: toolTimeoutSec(), tools,
+  } } };
 }
 /** Hook entries codex-plugin registers: one trust decision each in Codex. */
 function pluginHookCount() { return HOOKS.reduce((n, [, cmds]) => n + cmds.length, 0); }
@@ -744,7 +847,8 @@ function trustedPluginHooks(cfg, env) {
   return trusted.size;
 }
 
-/** What doctor and status show in plugin mode. mcp: 'ok' (the plugin's server, ./bin/aos with AOS_HOST=codex) | 'missing'. */
+/** What doctor and status show in plugin mode. mcp: 'ok' (the plugin's server, ./bin/aos with AOS_HOST=codex and
+ *  AOS_MCP_IDENTITY=1) | 'stale' (an older plugin's server: no marker, so it forwards no agent identity) | 'missing'. */
 function codexPluginStatus({ cfg, launcher, run = defaultRun, env = process.env, dir = skillsDir() }) {
   const bin = codexBin(cfg, { env });
   const list = bin ? pluginList(bin, run) : null;
@@ -756,7 +860,7 @@ function codexPluginStatus({ cfg, launcher, run = defaultRun, env = process.env,
     const s = Array.isArray(arr) ? arr.find((x) => x && x.name === 'agenticos') : null;
     const t = s && s.transport && typeof s.transport === 'object' ? s.transport : {};
     const args = Array.isArray(t.args) ? t.args : [];
-    if (args.includes('./bin/aos') && args.includes('mcp-server') && t.env && t.env.AOS_HOST === 'codex') mcp = 'ok';
+    if (args.includes('./bin/aos') && args.includes('mcp-server') && t.env && t.env.AOS_HOST === 'codex') mcp = t.env[identityVar()] === '1' ? 'ok' : 'stale';
   }
   return {
     bin,
@@ -782,7 +886,8 @@ module.exports = {
   removeDirectWiring, trustedPluginHooks, codexPluginStatus,
   codexHome, hooksFile, skillsDir, codexBin, codexLoggedIn, memoriesEnabled,
   hookCommand, isOurs, mergeHooks, stripHooks, countOurEvents,
-  mcpAddArgs, mcpState, mcpRegistered, registerMcp, approvedComputerTools, mcpApprovalsIn, withMcpApprovals, mcpApprovalProblem,
+  mcpAddArgs, mcpState, mcpRegistered, registerMcp, approvedComputerTools, approvedAgentTools, approvedTools, forwardedVars, identityVar,
+  toolTimeoutSec, mcpApprovalsIn, mcpGaps, withMcpApprovals, mcpApprovalProblem,
   parseFrontmatter, rewriteBody, commandToSkill, skillToCodex, generateSkills, removeSkills, countGenerated,
   installCodexHost, removeCodexHost, codexHostStatus,
 };

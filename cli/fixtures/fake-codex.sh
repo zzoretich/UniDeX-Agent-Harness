@@ -32,7 +32,8 @@ drop_server() {
     END { if (!skip) printf "%s", blanks }
   ' "$CODEX_HOME/config.toml" > "$CODEX_HOME/config.toml.fake" && mv "$CODEX_HOME/config.toml.fake" "$CODEX_HOME/config.toml"
 }
-PLUGIN_SERVER='{"name":"agenticos","enabled":true,"transport":{"type":"stdio","command":"sh","args":["./bin/aos","mcp-server"],"env":{"AOS_HOST":"codex"},"cwd":"/fake/plugins/cache/agenticos-workbench/agenticos/."}}'
+# The plugin's server as codex-plugin/.mcp.json declares it: AOS_MCP_IDENTITY=1 says it forwards the agent's identity.
+PLUGIN_SERVER='{"name":"agenticos","enabled":true,"transport":{"type":"stdio","command":"sh","args":["./bin/aos","mcp-server"],"env":{"AOS_HOST":"codex","AOS_MCP_IDENTITY":"1"},"cwd":"/fake/plugins/cache/agenticos-workbench/agenticos/."}}'
 if [ "$1" = "plugin" ] && [ "${FAKE_CODEX_NO_PLUGINS:-}" = "1" ]; then echo "error: unrecognized subcommand 'plugin'" >&2; exit 2; fi
 # sdk/lib/codex-cli.js puts `-` (stdin) last, lib/headless.js right after `exec`: both are the same headless run here.
 KEY="$1 $2"; [ "$1" = "exec" ] && KEY="exec -"

@@ -132,11 +132,17 @@ test('the Codex plugin ships the same launcher, executable, and starts the MCP s
   assert.ok(fs.readFileSync(dst).equals(fs.readFileSync(src)), 'codex-plugin/bin/aos differs from plugin/bin/aos — run: npm run build:codex-plugin');
   assert.ok(fs.statSync(dst).mode & 0o111, 'codex-plugin/bin/aos is not executable');
   // Codex expands no variable in MCP args; "./bin/aos" with cwd "." resolves in the installed plugin folder (spec §2).
-  // `tools` approves the eight acting computer tools in plugin mode (agent-computer D33); the look tools need none.
+  // `tools` approves the eight acting computer tools in plugin mode (agent-computer D33) and the three agent tools that
+  // write; the look tools and agent_read need none. Codex passes the server only the variables `env_vars` names, so the
+  // agent identity is forwarded there, and AOS_MCP_IDENTITY=1 says so (agents-chat Task 6 fix R-C1); agent_ask may wait
+  // up to the longest agents.askTimeoutSec plus a minute.
   const approve = { approval_mode: 'approve' };
   assert.deepEqual(read('codex-plugin/.mcp.json'), {
-    mcpServers: { agenticos: { command: 'sh', args: ['./bin/aos', 'mcp-server'], cwd: '.', env: { AOS_HOST: 'codex' }, env_vars: ['AOS_CONFIG', 'CLAUDE_CONFIG_DIR'],
-      tools: { computer_open: approve, computer_click: approve, computer_type: approve, computer_key: approve, computer_scroll: approve, computer_tab: approve, computer_nav: approve, computer_hover: approve } } },
+    mcpServers: { agenticos: { command: 'sh', args: ['./bin/aos', 'mcp-server'], cwd: '.', env: { AOS_HOST: 'codex', AOS_MCP_IDENTITY: '1' },
+      env_vars: ['AOS_CONFIG', 'CLAUDE_CONFIG_DIR', 'AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'],
+      tool_timeout_sec: 3660,
+      tools: { computer_open: approve, computer_click: approve, computer_type: approve, computer_key: approve, computer_scroll: approve, computer_tab: approve, computer_nav: approve, computer_hover: approve,
+        agent_ask: approve, todo_add: approve, notify_post: approve } } },
   });
 });
 

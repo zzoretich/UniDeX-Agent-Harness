@@ -63,6 +63,7 @@ test('the Chief of Staff asks: ask, asked and answer rows joined by ref; the ans
     assert.deepEqual(w.rows('persona').map(pick), [['ask', 'persona', ref, undefined, undefined, 'turn'], pick(theirs[5])]);
     const [turn] = w.log();
     assert.deepEqual([turn.env.id, turn.env.from, turn.env.chain, turn.env.hops], ['assistant', 'agent:persona', 'persona,assistant', '1']);
+    assert.deepEqual(turn.vars, [...AK.AGENT_ENV_VARS].sort(), 'the worker sets exactly what a Codex registration forwards');
 
     // agent_read: compact lines, the last `last` rows
     const read = await call(client, 'agent_read', { id: 'assistant', last: 100 });
@@ -214,6 +215,46 @@ test('past askTimeoutSec: started, then the late answer starts a report-back tur
   assert.deepEqual(after.map((r) => r.kind), ['ask', 'answer', 'run', 'step', 'text', 'run']);
   assert.equal(after[2].input, after[1].id);
   assert.equal(after.pop().status, 'ok');
+});
+
+test('a Codex server without the identity marker refuses all four tools; with it, AOS_AGENT_ID is that agent, not the Chief of Staff (Task 6 fix R-C1)', async () => {
+  const w = chiefWorld();
+  on(w); // the persona is on: an unmarked Codex server must still never act as it
+  const gap = /^\S+ refused: Codex is not passing the agent's identity to the agenticos server yet; run `aos upgrade`\.$/;
+  const four = [['agent_ask', { to: 'assistant', task: 'hello' }], ['agent_read', { id: 'assistant' }], ['todo_add', { text: 'x' }], ['notify_post', { title: 'x' }]];
+  // A registration from before the forwarding (only AOS_HOST reaches the server), even one that somehow sees an agent id.
+  for (const extra of [{}, { AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'r1' }]) {
+    await withClient(w, { AOS_HOST: 'codex', ...extra }, async (client) => {
+      for (const [name, args] of four) {
+        const res = await call(client, name, args);
+        assert.equal(res.isError, true, name);
+        assert.match(textOf(res), gap, name);
+      }
+    });
+  }
+  assert.equal(fs.existsSync(path.join(w.vault, 'TODO.md')) || fs.existsSync(path.join(w.vault, 'persona', 'agents')), false, 'nothing written');
+  assert.equal(AK.callerOf({ AOS_HOST: 'codex' }, { vault: w.vault }), null);
+  assert.equal(AK.callerOf({ AOS_HOST: 'codex', AOS_AGENT_ID: 'assistant' }, { vault: w.vault }), null);
+  assert.equal(AK.identityGap({ AOS_HOST: 'claude' }), null, 'Claude Code passes its whole environment');
+  // A forwarding registration: the marker and the turn's variables. A Codex agent is itself, never the Chief of Staff.
+  await withClient(w, { AOS_HOST: 'codex', [AK.IDENTITY_MARKER]: '1', ...AGENT_TURN }, async (client) => {
+    // what Codex approves (cli/codex-host.js): the tools that write; agent_read is read-only and needs no approval
+    const hints = Object.fromEntries((await client.listTools()).tools.filter((t) => /^(agent_|todo_|notify_)/.test(t.name)).map((t) => [t.name, t.annotations.readOnlyHint]));
+    assert.deepEqual(hints, { agent_ask: false, agent_read: true, todo_add: false, notify_post: false });
+    assert.deepEqual(require('../sdk/lib/agent-tools.js').CODEX_APPROVED, Object.keys(hints).filter((n) => !hints[n]));
+    const res = await call(client, 'agent_ask', { to: 'researcher', task: 'help me' });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /only the Chief of Staff can hand off work with agent_ask; assistant cannot/);
+    const t = await call(client, 'todo_add', { text: 'from a Codex turn' });
+    assert.notEqual(t.isError, true, textOf(t));
+    assert.match(textOf(t), /#agent\/assistant$/);
+  });
+  // An interactive Codex session with the marker is the Chief of Staff, via session, as in Claude Code (D31).
+  assert.deepEqual(AK.callerOf({ AOS_HOST: 'codex', [AK.IDENTITY_MARKER]: '1' }, { vault: w.vault }), { id: 'persona', via: 'session' });
+  assert.equal(AK.callerOf({ AOS_HOST: 'codex', [AK.IDENTITY_MARKER]: '1', AOS_HEADLESS: '1' }, { vault: w.vault }), null);
+  // Codex's tool_timeout_sec covers the longest wait Settings allows.
+  const S = require('../lib/settings-schema.js');
+  assert.equal(AK.MCP_TOOL_TIMEOUT_SEC, S.SETTINGS.find((s) => s.key === 'agents.askTimeoutSec').max + 60);
 });
 
 test('todo_add appends a #agent/<id> task to TODO.md; notify_post posts from <id>', async () => {

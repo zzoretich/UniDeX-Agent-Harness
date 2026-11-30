@@ -18,15 +18,22 @@
  *     through these, not file writes).
  *
  * Who calls is agent-ask.js callerOf: AOS_AGENT_ID, which the worker (agent-run.js) sets on its host and so on this
- * server, never the model; any other headless job is nobody. These tools and wrap_session write the vault; under
- * AOS_HEADLESS=1 (every agent turn is headless) only these do, each in its own place: approve appends a card row (and on
- * expiry a decision row) to its own agent's thread only and writes its request file outside the vault (without
- * AOS_AGENT_ID, as in an interactive session or Codex, it denies: "not an agent turn"); agent_ask appends the handoff's
- * rows to the Chief of Staff's thread and the receiver's and starts the receiver's turn; todo_add writes TODO.md under its
- * lock, one line; notify_post writes one notification item.
+ * server, never the model; any other headless job is nobody. A Codex server whose registration does not forward the
+ * agent's identity (no AOS_MCP_IDENTITY=1) has no caller: the four tools below refuse with agent-ask.js identityGap.
+ * CODEX_APPROVED are the tools here that are not read-only and that Codex runs: cli/codex-host.js approves them.
+ *
+ * These tools and wrap_session write the vault; under AOS_HEADLESS=1 (every agent turn is headless) only these do, each in
+ * its own place: approve appends a card row (and on expiry a decision row) to its own agent's thread only and writes its
+ * request file outside the vault (without AOS_AGENT_ID, as in an interactive session or Codex, it denies: "not an agent
+ * turn"); agent_ask appends the handoff's rows to the Chief of Staff's thread and the receiver's and starts the receiver's
+ * turn; todo_add writes TODO.md under its lock, one line; notify_post writes one notification item.
  */
 const WRITES_VAULT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+
+/** The tools Codex must approve (approval_mode "approve"), or a headless Codex turn refuses them: the ones that write.
+ *  approve is Claude Code's permission prompt, never Codex's. */
+const CODEX_APPROVED = ['agent_ask', 'todo_add', 'notify_post'];
 
 const said = (text) => ({ content: [{ type: 'text', text: String(text) }] });
 function refused(tool, e) {
@@ -70,7 +77,12 @@ function registerAgentTools(server, z, { vault, env = process.env } = {}) {
 
   const AK = () => require('../../lib/agent-ask.js');
   const config = () => require('../../lib/config.js').loadConfig();
-  const caller = (cfg) => AK().callerOf(env, { vault, cfg });
+  /** The caller, or a refusal when this server cannot know it (identityGap). */
+  const caller = (cfg) => {
+    const gap = AK().identityGap(env);
+    if (gap) { const { Refusal } = require('../../lib/teams.js'); throw new Refusal(gap); }
+    return AK().callerOf(env, { vault, cfg });
+  };
 
   server.registerTool(
     'agent_ask',
@@ -166,4 +178,4 @@ function registerAgentTools(server, z, { vault, env = process.env } = {}) {
   );
 }
 
-module.exports = { registerAgentTools };
+module.exports = { registerAgentTools, CODEX_APPROVED };

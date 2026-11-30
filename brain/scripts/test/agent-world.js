@@ -17,13 +17,15 @@ const { main } = require('../agent.js');
 
 const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
 
-// FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff).
+// FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff). `vars` in the log: the agent variables
+// its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS).
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs');
 const args = process.argv.slice(2);
 const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i + 1]; };
 const e = process.env;
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR } }) + '\\n');
+const vars = Object.keys(e).filter((k) => /^AOS_(HEADLESS$|AGENT_)/.test(k)).sort();
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), vars, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR } }) + '\\n');
 const sid = at('--resume') || at('--session-id') || 'none';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 out({ type: 'system', subtype: 'init', session_id: sid });
