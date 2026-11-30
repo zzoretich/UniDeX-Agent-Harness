@@ -354,11 +354,11 @@ test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos too
   // what an agent could write into its own chat folder: never read
   fs.mkdirSync(w.dir(), { recursive: true });
   fs.writeFileSync(path.join(w.dir(), 'agent.json'), JSON.stringify({ workdirs: ['persona/widened'] }));
-  fs.writeFileSync(path.join(w.ctl(), 'allow.json'), JSON.stringify(['Bash(git status:*)', 'Bash', 'Write', 42]));
+  fs.writeFileSync(path.join(w.ctl(), 'allow.json'), JSON.stringify(['Bash(git status --short)', 'Bash', 'Write', 42]));
   const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
   for (const want of ['Read', 'mcp__mail__search', 'Edit(persona/agents/assistant/**)', 'Write(persona/agents/assistant/**)', 'Edit(persona/assistant/**)',
     'Write(persona/assistant/**)', 'mcp__plugin_agenticos_agenticos__todo_add', 'mcp__plugin_agenticos_agenticos__notify_post',
-    'mcp__plugin_agenticos_agenticos__recall', 'mcp__plugin_agenticos_agenticos__memory_search', 'mcp__plugin_agenticos_agenticos__memory_read', 'Bash(git status:*)']) {
+    'mcp__plugin_agenticos_agenticos__recall', 'mcp__plugin_agenticos_agenticos__memory_search', 'mcp__plugin_agenticos_agenticos__memory_read', 'Bash(git status --short)']) {
     assert.ok(list.includes(want), `missing ${want}`);
   }
   for (const never of ['Write', 'Bash', 'Edit', 'Edit(notes/**)']) assert.equal(list.includes(never), false, `has ${never}`);
@@ -374,10 +374,16 @@ test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos too
 test('allow.json: a rule that would widen a turn past D24 is dropped (Task 5 review); exact rules and bare MCP names stay', () => {
   const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
   const out = path.join(w.root, 'elsewhere', 'out.txt');
-  const keep = ['Bash(git status:*)', 'Bash(npm test:*)', 'Bash(node build.js:*)', 'mcp__mail__search', 'mcp__mail', 'Write(notes/today.md)', 'Edit(persona/agents/assistant/notes.md)',
+  const keep = ['Bash(git status --short)', 'Bash(npm test)', 'Bash(git -C repo status)', 'mcp__mail__search', 'mcp__mail', 'Write(notes/today.md)', 'Edit(persona/agents/assistant/notes.md)',
     'Edit(persona/assistant/plan.md)', `Write(/${out})`, 'WebFetch'];
   const drop = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Bash(*)', 'Bash(:*)', 'Bash( * )', 'Bash(git log:*)', 'Bash(git diff --stat:*)',
     'Bash(python:*)', 'Bash(/bin/bash:*)', 'Bash(env:*)', 'Bash(python *)', 'Bash(* rm)', 'Write(~x/notes.md)',
+    // exact rules only (D11): a prefix rule, and any command that could run more than what the user saw (fix round 1)
+    'Bash(git status:*)', 'Bash(npm test:*)', 'Bash(node build.js:*)', 'Bash(node build.js)', 'Bash(env python -c x)', 'Bash(sudo sh -c x)', 'Bash(xargs sh -c x)',
+    'Bash(nohup bash run.sh)', 'Bash(timeout 10 npm test)', 'Bash(git status;rm -rf x)', 'Bash(ls | sh)', 'Bash(git -C repo status && rm x)',
+    'Bash(node persona/agents/assistant/x.js)', 'Bash(./persona/agents/assistant/x.sh)', 'Bash(aos agent decide assistant c_abcdef allow)', 'Bash(cat agent.js)',
+    'Bash(ls *)', 'Bash(FOO=1 ls)', `Bash(echo ${'a'.repeat(200)})`, 'Write(notes/*)', 'Write(notes/*.md)', 'Write(notes/?)', `Write(/${w.root}/LaunchAgents/*)`,
+    'mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos__approve', 'mcp__plugin_agenticos_agenticos', 'mcp__agenticos',
     'Write(**)', 'Edit(notes/**)', 'Write(*.md)', 'Write(todo.md)', 'Write(persona/IDENTITY.md)', 'Edit(persona/ledger.jsonl)', 'Write(persona/repos.json)', 'Edit(CLAUDE.md)',
     'Write(Persona/Identity.md)', 'Write(persona/agents/researcher/MEMORY.md)', 'Write(persona/agents/researcher)', 'Write(persona/agents/assistant/thread.jsonl)',
     'Write(persona/agents/assistant)', 'Write(persona/groups/crew/thread.jsonl)', 'Write(persona/assistant/IDENTITY.md)', 'Write(persona/assistant)', 'Write(persona/researcher/notes.md)', 'Write(brain/scripts/lib/x.js)',

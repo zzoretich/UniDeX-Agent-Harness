@@ -11,8 +11,9 @@
  * one:
  *
  *   <card>.request.json  { schema, card, run, toolName, input, toolUseId, rule, from, started, expiresAt }, written once by
- *                        requestApproval. decide's only source of truth: a Codex agent can rewrite its own thread.jsonl,
- *                        so a thread row is never trusted.
+ *                        requestApproval; `rule` is the exact rule Always would keep, or null when none may be kept.
+ *                        decide's only source of truth: a Codex agent can rewrite its own thread.jsonl, so a thread row is
+ *                        never trusted.
  *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on, at }. Whoever creates it first
  *                        decides the card, so it is answered once; a waiting tool allows only `by: user` allow/always.
  *
@@ -20,30 +21,38 @@
  *     → Promise<{ behavior: 'allow', updatedInput } | { behavior: 'deny', message }>, Claude Code's prompt-tool answer.
  *     `from` is the turn's input (AOS_AGENT_FROM): a user-started turn's card lives 24 h, any other's (a routine's, a
  *     handoff's, or one that does not say) agents.cardTtlMin minutes (D28). `now` is the clock (a function, or ms),
- *     `started` the card's start (now by default). On expiry it answers the card itself and appends a decision row.
+ *     `started` the card's start (now by default). On expiry it answers the card itself and appends a decision row. The
+ *     card's body is the whole call as shown (shown(): whitespace runs collapsed, control and bidi characters dropped); a
+ *     call whose shown form passes BODY_MAX is denied with no card, as too long to review. A call to approve itself is
+ *     denied.
  *   decide(vault, id, card, choice, { env, now, cfg })  →  { card, choice, rule, kept, why, warning }. Throws T.Refusal
- *     headless (AOS_HEADLESS=1), for an unknown card, an answered one and an expired one; T.UsageError for a bad card id or
- *     choice. `always` keeps the request's rule in allow.json when ruleRefusal passes it; when it does not, the card still
- *     resolves as a one-time allow and its decision row says the rule was not kept.
+ *     headless (AOS_HEADLESS=1), for an unknown card, an answered one, an expired one, and `always` on a card with no rule
+ *     (the card stays open); T.UsageError for a bad card id or choice. `always` keeps the request's rule in allow.json when
+ *     ruleRefusal still passes it; when it no longer does, the card resolves as a one-time allow and its decision row says
+ *     the rule was not kept.
  *   expireCards(vault, id, { now, cfg, env })  →  the card ids it expired: every pending request past its expiresAt gets
  *     an answer `by: expired` (a waiting tool returns) and a decision row. startTurn and decide call it.
  *   moveOn(vault, id, { now, env })  →  the card ids it denied: D28, a new user message answers every open card `by:
  *     moved-on`. startTurn calls it for a `user` input.
- *   ruleFor(toolName, input, vault)  →  the rule Always keeps (Claude's allow-rule syntax), or null when none fits: Bash →
- *     Bash(<first word>[ <second word>]:*), the second word only when it is a plain word that does not start with -; a
- *     file tool (FILE_TOOLS) → <Tool>(<path>), vault-relative inside the vault, //<absolute> outside it; any other tool
- *     (an MCP tool, say) → its exact name.
- *   ruleRefusal(rule, { vault, id, env })  →  why allow.json may not hold `rule`, or null. The Always writer refuses such
- *     a rule and agent-run.js's allow.json reader drops it: a bare Write/Edit/MultiEdit/NotebookEdit/Bash; Bash with no
- *     command prefix (Bash(*), Bash(:*)) or a leading wildcard, one duty-guard's DROP_BASH drops (git log/diff/show write
- *     with --output), or a one-word prefix that runs anything after it (RUNNERS: a shell, env, sudo, an interpreter); a
- *     rule argument holding ( ) , quotes or a newline (it would split the --allowedTools list); and a file rule whose path
- *     is ** wide, a glob or name with no folder (Claude reads it as gitignore does, so it matches at any depth), has a ..
- *     or a dot-segment, is, holds or sits in a guarded area (agent-run workdirRefusal: write-areas GUARDED and LEDGER plus
- *     the runtime, routines and teams; write-areas instructionKind; brain/memory/feedback), another agent's folder (its
- *     chat folder or persona/<name>/), a group chat, its own thread.jsonl, or outside the vault: the agenticos config, the
- *     approval state, duty-guard's snapshots, either host's config folder, or a folder holding the vault. A bare MCP tool
- *     name is fine.
+ *   ruleFor(toolName, input, vault)  →  the exact rule Always keeps (D11, Claude's allow-rule syntax), or null when none
+ *     fits: Bash → Bash(<the command>), the exact command with no :* (commandRefusal must pass it); a file tool
+ *     (FILE_TOOLS) → <Tool>(<path>), vault-relative inside the vault, //<absolute> outside it, never for a path holding
+ *     * ? or [; approve itself → null; any other tool (an MCP tool, say) → its exact name.
+ *   ruleRefusal(rule, { vault, id, env })  →  why allow.json may not hold `rule`, or null. The Always writer keeps only a
+ *     rule it passes, and agent-run.js's allow.json reader drops the rest: a bare Write/Edit/MultiEdit/NotebookEdit/Bash;
+ *     approve itself or the whole agenticos server; a rule argument holding ( ) , quotes, a backslash, a bracket or a
+ *     newline (it would split the --allowedTools list); a Bash rule commandRefusal refuses (a prefix rule's :* among
+ *     them); and a file rule whose path is a glob (* ? [), a name with no folder (Claude reads it as gitignore does, so it
+ *     matches at any depth), has a .., a ~ or a dot-segment, is, holds or sits in a guarded area (agent-run
+ *     workdirRefusal: write-areas GUARDED and LEDGER plus the runtime, routines and teams; write-areas instructionKind;
+ *     brain/memory/feedback), another agent's folder (its chat folder or persona/<name>/), a group chat, its own
+ *     thread.jsonl, or outside the vault: the agenticos config, the approval state, duty-guard's snapshots, either host's
+ *     config folder, or a folder holding the vault. A bare MCP tool name is fine.
+ *   commandRefusal(command)  →  why a Bash command may not become an exact rule, or null: longer than BASH_MAX; a shell
+ *     operator, expansion or wildcard (; & | < > $ ` * ? or a newline: Claude reads * in a Bash rule as a pattern); the
+ *     rule-syntax characters above; a word naming a path (a script the agent may be able to rewrite); a leading variable
+ *     assignment; a first word that runs whatever follows it (RUNNERS: a shell, env, sudo, an interpreter), or aos; a word
+ *     naming agent.js; or what duty-guard's DROP_BASH drops (git log/diff/show write with --output).
  */
 const fs = require('fs');
 const os = require('os');
@@ -60,19 +69,29 @@ const CHOICES = ['allow', 'always', 'deny'];
 const CARD_RE = /^c_[0-9a-z]{5,40}$/;
 const USER_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TTL_MIN = 30;
-const BODY_MAX = 500;
+/** The longest call a card shows (shown()); a longer one is denied unreviewed. */
+const BODY_MAX = 2000;
+/** The longest command an exact Bash rule keeps. */
+const BASH_MAX = 200;
 /** The tools that write one file, and the input field that names it. */
 const FILE_TOOLS = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
 const TOOL_RE = /^[A-Za-z0-9_-]{1,200}$/;
 const RULE_RE = /^([A-Za-z0-9_-]{1,200})(?:\((.*)\))?$/;
-/** A plain shell word, what a Bash rule's prefix is made of: no quotes, expansions, globs, operators or separators. */
-const WORD_RE = /^[A-Za-z0-9._/@%+-]+$/;
 /** What no rule argument holds: it would end the rule or split the --allowedTools list, or it is a gitignore escape/set. */
 const ARG_BAD = /[(),"'`\\[\]{}\0\r\n]/;
-/** First words that run whatever command or code follows them: as a one-word Bash prefix each is Bash(*) in effect. */
+/** Shell operators, expansions and wildcards: a command holding one is never an exact rule (Claude reads * as a pattern). */
+const SHELL_META = /[;&|<>$`\n\r*?]/;
+/** Glob characters: a file path holding one is never an exact rule. */
+const GLOB = /[*?[]/;
+/** First words that run whatever command or code follows them, or load it by name: never the start of an exact rule. */
 const RUNNERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh', 'env', 'sudo', 'doas', 'su', 'xargs', 'eval', 'exec', 'command',
   'builtin', 'nohup', 'nice', 'time', 'timeout', 'watch', 'parallel', 'ssh', 'python', 'python3', 'node', 'deno', 'bun', 'perl', 'ruby', 'php', 'lua',
-  'osascript', 'pwsh']);
+  'osascript', 'pwsh', 'source', '.', 'npx', 'bunx', 'uvx', 'pipx', 'busybox']);
+/** The approve tool as each host names it, and the server-wide rules that would hold it: never keepable, never approved. */
+const SELF_TOOLS = ['mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos__approve'];
+const SELF_SERVERS = ['mcp__plugin_agenticos_agenticos', 'mcp__agenticos'];
+/** What shown() drops after collapsing whitespace: C0 controls, DEL, and the bidi marks, embeddings and isolates. */
+const INVISIBLE = /[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 /** persona/ folders that are no agent's working folder (write-areas instructionKind's own exceptions). */
 const PERSONA_SHARED = ['journal', 'proposals', 'flag-closer'];
 const READ_NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -92,7 +111,6 @@ function toMs(v, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 const iso = (ms) => new Date(ms).toISOString();
-const cap = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const label = (id) => (id === AT.PERSONA_ID ? 'The Chief of Staff' : id);
 function defaultConfig() { return require('./config.js').loadConfig(); }
 
@@ -219,16 +237,34 @@ function vaultRelOf(abs, vault) {
 }
 
 /** See the module comment. */
+function commandRefusal(command) {
+  const c = typeof command === 'string' ? command.trim() : '';
+  if (!c) return 'no command';
+  if (c.length > BASH_MAX) return `longer than ${BASH_MAX} characters`;
+  if (SHELL_META.test(c)) return 'it holds a shell operator, an expansion or a wildcard (; & | < > $ ` * ? or a newline)';
+  if (ARG_BAD.test(c)) return 'it holds ( ) , a quote, a backslash or a bracket';
+  const words = c.split(/\s+/);
+  const first = words[0].toLowerCase(); // APFS finds BASH as bash
+  if (words.some((w) => w.includes('/'))) return 'it names a path (a script or program the agent may be able to rewrite)';
+  if (first.includes('=')) return 'it starts with a variable assignment';
+  if (RUNNERS.has(first)) return `${words[0]} runs whatever follows it`;
+  if (first === 'aos') return 'aos runs the runtime itself';
+  if (words.some((w) => /agent\.js/i.test(w))) return 'it names agent.js, the runtime\'s agent runner';
+  if (require('../persona/duty-guard.js').DROP_BASH.test(`Bash(${words.join(' ').toLowerCase()})`)) return 'git log, diff and show can write files (--output)';
+  return null;
+}
+
+/** See the module comment. */
 function ruleFor(toolName, input, vault) {
   const inp = input && typeof input === 'object' ? input : {};
+  if (SELF_TOOLS.includes(toolName)) return null;
   if (toolName === 'Bash') {
-    const [a, b] = typeof inp.command === 'string' ? inp.command.trim().split(/\s+/) : [];
-    if (!a || !WORD_RE.test(a) || a.startsWith('-')) return null;
-    return `Bash(${b && !b.startsWith('-') && WORD_RE.test(b) ? `${a} ${b}` : a}:*)`;
+    const c = typeof inp.command === 'string' ? inp.command.trim() : '';
+    return commandRefusal(c) ? null : `Bash(${c})`;
   }
   if (own(FILE_TOOLS, toolName)) {
     const p = inp[FILE_TOOLS[toolName]];
-    if (typeof p !== 'string' || !p.trim() || p.includes('\0') || p.startsWith('~')) return null;
+    if (typeof p !== 'string' || !p.trim() || p.includes('\0') || p.startsWith('~') || GLOB.test(p)) return null;
     const abs = path.resolve(vault, p); // a relative path is the vault's: a Claude turn runs from it
     const rel = vaultRelOf(abs, vault);
     if (rel === '') return null;
@@ -244,11 +280,8 @@ function relRefusal(raw, id) {
   const segs = rel.split('/');
   if (segs.some((s) => s.startsWith('.'))) return 'a dot-folder or dot-file (host settings live in them)';
   if (segs[0].startsWith('~')) return 'a ~ path (Claude reads it from a home folder)';
-  const g = segs.findIndex((s) => /[*?]/.test(s));
-  if (segs.length === 1) return g === -1 ? `${rel} is at the vault root, and a rule with no folder matches that name in every folder` : 'the whole vault';
-  const fixed = g === -1 ? segs : segs.slice(0, g); // a glob reaches anything under the folder it starts in
-  if (!fixed.length) return 'the whole vault';
-  const f = fixed.join('/');
+  if (segs.length === 1) return `${rel} is at the vault root, and a rule with no folder matches that name in every folder`;
+  const f = segs.join('/');
   const guarded = AR.workdirRefusal(f);
   if (guarded) return guarded;
   const kind = WA.instructionKind(f);
@@ -284,9 +317,7 @@ function protectedAbs(env) {
 function absRefusal(abs, vault, id, env) {
   const rel = vaultRelOf(abs, vault);
   if (rel !== null) return relRefusal(rel, id);
-  const segs = abs.split('/');
-  const g = segs.findIndex((s) => /[*?]/.test(s));
-  const fixed = (g === -1 ? segs : segs.slice(0, g)).join('/') || '/';
+  const fixed = path.posix.normalize(abs);
   if (fixed === '/') return 'the whole disk';
   if (forms(vault).some((v) => under(v, fixed))) return 'it holds the vault';
   for (const [p, what] of protectedAbs(env)) {
@@ -301,7 +332,7 @@ function pathRefusal(raw, vault, id, env) {
   const p = String(raw).trim();
   if (!p) return 'no path';
   if (p.startsWith('!')) return 'a negated pattern';
-  if (p.includes('**')) return '** is too wide for an Always rule (a working folder gives an agent a folder)';
+  if (GLOB.test(p)) return 'a glob (* ? [): an Always rule names one exact file (a working folder gives an agent a folder)';
   if (p.split('/').includes('..')) return 'a path with ..';
   if (p.startsWith('//')) return absRefusal(path.posix.normalize(p.slice(1)), vault, id, env);
   if (p === '~' || p.startsWith('~/')) return absRefusal(path.join(os.homedir(), p.slice(2)), vault, id, env);
@@ -315,17 +346,10 @@ function ruleRefusal(rule, { vault, id, env = process.env } = {}) {
   const m = RULE_RE.exec(rule.trim());
   if (!m) return 'not a rule';
   const [, tool, arg] = m;
+  if (SELF_TOOLS.includes(tool) || SELF_SERVERS.includes(tool)) return 'the approval tool itself is never allowed without a card';
   if (arg === undefined) return AR.WRITE_TOOLS.has(tool) ? `a bare ${tool} rule allows every ${tool} call` : null;
   if (ARG_BAD.test(arg)) return 'its argument holds ( ) , a quote, a backslash, a bracket or a newline';
-  if (tool === 'Bash') {
-    const prefix = arg.replace(/:\*\s*$/, '').trim();
-    if (!prefix.replace(/[\s*]/g, '')) return 'Bash with no command prefix allows every command';
-    if (prefix.startsWith('*')) return 'a Bash rule that starts with a wildcard matches any command';
-    if (require('../persona/duty-guard.js').DROP_BASH.test(`Bash(${arg.trim()})`)) return 'git log, diff and show can write files (--output)';
-    const words = prefix.split(/\s+/).filter((w) => !/^\*+$/.test(w));
-    if (words.length === 1 && RUNNERS.has(path.posix.basename(words[0]))) return `${words[0]} runs whatever follows it, so this rule would allow every command`;
-    return null;
-  }
+  if (tool === 'Bash') return commandRefusal(arg);
   if (own(FILE_TOOLS, tool)) return pathRefusal(arg, vault, checkId(id), env);
   return null;
 }
@@ -350,20 +374,28 @@ function keepRule(id, rule, env) {
 
 // ── asking and answering ──
 
-/** The card's body: what the call does, in a few lines. */
+/** Text as a card shows it: every run of whitespace one space, then control and bidi characters dropped, so nothing in
+ *  the call hides behind blank lines or reordered text. */
+function shown(text) {
+  return String(text).replace(/\s+/g, ' ').replace(INVISIBLE, '').replace(/ {2,}/g, ' ').trim();
+}
+
+/** The card's body: the whole call, shown. Bash: the command (and its description); a file tool: the path and how much
+ *  new text it writes; any other tool: its input as JSON. The caller denies a body longer than BODY_MAX. */
 function summary(toolName, input, vault) {
   const s = (v) => (typeof v === 'string' ? v : '');
   let text;
-  if (toolName === 'Bash') text = [s(input.command), s(input.description)].filter(Boolean).join('\n');
+  if (toolName === 'Bash') text = [s(input.command), s(input.description)].filter(Boolean).join(' — ');
   else if (own(FILE_TOOLS, toolName)) {
     const p = s(input[FILE_TOOLS[toolName]]);
     const rel = p && !p.includes('\0') ? vaultRelOf(path.resolve(vault, p), vault) : null;
-    const edits = Array.isArray(input.edits) ? input.edits.map((e) => s(e && e.new_string)).join('\n') : '';
-    text = [rel || p, s(input.content) || s(input.new_string) || s(input.new_source) || edits].filter(Boolean).join('\n');
+    const edits = Array.isArray(input.edits) ? input.edits : null;
+    const size = edits ? edits.reduce((n, e) => n + s(e && e.new_string).length, 0) : (s(input.content) || s(input.new_string) || s(input.new_source)).length;
+    text = `${rel || p} (${edits ? `${edits.length} edits, ` : ''}${size} characters of new text)`;
   } else {
     try { text = JSON.stringify(input); } catch { text = ''; }
   }
-  return cap(text || toolName, BODY_MAX);
+  return shown(text || toolName);
 }
 
 const deny = (message) => ({ behavior: 'deny', message });
@@ -385,13 +417,16 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   checkId(id);
   const tool = typeof toolName === 'string' ? toolName.trim() : '';
   if (!tool || tool.length > 200) return deny('approve needs the tool_name of the call to approve');
+  if (SELF_TOOLS.includes(tool)) return deny('approve cannot approve a call to itself, so this call was denied');
   const inp = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const body = summary(tool, inp, vault);
+  if (body.length > BODY_MAX) return deny(`This ${tool} call is too long to review in a card; split it into smaller steps.`);
   const turnFrom = typeof from === 'string' && AR.FROM_RE.test(from) ? from : null;
   const t0 = toMs(started, clock(now));
   const expiresAt = t0 + cardTtlMs(turnFrom, cfg || defaultConfig());
   const card = AR.newCardId();
-  const rule = ruleFor(tool, inp, vault);
-  const keepable = rule && !ruleRefusal(rule, { vault, id, env }) ? rule : null;
+  const made = ruleFor(tool, inp, vault);
+  const rule = made && !ruleRefusal(made, { vault, id, env }) ? made : null; // the exact rule Always keeps, or none
   const req = {
     schema: 1, card, run: typeof run === 'string' ? run : null, toolName: tool, input: inp,
     toolUseId: typeof toolUseId === 'string' && toolUseId.length <= 200 ? toolUseId : null, rule, from: turnFrom, started: iso(t0), expiresAt: iso(expiresAt),
@@ -405,8 +440,8 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   }
   try {
     AT.appendRow(AT.threadDir(vault, id), {
-      kind: 'card', type: 'approval', id: card, card, from: id, run: req.run, title: `${label(id)} wants to use ${tool}`, body: summary(tool, inp, vault),
-      tool, rule: keepable, actions: keepable ? CHOICES : ['allow', 'deny'], expiresAt: req.expiresAt,
+      kind: 'card', type: 'approval', id: card, card, from: id, run: req.run, title: `${label(id)} wants to use ${tool}`, body,
+      tool, rule, actions: rule ? CHOICES : ['allow', 'deny'], expiresAt: req.expiresAt,
     });
   } catch (e) {
     try { fs.unlinkSync(requestFile(dir, card)); } catch { /* decide finds no card either way */ }
@@ -470,12 +505,13 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg } = {}) {
     closeCard(vault, id, dir, req, 'expired', t);
     throw answeredRefusal(dir, card);
   }
-  if (!createOnce(answerFile(dir, card), `${JSON.stringify({ choice, by: 'user', at: iso(t) })}\n`)) throw answeredRefusal(dir, card);
   const rule = typeof req.rule === 'string' ? req.rule : null;
+  if (choice === 'always' && !rule) throw new T.Refusal(`card ${card} has no rule Always could keep: allow it once or deny it`);
+  if (!createOnce(answerFile(dir, card), `${JSON.stringify({ choice, by: 'user', at: iso(t) })}\n`)) throw answeredRefusal(dir, card);
   let kept = false;
   let why = null;
   if (choice === 'always') {
-    why = rule ? ruleRefusal(rule, { vault, id, env }) : 'no rule fits this call';
+    why = ruleRefusal(rule, { vault, id, env });
     if (!why) {
       try { keepRule(id, rule, env); kept = true; } catch (e) { why = `allow.json could not be written (${e.message})`; }
     }
@@ -488,6 +524,6 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg } = {}) {
 }
 
 module.exports = {
-  requestApproval, decide, expireCards, moveOn, ruleFor, ruleRefusal, readAllow, cardTtlMs, cardsDir,
-  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS,
+  requestApproval, decide, expireCards, moveOn, ruleFor, ruleRefusal, commandRefusal, readAllow, cardTtlMs, cardsDir, shown,
+  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, BODY_MAX, SELF_TOOLS,
 };
