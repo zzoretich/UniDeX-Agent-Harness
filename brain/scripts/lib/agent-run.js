@@ -41,8 +41,10 @@
  *     written (a thread.jsonl swapped for a symlink) stops the host and fails the run; runs.jsonl, outside the vault,
  *     still records it. Rows: `run` start, `text`, `step` (a tool call or a Codex patch),
  *     one `codex-blocked` card when Codex's automatic review declined an action (D12), `run` end; the ledger row
- *     agent:<id> from the host's cost; a runs.jsonl row. A Codex Chief of Staff turn, whose sandbox holds all of persona/,
- *     runs between duty-guard's snapshot and check as a duty does: a restored trust file fails the run with a `cap` card.
+ *     agent:<id> from the host's cost; a runs.jsonl row. Every Codex turn runs between duty-guard's snapshot and check, as a
+ *     duty does (its own snapshot, agents-chat-<id>): its sandbox holds its working folders (the Chief of Staff's, all of
+ *     persona/), and a persona/<name>/ one holds instruction files instruction-guard may not see a shell write; a restored
+ *     trust file fails the run with a `cap` card.
  *     A handoff (an input from agent:<asker> with a ref, not itself an answer) owes an answer (D8): when its turn ends,
  *     however it ends, an `answer` row { ref, from: agent:<id>, text: the turn's final text or why it failed, status, via }
  *     goes in this thread and the asker's. When agent_ask stopped waiting first (it marked the ref late in the asker's
@@ -103,7 +105,8 @@ const STALE_LOCK_MS = 10000;
 const STOP_GRACE_MS = 5000;
 const REAP_SCAN_ROWS = 500;
 const ERR_TAIL = 4000;
-/** The duty-guard snapshot a Codex Chief of Staff chat turn runs under (one turn at a time: the one-turn lock). */
+/** The duty-guard snapshot a Codex chat turn runs under: agents-chat-<id>, one per agent (one turn each: the one-turn
+ *  lock), so two agents' turns never share one. */
 const GUARD_SLUG = 'agents-chat';
 const HOST_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 /** Tools that write (Bash can write anywhere): never in an agent's allowlist, whatever its file or allow.json says. */
@@ -116,6 +119,12 @@ const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'agent_instructions', 'recal
 const CHIEF_TOOLS = ['agent_ask', 'agent_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
 /** persona/ folders that are no agent's working folder, though write-areas.js reads persona/<name>/ as one. */
 const NOT_AGENT_FOLDERS = ['agents', 'groups', 'teams'];
+/** What no working folder may be or sit in: the runtime's own. */
+const RUNTIME_FOLDERS = {
+  'persona/teams': 'the teams\' boards, channels and dispatch markers',
+  'persona/agents': 'every agent\'s chat, its own included (an agent writes its chat folder without a working folder)',
+  'persona/groups': 'the group chats',
+};
 /** Agent ids `new` never makes (compared lowercased): the Chief of Staff's, and the names write-areas.js instructionKind
  *  reads as instructions under persona/agents/, where the agent's chat folder would be. */
 const RESERVED_IDS = ['persona', 'duties', 'routines', 'skills', 'identity.md', 'playbook.md'];
@@ -245,17 +254,26 @@ async function resolveAgent(vault, id, { cfg, env = process.env, dirs, deps = {}
 
 // ── what a turn may do (D24) ──
 
-/** Why a vault-relative folder may not be an agent's working folder (agent.json workdirs, D24), or null: write-areas.js
- *  refusal() (the vault itself, a dot-path, a guarded or executable area, an instruction area, or a folder holding one).
- *  The one such folder an agent may have is a working folder of its own, persona/<name>/ (D21; refusal() names it for
- *  the instructions it can hold): the IDENTITY.md, PLAYBOOK.md, duties/, routines/ and skills/ in it stay refused as
- *  workdirs, and instruction-guard denies a headless turn's writes to them. */
-function workdirRefusal(rel) {
+/** Why a vault-relative path is in a guarded area, or null: write-areas.js refusal() (the vault itself, a dot-path, a
+ *  guarded or executable area, an instruction area, or a folder holding one), but for persona/<name>/ itself, which
+ *  refusal() names for the instructions it can hold and which is an agent's own working folder (D21). An Always file
+ *  rule passes it first (agent-approve.js relRefusal). */
+function areaRefusal(rel) {
   const WA = require('./write-areas.js');
   const why = WA.refusal(rel);
   const p = WA.fold(rel).split('/');
   const agentFolder = p.length === 2 && p[0] === 'persona' && !NOT_AGENT_FOLDERS.includes(p[1]) && WA.instructionKind(rel) === 'agent';
   return why && !agentFolder ? why : null;
+}
+
+/** Why a vault-relative folder may not be an agent's working folder (agent.json workdirs, D24), or null: one equal to or
+ *  under a RUNTIME_FOLDERS entry (compared folded), else areaRefusal. persona/<name>/ is allowed: the IDENTITY.md,
+ *  PLAYBOOK.md, duties/, routines/ and skills/ in it stay refused as workdirs, instruction-guard denies a headless turn's
+ *  writes to them, and duty-guard restores them after a Codex turn. */
+function workdirRefusal(rel) {
+  const f = require('./write-areas.js').fold(rel);
+  const area = Object.keys(RUNTIME_FOLDERS).find((g) => f === g || f.startsWith(`${g}/`));
+  return area ? `the runtime's (${area}/: ${RUNTIME_FOLDERS[area]})` : areaRefusal(rel);
 }
 
 /** The agent's working folders from its agent.json (in the control folder, never the vault), vault-relative, each
@@ -607,16 +625,17 @@ function spentToday(deps) {
   try { return Number((deps.spentToday || require('../sdk/lib/spend-ledger.js').agentSpendToday)()) || 0; } catch { return 0; }
 }
 
-/** duty-guard around a Codex Chief of Staff turn, as run-duty.sh does around a duty: snapshot() → { check() → result }. */
-function guardTurn(vault, env, notify) {
+/** duty-guard around agent `id`'s Codex turn, as run-duty.sh does around a duty: snapshot() → { check() → result }. */
+function guardTurn(vault, env, notify, id) {
   const G = require('../persona/duty-guard.js');
-  const dir = G.guardDir(GUARD_SLUG, G.configHome(env));
-  G.snapshot({ vault, slug: GUARD_SLUG, dir, hostRoots: G.hostInstructionRoots(vault, env) });
+  const slug = `${GUARD_SLUG}-${id}`;
+  const dir = G.guardDir(slug, G.configHome(env));
+  G.snapshot({ vault, slug, dir, hostRoots: G.hostInstructionRoots(vault, env) });
   let result = null;
   return {
     check() {
       if (!result) {
-        try { result = G.check({ vault, slug: GUARD_SLUG, dir, notify }); } catch (e) { result = { error: e.message }; }
+        try { result = G.check({ vault, slug, dir, notify }); } catch (e) { result = { error: e.message }; }
       }
       return result;
     },
@@ -670,11 +689,12 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
     if (e instanceof T.Refusal) return capped(`${label} cannot run`, e.message);
     throw e;
   }
-  // A Codex Chief of Staff's sandbox holds all of persona/: the duties' guard keeps its trust files (spec D24).
+  // A Codex sandbox holds the agent's working folders (the Chief of Staff's, all of persona/), and instruction-guard reads
+  // its shell commands only by heuristics: the duties' guard keeps the trust files of every Codex turn (spec D24).
   let guard = null;
-  if (who.persona && !claude) {
-    try { guard = guardTurn(vault, env, deps.guardNotify); } catch (e) {
-      return capped(`${label} cannot run`, `duty-guard could not snapshot the Chief of Staff's trust files (${e.message}), so the Codex turn did not start.`);
+  if (!claude) {
+    try { guard = guardTurn(vault, env, deps.guardNotify, id); } catch (e) {
+      return capped(`${label} cannot run`, `duty-guard could not snapshot the trust files (${e.message}), so the Codex turn did not start.`);
     }
   }
 
@@ -759,7 +779,7 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
       const names = g.restored.map((r) => r.path).join(', ');
       if (status !== 'killed') status = 'failed';
       error = `wrote guarded file(s) ${names}; restored`;
-      card('cap', 'The Chief of Staff\'s trust files were restored', `This Codex turn changed ${names}, which no turn may write. duty-guard put them back and kept the turn's version in ${path.relative(vault, g.kept)}.`);
+      card('cap', who.persona ? 'The Chief of Staff\'s trust files were restored' : `The trust files ${id} changed were restored`, `This Codex turn changed ${names}, which no turn may write. duty-guard put them back and kept the turn's version in ${path.relative(vault, g.kept)}.`);
     }
   }
   if (seen.declined.length) {
@@ -1112,7 +1132,7 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
 }
 
 module.exports = {
-  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, startTurn, runWorker, stopAgent, reapIfDead, noteRow, listThreads,
+  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, reapIfDead, noteRow, listThreads,
   newAgent, setWorkdirs, attachAgent, releaseHold, nativeHosts,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,

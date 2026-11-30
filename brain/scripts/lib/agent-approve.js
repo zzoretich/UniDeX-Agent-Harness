@@ -27,14 +27,18 @@
  *     control and bidi characters dropped); a call whose shown body passes BODY_MAX is denied with no card, as too long to
  *     review. A Bash call's description (the model's words) goes in the row's `detail`, shown the same way and cut at
  *     DETAIL_MAX, never in the body. A call to approve itself is denied.
- *   decide(vault, id, card, choice, { env, now, cfg, rule, dirs })  →  { card, choice, rule, kept, why, warning }. `id` is
+ *   decide(vault, id, card, choice, { env, now, cfg, rule, expect, dirs })  →  { card, choice, rule, kept, why, warning }. `id` is
  *     the thread the card is in (its owner's), never a row's `from`. Throws T.Refusal headless (AOS_HEADLESS=1), for an
  *     unknown card, an answered one, an expired one, `always` on a card with no rule, and `always` whose `rule` (the one
  *     the card showed, `--rule`) is not the request's (the card stays open); T.UsageError for a bad card id or choice, and
  *     `rule` with another choice. `always` keeps the request's rule in allow.json when ruleRefusal still passes it; when it
  *     no longer does, the card resolves as a one-time allow and its decision row says the rule was not kept. An
- *     instructions card takes allow or deny: allow writes the request's text through applyInstructions (→ { card, choice,
- *     type, target, applied, why, hosts }; a write that fails leaves the card answered and its decision row says why).
+ *     instructions card takes allow or deny. Its allow names the text the card showed (`expect`, `--expect`: the
+ *     lowercase hex SHA-256 of the row's body, as the HUD renders it) and is refused unless that is the request's text, as
+ *     `--rule` is for always; `expect` with another choice or card is T.UsageError. It writes the request's text through
+ *     applyInstructions (→ { card, choice, type, target, applied, why, hosts }). The card is answered only once that write
+ *     can go ahead: refused before it (a running duty changed the file, duty-guard accept), the card stays open; a write
+ *     that fails after leaves it answered, and its decision row says why.
  *   requestInstructions({ vault, caller, id, text, env, now, cfg, dirs })  →  { card, target, expiresAt } (agents-chat D18,
  *     D33; MCP agent_instructions): an `instructions` card in the caller's thread, which carries the whole text, and its
  *     request in the caller's cards/. `id` (default the caller) may name another agent only for the Chief of Staff (D22);
@@ -60,7 +64,7 @@
  *     newline (it would split the --allowedTools list); a Bash rule commandRefusal refuses (a prefix rule's :* among
  *     them); and a file rule whose path is a glob (* ? [), a name with no folder (Claude reads it as gitignore does, so it
  *     matches at any depth), has a .., a ~ or a dot-segment, is, holds or sits in a guarded area (agent-run
- *     workdirRefusal: write-areas GUARDED and LEDGER plus the runtime, routines and teams; write-areas instructionKind;
+ *     areaRefusal: write-areas refusal(), the guarded, executable and instruction areas; write-areas instructionKind;
  *     brain/memory/feedback), another agent's folder (its chat folder or persona/<name>/), a group chat, its own
  *     thread.jsonl, or outside the vault: the agenticos config, the approval state, duty-guard's snapshots, either host's
  *     config folder, or a folder holding the vault. A bare MCP tool name is fine.
@@ -318,7 +322,7 @@ function relRefusal(raw, id) {
   if (segs[0].startsWith('~')) return 'a ~ path (Claude reads it from a home folder)';
   if (segs.length === 1) return `${rel} is at the vault root, and a rule with no folder matches that name in every folder`;
   const f = segs.join('/');
-  const guarded = AR.workdirRefusal(f);
+  const guarded = AR.areaRefusal(f);
   if (guarded) return guarded;
   const kind = WA.instructionKind(f);
   if (kind) return `a guarded instruction file (${kind})`;
@@ -570,8 +574,9 @@ function requestInstructions({ vault, caller, id, text, env = process.env, now, 
   return { card, target, expiresAt };
 }
 
-/** See the module comment. */
-function applyInstructions(vault, target, text, { env = process.env, cfg, dirs } = {}) {
+/** See the module comment. `before`, when given, runs under duty-guard's lock once nothing refuses the write, just ahead
+ *  of it (decide answers the card there). */
+function applyInstructions(vault, target, text, { env = process.env, cfg, dirs, before } = {}) {
   const A = require('./agent-translate.js');
   const G = require('../persona/duty-guard.js');
   const files = T.agentFiles(target, dirs || AR.dirsFor(env, cfg || defaultConfig()));
@@ -584,6 +589,7 @@ function applyInstructions(vault, target, text, { env = process.env, cfg, dirs }
     return { real, mode: fs.statSync(real).mode & 0o777, text: A.withInstructions(f.host, fs.readFileSync(real, 'utf8'), text) };
   });
   G.accept({ vault, home: G.configHome(env), paths: [...own.map((f) => f.file), ...next.map((f) => f.real)] }, () => {
+    if (before) before();
     for (const f of next) fsx.writeAtomic(f.real, f.text, { mode: f.mode });
   });
   const ctl = AT.approvalDir(target, env);
@@ -591,15 +597,31 @@ function applyInstructions(vault, target, text, { env = process.env, cfg, dirs }
   return own;
 }
 
-/** decide for an instructions card: allow or deny, answered once; allow writes the request's text. */
-function decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs }) {
+/** The lowercase hex SHA-256 of a text's UTF-8 bytes: what an instructions card's Allow names (`--expect`). */
+const textHash = (text) => crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
+
+/** decide for an instructions card: allow (with the hash of the text shown) or deny, answered once; allow writes the
+ *  request's text. */
+function decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs, expect }) {
   if (choice === 'always') throw new T.Refusal(`card ${req.card} is an instructions card: allow or deny it`);
-  if (!createOnce(answerFile(dir, req.card), `${JSON.stringify({ choice, by: 'user', at: iso(t) })}\n`)) throw answeredRefusal(dir, req.card);
+  // The HUD hashes the body it shows; a Codex agent can rewrite its own thread, rows included, to show other text.
+  if (choice === 'allow' && expect !== textHash(req.text)) {
+    throw new T.Refusal(`the text shown is not the text requested: card ${req.card} would write other instructions${expect === undefined || expect === null ? ' (allow takes --expect with the SHA-256 of the text the card shows)' : ''}. Reload the chat and read the card again`);
+  }
+  const claim = () => { if (!createOnce(answerFile(dir, req.card), `${JSON.stringify({ choice, by: 'user', at: iso(t) })}\n`)) throw answeredRefusal(dir, req.card); };
   let applied = false;
   let why = null;
   let written = [];
-  if (choice === 'allow') {
-    try { written = applyInstructions(vault, req.target, req.text, { env, cfg, dirs }); applied = true; } catch (e) { why = e.message; }
+  if (choice === 'deny') claim();
+  else {
+    let claimed = false;
+    try {
+      written = applyInstructions(vault, req.target, req.text, { env, cfg, dirs, before: () => { claim(); claimed = true; } });
+      applied = true;
+    } catch (e) {
+      if (!claimed) throw e; // refused before the card was answered: it stays open
+      why = e.message;
+    }
   }
   const row = decisionRow(vault, id, {
     card: req.card, choice, by: 'user', type: 'instructions', target: req.target, run: req.run || null,
@@ -609,12 +631,14 @@ function decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs }) 
 }
 
 /** See the module comment. */
-function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: shown, dirs } = {}) {
+function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: shown, expect, dirs } = {}) {
   checkId(id);
   checkCard(card);
   if (!CHOICES.includes(choice)) throw new T.UsageError(`decide takes allow, always or deny, not ${choice || '(nothing)'}`);
   const given = shown !== undefined && shown !== null;
   if (given && choice !== 'always') throw new T.UsageError('--rule goes with always only');
+  const expecting = expect !== undefined && expect !== null;
+  if (expecting && choice !== 'allow') throw new T.UsageError('--expect goes with allow on an instructions card only');
   if (env.AOS_HEADLESS === '1') throw new T.Refusal('decide is refused headless: only the user answers a card (the Agents tab)');
   const t = clock(now);
   expireCards(vault, id, { now: t, cfg, env });
@@ -628,7 +652,8 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: sh
     closeCard(vault, id, dir, req, 'expired', t);
     throw answeredRefusal(dir, card);
   }
-  if (req.type === 'instructions') return decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs });
+  if (req.type === 'instructions') return decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs, expect });
+  if (expecting) throw new T.UsageError('--expect goes with allow on an instructions card only');
   const rule = typeof req.rule === 'string' ? req.rule : null;
   if (choice === 'always' && !rule) throw new T.Refusal(`card ${card} has no rule Always could keep: allow it once or deny it`);
   // The HUD sends the rule the card showed; a Codex agent can rewrite its own thread, rows included.

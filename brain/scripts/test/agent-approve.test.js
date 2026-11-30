@@ -214,6 +214,8 @@ test('always takes --rule, which must be the rule the request holds: a different
   }
   assert.equal(fs.existsSync(path.join(w.ctl(), 'allow.json')), false);
   assert.equal((await cli(w, ['decide', 'assistant', a.card, 'allow', '--rule', 'Bash(git status --short)'])).code, 2, '--rule goes with always only');
+  assert.equal((await cli(w, ['decide', 'assistant', a.card, 'allow', '--expect', 'a'.repeat(64)])).code, 2, '--expect goes with an instructions card only (fix round 1, R2)');
+  assert.equal(a.state.settled, false);
   const r = await cli(w, ['decide', 'assistant', a.card, 'always', '--rule', 'Bash(git status --short)']);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /Bash\(git status --short\) is in assistant's allow list/);

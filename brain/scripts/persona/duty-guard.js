@@ -30,7 +30,8 @@
  * Every snapshot and check holds the guard folder's lock (<config home>/agenticos-duty-guard.lock), and so does accept():
  * a write the user makes while duties run (agents-chat: `aos agent new` writes an agent file and seats it in a TEAM.md, an
  * approved instructions card rewrites an agent file) runs under it and is recorded in every live snapshot of the vault,
- * so no check restores it as if a duty had written it.
+ * so no check restores it as if a duty had written it. A path a running duty has already changed refuses the whole write
+ * instead, so the user's write never builds on, or keeps, a duty's change.
  *
  * The write scope (D5) is DEFAULT_WRITES, the duty's DUTY_WRITES (--duty) and a routine's `writes:` entries
  * (PERSONA_WRITES). An entry that is the vault, holds or sits in a guarded or executable area, or has a dot-segment is
@@ -512,10 +513,19 @@ function recordEntry(fromRoot, toRoot, rel, hash) {
   if (hash) copyEntry(fromRoot, toRoot, rel);
 }
 
-/** One live snapshot takes the current state of `paths` as its own: a guarded vault file, or an instruction file under one
- *  of its host roots. → whether the manifest changed. */
-function adopt(manifest, dir, vault, paths) {
-  let changed = false;
+/** `abs` as a message names it: under the home folder as ~/…, else as it is. */
+function shown(abs) {
+  const r = relUnder(abs, require('os').homedir());
+  return r === null ? path.resolve(abs) : `~/${r}`;
+}
+
+/**
+ * The paths in one live snapshot's scope, each { show, now, was, record() }: a guarded vault file (vault-relative, as the
+ * manifest keys it) or one the manifest holds, or an instruction file under one of its host roots. `now` and `was` are the
+ * path's state on disk and in the manifest (undefined: absent); record() makes `now` the snapshot's own.
+ */
+function scoped(manifest, dir, vault, paths) {
+  const out = [];
   let guarded = null;
   const vaults = [path.resolve(vault)];
   try { vaults.push(fs.realpathSync(vault)); } catch { /* not there */ }
@@ -525,43 +535,57 @@ function adopt(manifest, dir, vault, paths) {
       guarded = guarded || listGuarded(vault);
       const files = manifest.files || (manifest.files = {});
       if (!(rel in guarded) && !(rel in files)) continue;
-      if (guarded[rel]) files[rel] = guarded[rel]; else delete files[rel];
-      recordEntry(vault, path.join(dir, 'files'), rel, guarded[rel]);
-      changed = true;
+      const now = guarded[rel];
+      out.push({ show: rel, now, was: files[rel], record() { if (now) files[rel] = now; else delete files[rel]; recordEntry(vault, path.join(dir, 'files'), rel, now); } });
       continue;
     }
     for (const spec of manifest.hostRoots || []) {
       const r = relUnder(abs, spec.real) ?? relUnder(abs, spec.alias);
       if (r === null) continue;
-      const now = listHostInstructions(spec.real, spec.kind);
+      const now = listHostInstructions(spec.real, spec.kind)[r];
       const key = `${spec.id}/${r}`;
       const hostFiles = manifest.hostFiles || (manifest.hostFiles = {});
-      if (!(r in now) && !(key in hostFiles)) continue;
-      if (now[r]) hostFiles[key] = now[r]; else delete hostFiles[key];
-      recordEntry(spec.real, path.join(dir, 'host-files', spec.id), r, now[r]);
-      changed = true;
+      if (now === undefined && !(key in hostFiles)) continue;
+      out.push({ show: shown(abs), now, was: hostFiles[key], record() { if (now) hostFiles[key] = now; else delete hostFiles[key]; recordEntry(spec.real, path.join(dir, 'host-files', spec.id), r, now); } });
     }
   }
-  return changed;
+  return out;
+}
+
+/** The live snapshots of `vault` under `root`: [{ dir, manifest }]. */
+function liveSnapshots(root, vault) {
+  let slugs = [];
+  try { slugs = fs.readdirSync(root); } catch { return []; }
+  const out = [];
+  for (const slug of slugs) {
+    const dir = path.join(root, slug);
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { continue; }
+    if (sameVault(manifest.vault, vault)) out.push({ dir, manifest });
+  }
+  return out;
 }
 
 /**
- * A write the user makes while duties may be running (see the module comment): under the guard lock, write() runs, then
- * every live snapshot of `vault` in <home>/agenticos-duty-guard/ records the current state of exactly `paths` (absolute),
- * so its check keeps them; what a duty writes anywhere else is restored as before. → write()'s result.
+ * A write the user makes while duties may be running (see the module comment). Under the guard lock: every path of
+ * `paths` (absolute) in a live snapshot's scope must still be as that snapshot recorded it (absent as absent), else
+ * nothing runs and a teams.js Refusal says which path a running duty changed; then write() runs, and every live snapshot
+ * of `vault` in <home>/agenticos-duty-guard/ records the new state of exactly those paths, so its check keeps them. What a
+ * duty writes anywhere else is restored as before. → write()'s result.
  */
 function accept({ vault, home = configHome(), paths = [] }, write) {
   const root = path.join(home, 'agenticos-duty-guard');
   return withGuardLock(root, () => {
+    const live = liveSnapshots(root, vault);
+    for (const { dir, manifest } of live) {
+      const moved = scoped(manifest, dir, vault, paths).find((e) => e.now !== e.was);
+      if (moved) throw new (require('../lib/teams.js').Refusal)(`A running duty changed ${moved.show}; try again when it ends.`);
+    }
     const out = write();
-    let slugs = [];
-    try { slugs = fs.readdirSync(root); } catch { return out; }
-    for (const slug of slugs) {
-      const dir = path.join(root, slug);
-      let manifest;
-      try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { continue; }
-      if (!sameVault(manifest.vault, vault)) continue;
-      if (adopt(manifest, dir, vault, paths)) require('../lib/fsx.js').writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+    for (const { dir, manifest } of live) {
+      const entries = scoped(manifest, dir, vault, paths);
+      for (const e of entries) e.record();
+      if (entries.length) require('../lib/fsx.js').writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     }
     return out;
   });

@@ -1041,6 +1041,8 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["send", "assistant", "--", `Two lines:${LF}- one${LF}- two`], ["send", "persona", "--", "--not a flag"], ["send", "assistant", "--", "x".repeat(8000)],
     ["decide", "assistant", "c_abc123", "allow"], ["decide", "persona", "c_mi3k0a1b2c3d", "deny"],
     ["decide", "assistant", "c_abc123", "always", "--rule", "Bash(git status --short)"], ["decide", "assistant", "c_abc123", "always", "--rule", "mcp__mail__search"],
+    // an instructions card's Allow names the SHA-256 of the text it showed (fix round 1, R2)
+    ["decide", "assistant", "c_abc123", "allow", "--expect", "0f".repeat(32)],
     ["set", "assistant", "--workdirs", "persona/assistant"], ["set", "assistant", "--workdirs", "notes/reading list,persona/assistant/drafts"], ["set", "assistant", "--workdirs", ""],
     ["stop", "assistant"],
     ["new", "penny", "--name", "Penny", "--host", "codex"], ["new", "penny", "--name", "Penny Lane"],
@@ -1063,6 +1065,10 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["decide", "assistant", "c_abc123", "maybe"], ["decide", "assistant", "c_abc123", "always"], ["decide", "assistant", "c_abc123", "allow", "--rule", "Read"],
     ["decide", "assistant", "c_abc123", "always", "--rule", `Bash(ls${LF}rm -rf x)`], ["decide", "assistant", "c_abc123", "always", "--rule", "-x"],
     ["decide", "assistant", "../../x", "allow"], ["decide", "assistant", "c_ABC123", "allow"], ["decide", "assistant", "c_abc", "allow"], ["decide", "assistant", `c_${"a".repeat(33)}`, "allow"],
+    ["decide", "assistant", "c_abc123", "allow", "--expect", "0F".repeat(32)], ["decide", "assistant", "c_abc123", "allow", "--expect", "0".repeat(63)],
+    ["decide", "assistant", "c_abc123", "allow", "--expect", "0".repeat(65)], ["decide", "assistant", "c_abc123", "deny", "--expect", "0f".repeat(32)],
+    ["decide", "assistant", "c_abc123", "always", "--rule", "Read", "--expect", "0f".repeat(32)], ["decide", "assistant", "c_abc123", "allow", "--expect"],
+    ["decide", "assistant", "c_abc123", "--expect", "0f".repeat(32), "allow"],
     // set: vault-relative folders, comma-separated, no .. and no leading / or ~
     ["set", "assistant", "--workdirs", "../x"], ["set", "assistant", "--workdirs", "notes/../../x"], ["set", "assistant", "--workdirs", "notes,.."], ["set", "assistant", "--workdirs", "/abs/x"],
     ["set", "assistant", "--workdirs", "~/x"], ["set", "assistant", "--workdirs", "notes,/abs"], ["set", "assistant", "--workdirs", `notes${LF}x`], ["set", "assistant", "--workdirs", "notes,,x"],

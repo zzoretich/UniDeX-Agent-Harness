@@ -109,13 +109,15 @@ const MCP_CMD = /[^\s\0-][^\0\n\r\u2028\u2029]{0,1023}/;
 const MCP_ARG = /[^\0\n\r\u2028\u2029]{1,1024}/;
 // The Agents chat's values (spec 2026-11-29-agents-chat §4.7; agent.js and lib/agent-run.js, lib/agent-approve.js check each
 // again). An agent id as lib/teams.js AGENT_RE takes it; a message, one argument after `--`, which agent.js never reads as a
-// flag; a card id as lib/agent-approve.js mints it; the rule an Always card shows (agent-approve.js RULE_RE, on one line); a
+// flag; a card id as lib/agent-approve.js mints it; the rule an Always card shows (agent-approve.js RULE_RE, on one line); the
+// lowercase hex SHA-256 of the text an instructions card shows, which its Allow names (agent-approve.js textHash); a
 // note's slug and status (agent-run.js SLUG_RE, STATUS_RE); and a working-folder list: vault-relative folders,
 // comma-separated, none led by "/", "~" or "-", no "." or ".." segment, no comma, NUL or line break in a name (empty clears).
 const AGENT = /[A-Za-z0-9][A-Za-z0-9._-]{0,80}/;
 const MSG = /[\s\S]{1,8000}/;
 const CARD = /c_[a-z0-9]{6,32}/;
 const RULE = /[A-Za-z0-9_][A-Za-z0-9_-]{0,199}(?:\([^\0\n\r\u2028\u2029]*\))?/;
+const HEX64 = /[0-9a-f]{64}/;
 const NOTE_SLUG = /[A-Za-z0-9][A-Za-z0-9._-]{0,80}/;
 const NOTE_STATUS = /[a-z][a-z-]{0,30}/;
 const WORKDIR = String.raw`(?![~-])(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+(?:/(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+)*`;
@@ -510,6 +512,9 @@ export const SURFACES: readonly Surface[] = [
       { script: "agent.js", args: argv("decide", AGENT, CARD, /allow|deny/) },
       // Always names the rule the card showed: the runtime refuses it unless it is the rule the request holds.
       { script: "agent.js", args: argv("decide", AGENT, CARD, "always", "--rule", RULE) },
+      // An instructions card's Allow names the SHA-256 of the text the page rendered: the runtime refuses it unless that is
+      // the text the request holds, since an agent can rewrite the row the page shows.
+      { script: "agent.js", args: argv("decide", AGENT, CARD, "allow", "--expect", HEX64) },
       { script: "agent.js", args: argv("set", AGENT, "--workdirs", REL_LIST) },
       { script: "agent.js", args: argv("stop", AGENT) },
       { script: "agent.js", args: argv("new", AGENT, "--name", NAME) },

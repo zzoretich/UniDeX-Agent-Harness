@@ -9,9 +9,11 @@
  *        append the input row and start the agent's background worker, or queue it behind the running turn
  *   decide <id> <card> allow|deny
  *   decide <id> <card> always --rule <the rule the card shows>
+ *   decide <id> <card> allow --expect <sha256 of the text the card shows>
  *        answer a card in <id>'s chat (the Agents tab's buttons): an approval card's waiting turn goes on or is denied, and
  *        always keeps the card's rule in the agent's allow list when it is the rule the request holds; an instructions
- *        card's allow writes the agent's instructions and its next turn starts a new session (lib/agent-approve.js).
+ *        card's allow, when the text shown is the text requested, writes the agent's instructions and its next turn starts
+ *        a new session (lib/agent-approve.js).
  *        Refused headless, so no agent answers its own card
  *   new <id> --name <text> [--host claude|codex]
  *        make an agent: its agent file on that host (else the configured default) with a stub that asks for its job, seated
@@ -34,6 +36,7 @@ const AR = require('./lib/agent-run.js');
 const USAGE = `usage: aos agent send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
        aos agent decide <id> <card> allow|deny
        aos agent decide <id> <card> always --rule <rule>
+       aos agent decide <id> <card> allow --expect <sha256>
        aos agent new <id> --name <text> [--host claude|codex]
        aos agent set <id> --workdirs <a,b>
        aos agent attach <id>
@@ -42,7 +45,7 @@ const USAGE = `usage: aos agent send <id> [--from user|agent:<id>|routine:<slug>
        aos agent note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
 `;
 const BOOL = new Set(['json']);
-const VALUE = new Set(['from', 'ref', 'kind', 'slug', 'status', 'worker', 'rule', 'name', 'host', 'workdirs']);
+const VALUE = new Set(['from', 'ref', 'kind', 'slug', 'status', 'worker', 'rule', 'expect', 'name', 'host', 'workdirs']);
 
 /** { flags, positional, text }: `text` is everything after the first `--`, joined (null when there is no `--`). */
 function parseArgs(argv) {
@@ -97,7 +100,7 @@ async function main(argv, {
       case 'decide': {
         needId();
         if (!card || !choice) throw new T.UsageError('decide needs <id> <card> allow|always|deny');
-        const r = require('./lib/agent-approve.js').decide(v, id, card, choice, { env, rule: flags.rule, ...(cfg ? { cfg } : {}) });
+        const r = require('./lib/agent-approve.js').decide(v, id, card, choice, { env, rule: flags.rule, expect: flags.expect, ...(cfg ? { cfg } : {}) });
         if (r.type === 'instructions') {
           if (choice === 'deny') say(`denied ${card}`);
           else if (r.applied) say(`allowed ${card}: ${r.target}'s instructions are written (${r.hosts.join(', ')}), and its next turn starts a new session`);

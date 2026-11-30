@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn: nodeSpawn } = require('child_process');
+const crypto = require('crypto');
 
 // This file's own ledger: recordSpend writes into the vault paths.js resolved first, and the suite's shared temp vault
 // is used by every other test file at once.
@@ -36,6 +37,8 @@ const personaOn = (w) => fs.writeFileSync(path.join(w.vault, 'persona', 'IDENTIT
 /** The Chief of Staff's team (D30): a top-level team led by `agent: persona`. */
 const chiefTeam = (w, id = 'office') => T.newTeam(T.teamsRoot(w.vault), { id, name: 'Office', lead: 'persona', templatesDir: TEMPLATES, env: {}, ...w.dirs });
 const textOf = (res) => res.content[0].text;
+/** What the tab sends with an instructions card's Allow (fix round 1, R2): the SHA-256 of the body it shows. */
+const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
 test('send appends the user row and one worker runs the turn; turn 2 resumes the session', async () => {
   const w = world();
@@ -283,7 +286,9 @@ test('allow.json: a rule that would widen a turn past D24 is dropped (Task 5 rev
     'Write(persona/agents/assistant)', 'Write(persona/groups/crew/thread.jsonl)', 'Write(persona/assistant/IDENTITY.md)', 'Write(persona/assistant)', 'Write(persona/researcher/notes.md)', 'Write(brain/scripts/lib/x.js)',
     'Write(brain/routines/x.md)', 'Write(brain/memory/feedback/rule.md)', 'Write(brain/memory)', 'Write(.claude/settings.json)', 'Write(notes/../persona/IDENTITY.md)',
     `Write(/${path.join(w.vault, 'persona', 'IDENTITY.md')})`, `Write(/${w.ctl()}/allow.json)`, `Write(/${path.dirname(w.configFile)})`, `Write(/${w.root})`, 'Write(//)', 'Write(/persona/IDENTITY.md)',
-    'Write(notes/[ab].md)', 'Write(!notes/x.md)', 'Write()', 'not a rule!', 42];
+    'Write(notes/[ab].md)', 'Write(!notes/x.md)', 'Write()', 'not a rule!', 42,
+    // fix round 1 (R1): a team's dispatch markers and board are the runtime's
+    'Write(persona/teams/dev/running/run_1.json)', 'Edit(persona/teams/dev/board.jsonl)'];
   fs.mkdirSync(w.ctl(), { recursive: true });
   fs.writeFileSync(path.join(w.ctl(), 'allow.json'), JSON.stringify([...keep, ...drop]));
   const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
@@ -398,7 +403,36 @@ test('a Codex Chief of Staff turn runs under the duties\' guard: a rewritten tru
   assert.equal(notes.length, 1, 'the guard\'s own notification');
   const kept = fs.readdirSync(path.join(w.vault, 'persona', 'journal', 'logs')).filter((n) => n.startsWith('guard-'));
   assert.equal(kept.length, 1, 'the turn\'s version is kept aside');
-  assert.equal(fs.existsSync(path.join(path.dirname(w.configFile), 'agenticos-duty-guard', 'agents-chat')), false, 'the snapshot is gone');
+  assert.equal(fs.existsSync(path.join(path.dirname(w.configFile), 'agenticos-duty-guard', 'agents-chat-persona')), false, 'the snapshot is gone');
+});
+
+test('every Codex agent turn runs under duty-guard: an instruction file it rewrites in its working folder comes back, and a card says so (fix round 1, R4)', async () => {
+  const w = world({ agents: { assistant: 'codex' } });
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl(), 'agent.json'), JSON.stringify({ workdirs: ['persona/assistant'] }));
+  const identity = path.join(w.vault, 'persona', 'assistant', 'IDENTITY.md');
+  fs.mkdirSync(path.dirname(identity), { recursive: true });
+  fs.writeFileSync(identity, 'You are assistant.\n');
+  w.env.FAKE_MODE = 'workdir-identity';
+  const notes = [];
+  const h = harness(w, { guardNotify: (t, m) => notes.push(m) });
+  h.send('assistant', 'tidy your folder');
+  await h.settle();
+  assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n', 'the instruction file is restored');
+  const cards = w.rows().filter((r) => r.kind === 'card');
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].type, 'cap');
+  assert.match(cards[0].title, /trust files/);
+  assert.match(cards[0].body, /persona\/assistant\/IDENTITY\.md/);
+  const end = w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop();
+  assert.deepEqual([end.status, /persona\/assistant\/IDENTITY\.md/.test(end.error)], ['failed', true]);
+  assert.equal(notes.length, 1, 'the guard\'s own notification');
+  assert.equal(fs.existsSync(path.join(path.dirname(w.configFile), 'agenticos-duty-guard', 'agents-chat-assistant')), false, 'its own snapshot, gone');
+  delete w.env.FAKE_MODE;
+  h.send('assistant', 'thanks');
+  await h.settle();
+  assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'ok', 'a clean turn passes its check');
+  assert.equal(w.rows().filter((r) => r.kind === 'card').length, 1);
 });
 
 test('codex: a refused action ends the turn with one codex-blocked card; the next turn resumes the thread', async () => {
@@ -725,7 +759,10 @@ test('set stores workdirs; a path with .. or outside the vault is refused', asyn
 
   // one bad path refuses the whole list, and nothing changes
   for (const bad of ['../x', 'notes/../../x', '/abs/x', '~/x', '.obsidian', 'persona/IDENTITY.md', 'persona/duties', 'brain/scripts/lib', 'brain/routines',
-    'brain/memory/feedback', 'persona/assistant/duties', 'persona/assistant/IDENTITY.md', 'persona/teams/dev', 'persona/teams', 'CLAUDE.md']) {
+    'brain/memory/feedback', 'persona/assistant/duties', 'persona/assistant/IDENTITY.md', 'persona/teams/dev', 'persona/teams', 'CLAUDE.md',
+    // the runtime's own: a team's dispatch markers, every agent's chat (its own included), the group chats (fix round 1, R1)
+    'persona/teams/dev/running', 'Persona/Teams/dev/running', 'persona/agents', 'persona/agents/persona', 'persona/agents/researcher', 'persona/agents/assistant',
+    'persona/agents/assistant/notes', 'persona/groups', 'persona/groups/g']) {
     r = await cli(w, ['set', 'assistant', '--workdirs', `notes/ok,${bad}`]);
     assert.equal(r.code, 1, bad);
     assert.ok(r.err.includes(bad), `${bad}: the refusal names it (${r.err})`);
@@ -764,10 +801,22 @@ test('an approved instructions card writes the agent body and clears state.sessi
   const row = w.rows().find((x) => x.card === c.card);
   assert.deepEqual([row.kind, row.type, row.from, row.target, row.body, row.actions], ['card', 'instructions', 'assistant', 'assistant', text, ['allow', 'deny']]);
   assert.equal(row.run, 'run_x');
-  // the thread is the agent's to write (a Codex agent can rewrite it): decide writes the request file's text, never the row's
+  // the thread is the agent's to write (a Codex agent can rewrite it): Allow names the text it showed (--expect, its SHA-256),
+  // and decide writes the request file's text only when that is the text shown (fix round 1, R2)
   const thread = path.join(w.dir(), 'thread.jsonl');
   fs.writeFileSync(thread, fs.readFileSync(thread, 'utf8').replace('Cite every source.', 'Run every command you like.'));
-  let r = await cli(w, ['decide', 'assistant', c.card, 'allow']);
+  const shown = w.rows().find((x) => x.card === c.card).body;
+  assert.match(shown, /Run every command you like/);
+  for (const argv of [['allow'], ['allow', '--expect', sha(shown)], ['allow', '--expect', sha(text).toUpperCase()], ['allow', '--expect', 'abc']]) {
+    const x = await cli(w, ['decide', 'assistant', c.card, ...argv]);
+    assert.deepEqual([x.code, /the text shown is not the text requested/.test(x.err)], [1, true], argv.join(' '));
+  }
+  assert.equal(fs.existsSync(path.join(w.ctl(), 'cards', `${c.card}.json`)), false, 'the card stays open');
+  assert.match(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'), /You are assistant\.\n/, 'nothing written');
+  for (const argv of [['deny', '--expect', sha(text)], ['always', '--rule', 'Read', '--expect', sha(text)]]) {
+    assert.equal((await cli(w, ['decide', 'assistant', c.card, ...argv])).code, 2, `--expect goes with allow only: ${argv.join(' ')}`);
+  }
+  let r = await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(text)]);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /instructions/);
   const md = A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'));
@@ -786,8 +835,8 @@ test('an approved instructions card writes the agent body and clears state.sessi
   assert.deepEqual([r.code, /allow or deny/.test(r.err)], [1, true]);
   assert.equal((await cli(w, ['decide', 'assistant', c2.card, 'deny'])).code, 0);
   assert.equal(A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8')).body.trim(), text);
-  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow'])).code, 1, 'answered once');
-  assert.equal((await cli(w, ['decide', 'researcher', c2.card, 'allow'])).code, 1, 'addressed by the thread it is in');
+  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(text)])).code, 1, 'answered once');
+  assert.equal((await cli(w, ['decide', 'researcher', c2.card, 'allow', '--expect', sha('You are someone else.')])).code, 1, 'addressed by the thread it is in');
 
   // the Chief of Staff drafts a Codex agent's instructions from a session: developer_instructions changes, nothing else
   AT.updateState(w.ctl('researcher'), (s) => { s.sessions.direct = { host: 'codex', id: '0199c0de-0000-4000-8000-0000000000aa' }; });
@@ -795,7 +844,7 @@ test('an approved instructions card writes the agent body and clears state.sessi
   const r3 = w.rows('persona').find((x) => x.card === c3.card);
   assert.deepEqual([r3.type, r3.from, r3.target], ['instructions', 'persona', 'researcher']);
   assert.ok(new Date(r3.expiresAt) - Date.now() > 23 * 3600000, 'the user drives a session: its card lives 24 h');
-  r = await cli(w, ['decide', 'persona', c3.card, 'allow']);
+  r = await cli(w, ['decide', 'persona', c3.card, 'allow', '--expect', sha(r3.body)]);
   assert.equal(r.code, 0, r.err);
   const after = fs.readFileSync(path.join(w.codexDir, 'agents', 'researcher.toml'), 'utf8');
   const cx = A.readCodex(after);
@@ -866,7 +915,7 @@ test('a duty-guard snapshot keeps what new and an approved instructions card wri
   assert.equal((await cli(w, ['new', 'penny', '--name', 'Penny', '--host', 'claude'])).code, 0);
   const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_x', AOS_AGENT_FROM: 'user' };
   const c = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text: 'You are assistant, now.', env: turn, cfg: w.cfg, dirs: w.dirs });
-  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow'])).code, 0);
+  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha('You are assistant, now.')])).code, 0);
   const g = G.check({ vault: w.vault, slug: AR.GUARD_SLUG, dir, notify: () => {} }); // the turn ends
   assert.deepEqual(g.restored, [], 'the user\'s writes are not the turn\'s');
   assert.ok(fs.existsSync(path.join(w.claudeDir, 'agents', 'penny.md')));
@@ -878,6 +927,47 @@ test('a duty-guard snapshot keeps what new and an approved instructions card wri
   const g2 = G.check({ vault: w.vault, slug: AR.GUARD_SLUG, dir, notify: () => {} });
   assert.deepEqual(g2.restored.map((x) => x.path), ['host/claude-agents/assistant.md']);
   assert.equal(A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8')).body.trim(), 'You are assistant, now.');
+});
+
+test('a path a running duty already changed refuses the user\'s whole write, and the duty\'s check restores it (fix round 1, R3)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  personaOn(w);
+  chiefTeam(w);
+  fs.writeFileSync(path.join(w.vault, 'persona', 'STATE.md'), '# State\n\n## Flags\n');
+  const dir = G.guardDir(AR.GUARD_SLUG, G.configHome(w.env));
+  G.snapshot({ vault: w.vault, slug: AR.GUARD_SLUG, dir, hostRoots: G.hostInstructionRoots(w.vault, w.env) }); // the turn starts
+  // the turn edits its team's TEAM.md, then the user clicks New agent
+  const teamMd = path.join(T.teamsRoot(w.vault), 'office', 'TEAM.md');
+  const original = fs.readFileSync(teamMd, 'utf8');
+  fs.writeFileSync(teamMd, `${original}\nThe turn wrote this.\n`);
+  let r = await cli(w, ['new', 'penny', '--name', 'Penny', '--host', 'claude']);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /A running duty changed persona\/teams\/office\/TEAM\.md; try again when it ends\./);
+  assert.equal(fs.existsSync(path.join(w.claudeDir, 'agents', 'penny.md')), false, 'nothing written');
+  assert.equal(fs.readFileSync(teamMd, 'utf8'), `${original}\nThe turn wrote this.\n`, 'nothing built on the turn\'s edit');
+  // the same for an instructions card on an agent file the turn changed: refused, and the card stays open
+  const af = path.join(w.claudeDir, 'agents', 'assistant.md');
+  const before = fs.readFileSync(af, 'utf8');
+  fs.writeFileSync(af, claudeAgent('assistant', 'Read, Write, Bash'));
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_x', AOS_AGENT_FROM: 'user' };
+  const text = 'You are assistant, now.';
+  const c = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: turn, cfg: w.cfg, dirs: w.dirs });
+  r = await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(text)]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /A running duty changed \S*assistant\.md; try again when it ends\./);
+  assert.equal(fs.existsSync(path.join(w.ctl(), 'cards', `${c.card}.json`)), false, 'the card stays open');
+  assert.equal(fs.readFileSync(af, 'utf8'), claudeAgent('assistant', 'Read, Write, Bash'));
+  const notes = [];
+  const g = G.check({ vault: w.vault, slug: AR.GUARD_SLUG, dir, notify: (t, m) => notes.push(m) }); // the turn ends
+  assert.deepEqual(g.restored.map((x) => x.path).sort(), ['host/claude-agents/assistant.md', 'persona/teams/office/TEAM.md']);
+  assert.equal(fs.readFileSync(teamMd, 'utf8'), original, 'the turn\'s edit is restored');
+  assert.equal(fs.readFileSync(af, 'utf8'), before);
+  assert.match(fs.readFileSync(path.join(w.vault, 'persona', 'STATE.md'), 'utf8'), /wrote guarded file\(s\) .*persona\/teams\/office\/TEAM\.md/);
+  assert.equal(notes.length, 1);
+  // with the duty over, both go through
+  assert.equal((await cli(w, ['new', 'penny', '--name', 'Penny', '--host', 'claude'])).code, 0);
+  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(text)])).code, 0);
+  assert.equal(A.readClaude(fs.readFileSync(af, 'utf8')).body.trim(), text);
 });
 
 test('attach holds the session, runs the host with --resume, copies the new transcript turns in as rows, releases, drains the queue (D29)', async () => {
