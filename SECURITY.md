@@ -360,15 +360,25 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   make, so the runtime's writers of guarded paths go through duty-guard's accept, as `new` and an instructions card do,
   and are the user's: `aos agents sync` and `aos skills sync` (the mirrors they write in the hosts' agent and skill
   folders; a mirror or a source a running turn changed refuses the whole sync, so a mirror never carries the turn's
-  change past its check), the skills `aos init` and `aos upgrade` generate in Codex's skill folder (direct mode), every
-  `TEAM.md` write (`aos team new`, `init`, `set`, `pause`, `member`), and the Proposals tab's approve, reject and undo
-  (the files and the ledger line). A headless caller (a duty or agent turn running one of these) is never the user: its
-  write is not recorded, so the check still restores it. Not routed, so a check that runs meanwhile still moves them aside (its folder keeps
-  them, `STATE.md` is flagged): feedback rules written by `/feedback`, the feedback-drafts review, the Brain hub's
-  memory edits, merges and fixes, and session-end extraction (many entry points, and extraction runs at session end, not
-  as a user command); `aos persona` setup and its interview (`IDENTITY.md`, `PLAYBOOK.md`, duties and routines, written
-  at setup); the `verified` and `regressed` lines `ledger.js verify` appends (a routine, not the user); the vault-root
-  instruction files setup seeds; and a hand edit outside these commands, as before.
+  change past its check), `aos agents reset` and `aos skills reset` (each mirror removed is recorded as absent; one a
+  running turn changed refuses the whole reset), the skills `aos init` and `aos upgrade` generate in Codex's skill
+  folder (direct mode), the Node path `aos upgrade` repairs in `persona/duties/` (a duty file a running duty changed is
+  skipped with a line saying so, and the next upgrade repairs it), every `TEAM.md` write (`aos team new`, `init`, `set`,
+  `pause`, `member`), and the Proposals tab's approve, reject and undo (the files and the ledger line; the app's main
+  process runs the runtime's own applier). The CLI writes in the config home it resolved for `agenticos.json`. A
+  headless caller (a duty or agent turn running one of these) is never the user: its write is not recorded, so the check
+  still restores it. Not routed, so a check that runs meanwhile still moves them aside (its folder keeps them, and
+  `STATE.md` is flagged):
+  - feedback rules written by `/feedback`, the feedback-drafts review, the Brain hub's memory edits, merges and fixes,
+    and session-end extraction (many entry points, and extraction runs at session end, not as a user command);
+  - the Workbench's own direct writes in the vault, which no `aos` command makes: the Files tab (a new file or folder, a
+    rename, move or duplicate, the links it rewrites, the Trash) and the note editor's saves, anywhere outside the
+    protected folders, and the Capture modal's memories (a feedback rule among them). They are hand edits made in the
+    app. The page cannot write the hosts' agent or skill folders at all: those are outside the vault;
+  - `aos persona` setup and its interview (`IDENTITY.md`, `PLAYBOOK.md`, duties and routines, written at setup);
+  - the `verified` and `regressed` lines `ledger.js verify` appends (a routine, not the user);
+  - the vault-root instruction files setup seeds;
+  - and a hand edit outside these commands, as before.
 
 ## The door
 

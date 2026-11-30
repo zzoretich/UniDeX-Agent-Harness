@@ -246,16 +246,28 @@ function staleDutyNodes(vault) {
  * deleted, and run-duty.sh's allowlist (built from $AOS_NODE, the schedule's Node) no longer matches the command in the
  * file — every duty fails as "Bash denied", with nothing to say why. Only that path changes: every other byte, the
  * owner's edits included, is kept, and a file without one is not written at all. Idempotent.
- * → [{ file, paths }] for the files rewritten (file vault-relative, paths the ones replaced).
+ * Each rewrite is the user's write through duty-guard's accept in the config home `home` (agenticos.json's folder): a duty
+ * or Codex turn running meanwhile keeps it, and a duty file one of them already changed is skipped, left for its check
+ * and the next upgrade.
+ * → [{ file, paths }] for the files rewritten (file vault-relative, paths the ones replaced), plus
+ *   { file, paths, skipped: true } for each one skipped.
  */
-function repairDutyNode({ vault, node }) {
+function repairDutyNode({ vault, node, home }) {
+  if (!home) throw new Error('repairDutyNode needs the config home (duty-guard\'s snapshots live there)');
   if (!node) return [];
+  const G = resolveModule('persona/duty-guard.js');
+  const { Refusal } = resolveModule('lib/teams.js');
   const done = [];
   for (const { file, abs, text } of dutyFiles(vault)) {
     const paths = cellarPathsIn(text).filter((p) => p !== node);
     if (!paths.length) continue;
-    writeAtomic(abs, replaceCellarPaths(text, node));
-    done.push({ file, paths });
+    try {
+      G.accept({ vault, home, paths: [abs] }, () => writeAtomic(abs, replaceCellarPaths(text, node)));
+      done.push({ file, paths });
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e;
+      done.push({ file, paths, skipped: true }); // a running duty changed it: never build on, or keep, its change
+    }
   }
   return done;
 }

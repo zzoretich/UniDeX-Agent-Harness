@@ -1395,10 +1395,10 @@ async function upgrade(flags) {
   let dutyNodeFixed = false;
   await act('put the recorded Node in persona/duties/ where a versioned Homebrew path is left', () => {
     const node = stableNode(cfg.node || process.execPath);
-    const fixed = require('./migrations.js').repairDutyNode({ vault, node });
-    dutyNodeFixed = fixed.length > 0;
+    const fixed = require('./migrations.js').repairDutyNode({ vault, node, home: path.dirname(configPath()) });
+    dutyNodeFixed = fixed.some((f) => !f.skipped);
     if (!fixed.length) { out.log('   none'); return; }
-    for (const f of fixed) out.log(`   ${f.file}: ${f.paths.join(', ')} → ${node}`);
+    for (const f of fixed) out.log(f.skipped ? `   ${f.file}: changed by a running duty; aos upgrade will repair it next time` : `   ${f.file}: ${f.paths.join(', ')} → ${node}`);
   });
   // Spec 2026-10-24-persona-learning-loop-design D13: a release's new Chief of Staff prompts arrive as proposals. The
   // guarded IDENTITY.md and duties/*.md are never rewritten here; each one that differs from the new render (with this

@@ -595,6 +595,34 @@ test('doctor warns on duty files that still name a Cellar node; upgrade rewrites
   assert.match(aos(sb, ['upgrade', '--no-obsidian', '--from-local', ROOT]).stdout, /^- put the recorded Node in persona\/duties\/ where a versioned Homebrew path is left\n   none\n/m, 'idempotent');
 });
 
+// Hardening fix round 1 (H1): the repair writes guarded duty files, so it goes through duty-guard's accept in the config
+// home. A duty file a running duty already changed is skipped with one line, the rest are repaired, and the upgrade
+// goes on with its exit status unchanged.
+test('upgrade skips a duty file a running duty changed, says so, and repairs the rest (H1)', () => {
+  const G = require('../brain/scripts/persona/duty-guard.js');
+  const sb = initialized();
+  const duties = path.join(sb.vault, 'persona', 'duties');
+  fs.mkdirSync(duties, { recursive: true });
+  const a = '/opt/homebrew/Cellar/node/25.1.0/bin/node';
+  const tick = `# Duty: tick (hourly)\n\n1. Run \`${a} ${sb.vault}/brain/scripts/persona/tick.js signals\`.\n`;
+  const reflect = `# Duty: reflect\n\n1. Run \`${a} ${sb.vault}/brain/scripts/persona/reflect.js inputs --days 28\`.\n`;
+  fs.writeFileSync(path.join(duties, 'tick.md'), tick);
+  fs.writeFileSync(path.join(duties, 'reflect.md'), reflect);
+  const dir = G.guardDir('sitrep', sb.cfg);
+  G.snapshot({ vault: sb.vault, slug: 'sitrep', dir }); // a duty runs (this test process is its owner)
+  fs.appendFileSync(path.join(duties, 'tick.md'), '2. And this, the duty wrote.\n');
+  const up = aos(sb, ['upgrade', '--no-obsidian', '--from-local', ROOT]);
+  assert.equal(up.status, 0, up.stderr + up.stdout);
+  const node = require('./node-path.js').stableNode(process.execPath);
+  assert.match(up.stdout, new RegExp(`^- put the recorded Node in persona/duties/ where a versioned Homebrew path is left\\n   persona/duties/reflect\\.md: ${reEsc(a)} → ${reEsc(node)}\\n   persona/duties/tick\\.md: changed by a running duty; aos upgrade will repair it next time$`, 'm'));
+  assert.equal(fs.readFileSync(path.join(duties, 'reflect.md'), 'utf8'), reflect.split(a).join(node));
+  // the duty ends: its check puts tick.md back and keeps the repair
+  const r = G.check({ vault: sb.vault, slug: 'sitrep', dir, notify: () => {} });
+  assert.ok(!r.restored.some((x) => x.path === 'persona/duties/reflect.md'), 'the repair is not blamed on the duty');
+  assert.equal(fs.readFileSync(path.join(duties, 'tick.md'), 'utf8'), tick);
+  assert.equal(fs.readFileSync(path.join(duties, 'reflect.md'), 'utf8'), reflect.split(a).join(node));
+});
+
 test('doctor warns when AOS_VAULT points at a directory that does not exist', () => {
   const sb = initialized();
   const bad = path.join(sb.dir, 'nope');

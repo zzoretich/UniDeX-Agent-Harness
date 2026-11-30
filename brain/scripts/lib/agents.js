@@ -334,13 +334,18 @@ function apply(actions) {
   return out;
 }
 
-/** apply() as the user's write (duty-guard accept, agents-chat A7): a duty or Codex turn running meanwhile keeps the
- *  mirrors its check would otherwise restore, and a mirror or a source one of them changed refuses the whole sync, so a
- *  mirror never carries a run's change past its check. No vault, no guard. */
-function applyAsUser(actions, { vault, env }) {
-  if (!vault || !actions.length) return apply(actions);
-  const paths = actions.flatMap((a) => (a.type === 'mirror' ? [a.file, a.source] : [a.file]));
-  return require('../persona/duty-guard.js').accept({ vault, env, paths }, () => apply(actions));
+/** fn() writing or removing `paths` in the hosts' agents folders as the user's write (duty-guard accept, agents-chat
+ *  A7): a duty or Codex turn running meanwhile keeps the result its check would otherwise restore, and a path one of them
+ *  changed refuses the whole write. No vault, no guard. */
+function asUserWrite({ vault, home, env }, paths, fn) {
+  if (!vault || !paths.length) return fn();
+  return require('../persona/duty-guard.js').accept({ vault, home, env, paths }, fn);
+}
+
+/** apply() as the user's write: a mirror's source is in the paths too, so a mirror never carries a run's change past its
+ *  check. */
+function applyAsUser(actions, { vault, home, env }) {
+  return asUserWrite({ vault, home, env }, actions.flatMap((a) => (a.type === 'mirror' ? [a.file, a.source] : [a.file])), () => apply(actions));
 }
 
 // ── cache ────────────────────────────────────────────────────────────────────
@@ -361,14 +366,14 @@ function writeCache(file, cache) {
 
 /**
  * Discover, plan, apply (unless dryRun), and write the cache (unless dryRun). Returns { cache, actions, result }.
- * opts: { vault, userCfg, env, roots, now, dryRun }.
+ * opts: { vault, home (the config home duty-guard writes under; default: env's), userCfg, env, roots, now, dryRun }.
  */
-function sync({ vault, userCfg = null, env = process.env, roots: r, now = new Date(), dryRun = false } = {}) {
+function sync({ vault, home, userCfg = null, env = process.env, roots: r, now = new Date(), dryRun = false } = {}) {
   const R = r || roots({ userCfg, env });
   const hosts = hostsOf(userCfg);
   const found = discover(R);
   const p = plan(found, { roots: R, config: agentsConfig({ vault, userCfg }), hosts });
-  const result = dryRun ? { written: [], removed: [], errors: [] } : applyAsUser(p.actions, { vault, env });
+  const result = dryRun ? { written: [], removed: [], errors: [] } : applyAsUser(p.actions, { vault, home, env });
   const failed = new Map(result.errors.map((e) => [e.id, e.message]));
   for (const row of p.rows) {
     if (!failed.has(row.id)) continue;
@@ -388,16 +393,14 @@ function sync({ vault, userCfg = null, env = process.env, roots: r, now = new Da
   return { cache, actions: p.actions, result };
 }
 
-/** Delete an edited mirror so the next sync writes it fresh (`aos agents reset <name>`). */
-function reset({ userCfg = null, env = process.env, roots: r, id }) {
+/** Delete an edited mirror so the next sync writes it fresh (`aos agents reset <name>`), as the user's write: with a
+ *  vault, the removal is recorded in every running duty's snapshot, and a mirror one of them changed refuses it whole. */
+function reset({ vault, home, userCfg = null, env = process.env, roots: r, id }) {
   const R = r || roots({ userCfg, env });
   const want = String(id || '').toLowerCase();
   const found = discover(R);
-  const removed = [];
-  for (const m of [...found.claude.mirrors, ...found.codex.mirrors]) {
-    if ((m.marker.meta.id || idOf(m)) === want && removeMirror(m.file, { force: true })) removed.push(m.file);
-  }
-  return removed;
+  const mine = [...found.claude.mirrors, ...found.codex.mirrors].filter((m) => (m.marker.meta.id || idOf(m)) === want);
+  return asUserWrite({ vault, home, env }, mine.map((m) => m.file), () => mine.filter((m) => removeMirror(m.file, { force: true })).map((m) => m.file));
 }
 
 /** True for a file a reader should skip: one of our mirrors (spec D8). */

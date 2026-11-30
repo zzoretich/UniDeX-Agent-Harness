@@ -67,7 +67,7 @@ function list(ctx, { io, json, all }) {
 }
 
 function sync(ctx, { io, json, dryRun }) {
-  const { cache, actions, result } = lib().sync({ vault: ctx.vault, userCfg: ctx.userCfg, roots: ctx.roots, now: ctx.now, dryRun });
+  const { cache, actions, result } = lib().sync({ vault: ctx.vault, home: ctx.home, userCfg: ctx.userCfg, roots: ctx.roots, now: ctx.now, dryRun });
   if (json) { io.log(JSON.stringify(dryRun ? { actions: actions.map(({ content, ...a }) => a), agents: cache.agents } : cache, null, 2)); return result.errors.length ? 1 : 0; }
   if (dryRun) {
     if (!actions.length) io.log('nothing to do');
@@ -106,7 +106,7 @@ function setExcluded(ctx, name, excluded, o) {
 function reset(ctx, name, o) {
   if (!name) throw new UsageError('aos agents reset <name>');
   const id = translate().codexName(name);
-  const removed = lib().reset({ userCfg: ctx.userCfg, roots: ctx.roots, id });
+  const removed = lib().reset({ vault: ctx.vault, home: ctx.home, userCfg: ctx.userCfg, roots: ctx.roots, id });
   if (!removed.length) { o.io.log(`no mirror named ${id}`); return 1; }
   for (const f of removed) o.io.log(`removed ${f}`);
   return sync(ctx, { io: o.io });

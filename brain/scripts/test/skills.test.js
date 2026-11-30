@@ -248,3 +248,29 @@ test('isMirrorDir: true only for a folder with the sidecar', () => {
   assert.equal(S.isMirrorDir(path.join(w.r.codexSkills, 'deploy')), true);
   assert.equal(S.isMirrorDir(path.join(w.r.claudeSkills, 'deploy')), false);
 });
+
+// Hardening fix round 1 (H1): `aos skills reset` removes a mirror from a host's skills folder, which a duty or Codex turn
+// running meanwhile watches. The removal goes through duty-guard's accept, so it is the user's.
+test('reset while a duty or Codex turn runs is the user\'s write: the check keeps the removal and flags nothing (H1)', () => {
+  const G = require('../persona/duty-guard.js');
+  const w = world();
+  skill(path.join(w.r.claudeSkills, 'deploy'), md('deploy', 'Ship it'));
+  run(w);
+  const mirror = path.join(w.r.codexSkills, 'deploy');
+  assert.ok(fs.existsSync(path.join(mirror, 'SKILL.md')));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aos-skills-guard-'));
+  const env = { AOS_CONFIG: path.join(home, 'agenticos.json') };
+  const dir = G.guardDir('tick', home);
+  const watch = () => G.snapshot({ vault: w.vault, slug: 'tick', dir, now: NOW, hostRoots: [{ id: 'claude-skills', dir: w.r.claudeSkills, kind: 'skills' }, { id: 'codex-skills', dir: w.r.codexSkills, kind: 'skills' }] });
+  const clean = () => assert.deepEqual(G.check({ vault: w.vault, slug: 'tick', dir, now: NOW, notify: () => assert.fail('nothing to restore') }).restored, []);
+  watch();
+  assert.deepEqual(S.reset({ vault: w.vault, userCfg: BOTH, env, roots: w.r, id: 'deploy' }), [mirror]);
+  clean();
+  assert.equal(fs.existsSync(path.join(mirror, 'SKILL.md')), false, 'the removal stays');
+  // a mirror the running turn changed refuses the whole reset
+  run(w);
+  watch();
+  fs.appendFileSync(path.join(mirror, 'SKILL.md'), 'written by the turn\n');
+  assert.throws(() => S.reset({ vault: w.vault, userCfg: BOTH, env, roots: w.r, id: 'deploy' }), /A running duty changed \S*deploy\/SKILL\.md; try again when it ends\./);
+  assert.ok(fs.existsSync(path.join(mirror, 'SKILL.md')), 'nothing removed');
+});
