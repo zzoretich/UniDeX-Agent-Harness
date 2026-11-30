@@ -152,4 +152,6 @@ test('bin/aos dispatches every hook and CLI name the manifests reference', () =>
   }
   // The two routine entrypoints the HUD and /routines reach by name: the runner (a runtime script) and the verb (cli/aos.js).
   assert.match(shim, /^\s*run-routine\) SCRIPT=routines\/run-routine\.js/m, 'bin/aos does not dispatch run-routine');
+  // The Agents chat's runner (spec 2026-11-29-agents-chat D10): the tab, routines and the agenticos tools reach it by name.
+  assert.match(shim, /^\s*agent\) SCRIPT=agent\.js/m, 'bin/aos does not route agent to agent.js');
 });

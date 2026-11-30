@@ -13,7 +13,8 @@
  *     session      { id }                                    the id that resumes the thread (claude session_id, codex thread_id)
  *     text         { text }                                  what the agent says
  *     tool         { id, name, toolKind, summary, filePath } toolKind ∈ edit | read | bash | mcp | other (transcript.js)
- *     tool_result  { id, ok, summary }
+ *     tool_result  { id, ok, summary, declined? }            declined: codex's automatic review refused the action (a
+ *                                                            command's summary is then the command; agents-chat D12)
  *     patch        { files: [{ path, change }] }             files a codex turn changed (claude edits are edit tools)
  *     plan         { items: [{ text, status }] }             the agent's to-do list, whole each time it changes: claude's
  *                                                            TodoWrite input, codex's todo_list item; status ∈ pending |
@@ -114,9 +115,11 @@ function mapCodex(ev, st, t, model) {
     if (item.type === 'command_execution') out.push({ t, kind: 'tool', id: item.id || null, name: 'shell', toolKind: 'bash', summary: summary(item.command), filePath: null });
     else if (item.type === 'mcp_tool_call') out.push({ t, kind: 'tool', id: item.id || null, name: `mcp__${item.server || 'mcp'}__${item.tool || 'call'}`, toolKind: 'mcp', summary: summary(item.arguments), filePath: null });
   } else if (ev.type === 'item.completed' && item) {
+    const declined = item.status === 'declined' ? { declined: true } : {};
     if (item.type === 'agent_message' && typeof item.text === 'string') out.push({ t, kind: 'text', text: item.text });
-    else if (item.type === 'command_execution') out.push({ t, kind: 'tool_result', id: item.id || null, ok: item.status === 'completed' && (item.exit_code === undefined || item.exit_code === 0), summary: summary(item.aggregated_output) });
-    else if (item.type === 'mcp_tool_call') out.push({ t, kind: 'tool_result', id: item.id || null, ok: item.status === 'completed' && !item.error, summary: summary(item.error ? item.error.message || item.error : item.result) });
+    else if (item.type === 'command_execution') out.push({ t, kind: 'tool_result', id: item.id || null, ok: item.status === 'completed' && (item.exit_code === undefined || item.exit_code === 0), summary: summary(declined.declined ? item.command : item.aggregated_output), ...declined });
+    else if (item.type === 'mcp_tool_call') out.push({ t, kind: 'tool_result', id: item.id || null, ok: item.status === 'completed' && !item.error, summary: summary(item.error ? item.error.message || item.error : item.result), ...declined });
+    else if (item.type === 'file_change' && declined.declined) out.push({ t, kind: 'tool_result', id: item.id || null, ok: false, summary: clip(`apply_patch ${(Array.isArray(item.changes) ? item.changes : []).map((c) => (c && c.path) || '').filter(Boolean).join(', ')}`), declined: true });
     else if (item.type === 'file_change' && Array.isArray(item.changes)) out.push({ t, kind: 'patch', files: item.changes.map((c) => ({ path: String((c && c.path) || ''), change: String((c && c.kind) || 'update') })) });
     else if (item.type === 'error' && item.message) out.push({ t, kind: 'error', message: String(item.message) });
   } else if (ev.type === 'turn.completed') {
