@@ -33,7 +33,9 @@
  *     Each turn: the daily cap (agents.perDayUsd over agent:* rows), the host (a disabled or missing one, or a saved
  *     session of the other host, is a `cap` card and no spawn), then the host with headlessEnv plus AOS_AGENT_ID,
  *     AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS and AOS_AGENT_FROM (the approve tool's card lifetime), and for Claude
- *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h). A row that cannot be
+ *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h) and
+ *     CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 (every Bash call starts at the vault root, where no agent writes, so an
+ *     exact Always rule never runs a file the agent wrote by its bare name, agent-approve.js). A row that cannot be
  *     written (a thread.jsonl swapped for a symlink) stops the host and fails the run; runs.jsonl, outside the vault,
  *     still records it. Rows: `run` start, `text`, `step` (a tool call or a Codex patch),
  *     one `codex-blocked` card when Codex's automatic review declined an action (D12), `run` end; the ledger row
@@ -523,7 +525,7 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
   const childEnv = {
     ...H.headlessEnv(env, { codexHome: who.home }),
     AOS_AGENT_ID: id, AOS_AGENT_RUN: run, AOS_AGENT_CHAIN: chain, AOS_AGENT_HOPS: String(Number(input.hops) || 0), AOS_AGENT_FROM: input.from || 'user',
-    ...(claude ? { MCP_TOOL_TIMEOUT: String(MCP_WAIT_MS) } : {}),
+    ...(claude ? { MCP_TOOL_TIMEOUT: String(MCP_WAIT_MS), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' } : {}),
   };
   const { createParser } = require('./session-events.js');
   const parser = createParser(who.host, { model: who.model });

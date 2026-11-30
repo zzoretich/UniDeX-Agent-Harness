@@ -30,7 +30,7 @@ const fs = require('fs');
 const args = process.argv.slice(2);
 const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i + 1]; };
 const e = process.env;
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT } }) + '\\n');
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR } }) + '\\n');
 const sid = at('--resume') || at('--session-id') || 'none';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 out({ type: 'system', subtype: 'init', session_id: sid });
@@ -181,8 +181,9 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
   assert.equal(flag(one.args, '--disallowedTools'), 'Edit(persona/agents/assistant/thread.jsonl),Write(persona/agents/assistant/thread.jsonl)');
   assert.equal(one.cwd, fs.realpathSync(w.vault), 'claude runs from the vault so relative allow rules resolve');
-  // MCP_TOOL_TIMEOUT: a user-started turn's approval card may wait its full 24 h (agents-chat D28), plus five minutes
-  assert.deepEqual(one.env, { headless: '1', id: 'assistant', run: rows[1].run, chain: 'assistant', hops: '0', from: 'user', mcpTimeout: String(24 * 3600000 + 5 * 60000) });
+  // MCP_TOOL_TIMEOUT: a user-started turn's approval card may wait its full 24 h (agents-chat D28), plus five minutes;
+  // CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: every Bash call starts at the vault root, where no agent writes
+  assert.deepEqual(one.env, { headless: '1', id: 'assistant', run: rows[1].run, chain: 'assistant', hops: '0', from: 'user', mcpTimeout: String(24 * 3600000 + 5 * 60000), keepCwd: '1' });
 
   h.send('assistant', 'and again');
   await h.settle();
@@ -374,7 +375,7 @@ test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos too
 test('allow.json: a rule that would widen a turn past D24 is dropped (Task 5 review); exact rules and bare MCP names stay', () => {
   const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
   const out = path.join(w.root, 'elsewhere', 'out.txt');
-  const keep = ['Bash(git status --short)', 'Bash(npm test)', 'Bash(git -C repo status)', 'mcp__mail__search', 'mcp__mail', 'Write(notes/today.md)', 'Edit(persona/agents/assistant/notes.md)',
+  const keep = ['Bash(git status --short)', 'Bash(sed -n p notes.txt)', 'mcp__mail__search', 'mcp__mail', 'Write(notes/today.md)', 'Edit(persona/agents/assistant/notes.md)',
     'Edit(persona/assistant/plan.md)', `Write(/${out})`, 'WebFetch'];
   const drop = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Bash(*)', 'Bash(:*)', 'Bash( * )', 'Bash(git log:*)', 'Bash(git diff --stat:*)',
     'Bash(python:*)', 'Bash(/bin/bash:*)', 'Bash(env:*)', 'Bash(python *)', 'Bash(* rm)', 'Write(~x/notes.md)',
@@ -384,6 +385,8 @@ test('allow.json: a rule that would widen a turn past D24 is dropped (Task 5 rev
     'Bash(node persona/agents/assistant/x.js)', 'Bash(./persona/agents/assistant/x.sh)', 'Bash(aos agent decide assistant c_abcdef allow)', 'Bash(cat agent.js)',
     'Bash(ls *)', 'Bash(FOO=1 ls)', `Bash(echo ${'a'.repeat(200)})`, 'Write(notes/*)', 'Write(notes/*.md)', 'Write(notes/?)', `Write(/${w.root}/LaunchAgents/*)`,
     'mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos__approve', 'mcp__plugin_agenticos_agenticos', 'mcp__agenticos',
+    // fix round 2: a bare name could run what the agent wrote: task runners, interpreters by pattern, script files, another folder
+    'Bash(npm test)', 'Bash(make)', 'Bash(pytest)', 'Bash(cargo run)', 'Bash(python3.12 x.py)', 'Bash(nodejs x.js)', 'Bash(awk -f x y)', 'Bash(git -C repo status)',
     'Write(**)', 'Edit(notes/**)', 'Write(*.md)', 'Write(todo.md)', 'Write(persona/IDENTITY.md)', 'Edit(persona/ledger.jsonl)', 'Write(persona/repos.json)', 'Edit(CLAUDE.md)',
     'Write(Persona/Identity.md)', 'Write(persona/agents/researcher/MEMORY.md)', 'Write(persona/agents/researcher)', 'Write(persona/agents/assistant/thread.jsonl)',
     'Write(persona/agents/assistant)', 'Write(persona/groups/crew/thread.jsonl)', 'Write(persona/assistant/IDENTITY.md)', 'Write(persona/assistant)', 'Write(persona/researcher/notes.md)', 'Write(brain/scripts/lib/x.js)',

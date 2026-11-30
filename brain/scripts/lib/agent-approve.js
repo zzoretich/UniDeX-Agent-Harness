@@ -22,9 +22,10 @@
  *     `from` is the turn's input (AOS_AGENT_FROM): a user-started turn's card lives 24 h, any other's (a routine's, a
  *     handoff's, or one that does not say) agents.cardTtlMin minutes (D28). `now` is the clock (a function, or ms),
  *     `started` the card's start (now by default). On expiry it answers the card itself and appends a decision row. The
- *     card's body is the whole call as shown (shown(): whitespace runs collapsed, control and bidi characters dropped); a
- *     call whose shown form passes BODY_MAX is denied with no card, as too long to review. A call to approve itself is
- *     denied.
+ *     card's body is the whole call as shown (shown(): runs of spaces and tabs collapsed, each line break shown as ⏎,
+ *     control and bidi characters dropped); a call whose shown body passes BODY_MAX is denied with no card, as too long to
+ *     review. A Bash call's description (the model's words) goes in the row's `detail`, shown the same way and cut at
+ *     DETAIL_MAX, never in the body. A call to approve itself is denied.
  *   decide(vault, id, card, choice, { env, now, cfg })  →  { card, choice, rule, kept, why, warning }. Throws T.Refusal
  *     headless (AOS_HEADLESS=1), for an unknown card, an answered one, an expired one, and `always` on a card with no rule
  *     (the card stays open); T.UsageError for a bad card id or choice. `always` keeps the request's rule in allow.json when
@@ -50,9 +51,13 @@
  *     config folder, or a folder holding the vault. A bare MCP tool name is fine.
  *   commandRefusal(command)  →  why a Bash command may not become an exact rule, or null: longer than BASH_MAX; a shell
  *     operator, expansion or wildcard (; & | < > $ ` * ? or a newline: Claude reads * in a Bash rule as a pattern); the
- *     rule-syntax characters above; a word naming a path (a script the agent may be able to rewrite); a leading variable
- *     assignment; a first word that runs whatever follows it (RUNNERS: a shell, env, sudo, an interpreter), or aos; a word
- *     naming agent.js; or what duty-guard's DROP_BASH drops (git log/diff/show write with --output).
+ *     rule-syntax characters above; a word naming a path (a script the agent may be able to rewrite); a -C, --git-dir or
+ *     --work-tree word (it runs in another folder); a leading variable assignment; a first word that runs whatever follows
+ *     it (RUNNERS: a shell, env, sudo; INTERPRETER: python3.12, nodejs, tsx, Rscript, java and the like), a task runner
+ *     that runs the folder's own files (TASK_RUNNERS: npm, make, cargo, pytest, uv, go and the like), awk or sed with a
+ *     script file (-f), or aos; a word naming agent.js; or what duty-guard's DROP_BASH drops (git log/diff/show write with
+ *     --output). Every agent Bash call starts at the vault root (agent-run.js sets CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR),
+ *     where no agent writes, so a bare name never resolves to a file the agent wrote.
  */
 const fs = require('fs');
 const os = require('os');
@@ -71,6 +76,8 @@ const USER_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TTL_MIN = 30;
 /** The longest call a card shows (shown()); a longer one is denied unreviewed. */
 const BODY_MAX = 2000;
+/** Where a card cuts the model's own description of a Bash call (`detail`). */
+const DETAIL_MAX = 300;
 /** The longest command an exact Bash rule keeps. */
 const BASH_MAX = 200;
 /** The tools that write one file, and the input field that names it. */
@@ -87,6 +94,12 @@ const GLOB = /[*?[]/;
 const RUNNERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh', 'env', 'sudo', 'doas', 'su', 'xargs', 'eval', 'exec', 'command',
   'builtin', 'nohup', 'nice', 'time', 'timeout', 'watch', 'parallel', 'ssh', 'python', 'python3', 'node', 'deno', 'bun', 'perl', 'ruby', 'php', 'lua',
   'osascript', 'pwsh', 'source', '.', 'npx', 'bunx', 'uvx', 'pipx', 'busybox']);
+/** Interpreters, matched by name with any version suffix: they run whatever script or code they are given. */
+const INTERPRETER = /^(python[\d.]*|pythonw|ipython[\d.]*|pypy[\d.]*|node[\d.]*|nodejs|tsx|ts-node|deno|bun|ruby[\d.]*|perl[\d.]*|php[\d.]*|lua[\d.]*|luajit|rscript|tclsh[\d.]*|wish[\d.]*|swift|osascript|java|dotnet)$/;
+/** Task runners that run the folder's own files (package.json scripts, a Makefile, tests, a build). */
+const TASK_RUNNERS = new Set(['npm', 'yarn', 'pnpm', 'make', 'gmake', 'cargo', 'pytest', 'uv', 'go', 'gradle', 'mvn', 'rake', 'just', 'task']);
+/** Text tools that run a script file given with -f (or --file). */
+const SCRIPT_FILE_TOOLS = new Set(['awk', 'gawk', 'mawk', 'nawk', 'sed', 'gsed']);
 /** The approve tool as each host names it, and the server-wide rules that would hold it: never keepable, never approved. */
 const SELF_TOOLS = ['mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos__approve'];
 const SELF_SERVERS = ['mcp__plugin_agenticos_agenticos', 'mcp__agenticos'];
@@ -246,8 +259,11 @@ function commandRefusal(command) {
   const words = c.split(/\s+/);
   const first = words[0].toLowerCase(); // APFS finds BASH as bash
   if (words.some((w) => w.includes('/'))) return 'it names a path (a script or program the agent may be able to rewrite)';
+  if (words.some((w) => w === '-C' || /^--(git-dir|work-tree)\b/.test(w))) return 'it runs in another folder (-C, --git-dir, --work-tree)';
   if (first.includes('=')) return 'it starts with a variable assignment';
-  if (RUNNERS.has(first)) return `${words[0]} runs whatever follows it`;
+  if (RUNNERS.has(first) || INTERPRETER.test(first)) return `${words[0]} runs whatever follows it`;
+  if (TASK_RUNNERS.has(first)) return `${words[0]} runs the folder's own files (scripts, a Makefile, tests)`;
+  if (SCRIPT_FILE_TOOLS.has(first) && words.slice(1).some((w) => /^-[A-Za-z]*f/.test(w) || w.startsWith('--file'))) return `${words[0]} -f runs a script file`;
   if (first === 'aos') return 'aos runs the runtime itself';
   if (words.some((w) => /agent\.js/i.test(w))) return 'it names agent.js, the runtime\'s agent runner';
   if (require('../persona/duty-guard.js').DROP_BASH.test(`Bash(${words.join(' ').toLowerCase()})`)) return 'git log, diff and show can write files (--output)';
@@ -374,18 +390,25 @@ function keepRule(id, rule, env) {
 
 // ── asking and answering ──
 
-/** Text as a card shows it: every run of whitespace one space, then control and bidi characters dropped, so nothing in
- *  the call hides behind blank lines or reordered text. */
+/** Text as a card shows it: every line break (\r\n, \r, \n, U+0085, U+2028, U+2029) is ⏎, so command breaks stay
+ *  visible; each run of other whitespace is one space; control and bidi characters are dropped, so nothing hides behind
+ *  blank space or reordered text. Each line break counts, so a call padded with blank lines grows past BODY_MAX. */
 function shown(text) {
-  return String(text).replace(/\s+/g, ' ').replace(INVISIBLE, '').replace(/ {2,}/g, ' ').trim();
+  return String(text)
+    .replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/\n/g, ' ⏎ ')
+    .replace(INVISIBLE, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
 }
 
-/** The card's body: the whole call, shown. Bash: the command (and its description); a file tool: the path and how much
- *  new text it writes; any other tool: its input as JSON. The caller denies a body longer than BODY_MAX. */
+/** The card's body: the whole call, shown. Bash: the command; a file tool: the path and how much new text it writes;
+ *  any other tool: its input as JSON. The caller denies a body longer than BODY_MAX. */
 function summary(toolName, input, vault) {
   const s = (v) => (typeof v === 'string' ? v : '');
   let text;
-  if (toolName === 'Bash') text = [s(input.command), s(input.description)].filter(Boolean).join(' — ');
+  if (toolName === 'Bash') text = s(input.command);
   else if (own(FILE_TOOLS, toolName)) {
     const p = s(input[FILE_TOOLS[toolName]]);
     const rel = p && !p.includes('\0') ? vaultRelOf(path.resolve(vault, p), vault) : null;
@@ -421,6 +444,8 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   const inp = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const body = summary(tool, inp, vault);
   if (body.length > BODY_MAX) return deny(`This ${tool} call is too long to review in a card; split it into smaller steps.`);
+  const said = tool === 'Bash' && typeof inp.description === 'string' ? shown(inp.description) : '';
+  const detail = said ? (said.length > DETAIL_MAX ? `${said.slice(0, DETAIL_MAX - 1)}…` : said) : null;
   const turnFrom = typeof from === 'string' && AR.FROM_RE.test(from) ? from : null;
   const t0 = toMs(started, clock(now));
   const expiresAt = t0 + cardTtlMs(turnFrom, cfg || defaultConfig());
@@ -440,7 +465,7 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   }
   try {
     AT.appendRow(AT.threadDir(vault, id), {
-      kind: 'card', type: 'approval', id: card, card, from: id, run: req.run, title: `${label(id)} wants to use ${tool}`, body,
+      kind: 'card', type: 'approval', id: card, card, from: id, run: req.run, title: `${label(id)} wants to use ${tool}`, body, detail,
       tool, rule, actions: rule ? CHOICES : ['allow', 'deny'], expiresAt: req.expiresAt,
     });
   } catch (e) {
@@ -525,5 +550,5 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg } = {}) {
 
 module.exports = {
   requestApproval, decide, expireCards, moveOn, ruleFor, ruleRefusal, commandRefusal, readAllow, cardTtlMs, cardsDir, shown,
-  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, BODY_MAX, SELF_TOOLS,
+  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, BODY_MAX, DETAIL_MAX, SELF_TOOLS,
 };
