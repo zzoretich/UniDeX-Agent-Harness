@@ -19,16 +19,18 @@
  *     every writing tool (no tools: line → Read, Glob, Grep, WebSearch, WebFetch, Skill), Edit/Write on its chat folder and
  *     its agent.json workdirs (relative rules: a Claude turn runs from the vault), the agenticos tools, and the rules
  *     allow.json holds. The Chief of Staff's write rules are the duties' scope (duty-guard.js claudeTools), which never
- *     names a guarded file: instruction-guard denies those headless anyway. allow.json's rules each pass agent-approve.js
- *     ruleRefusal first (a hand edit or an older writer never widens a turn). deniedFor(id) is the --disallowedTools list:
- *     the chat folder's thread.jsonl, which only the runtime writes.
+ *     names a guarded file: instruction-guard denies those headless anyway; it alone also gets agent_ask and agent_read
+ *     (D22). allow.json's rules each pass agent-approve.js ruleRefusal first (a hand edit or an older writer never widens
+ *     a turn). deniedFor(id) is the --disallowedTools list: the chat folder's thread.jsonl, which only the runtime writes.
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
- *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user' }. Under the state lock: reap a
- *     dead worker's lock, append the row, queue the input, and start a worker only when no live one holds the lock, none
- *     is starting (state.spawning, set here, cleared by the worker, ignored after STALE_LOCK_MS) and the session is not
- *     held (D29). An input from an agent carries the caller's AOS_AGENT_CHAIN and one more hop. First, under the same
- *     lock, expired approval cards are answered (agent-approve.js expireCards) and a `user` input denies every open card
- *     (D28, moveOn: the user moved on), so its decision rows come before the new message.
+ *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops }. Under
+ *     the state lock: reap a dead worker's lock, append the row, queue the input, and start a worker only when no live one
+ *     holds the lock, none is starting (state.spawning, set here, cleared by the worker, ignored after STALE_LOCK_MS) and
+ *     the session is not held (D29). An input from an agent carries a chain and hops: `chain` and `hops` when given (an
+ *     agent_ask, agent-ask.js, or a report-back), else the caller's AOS_AGENT_CHAIN and one more hop. `via` (turn |
+ *     session, D31) and `status` (an answer's) go on the row. First, under the same lock, expired approval cards are
+ *     answered (agent-approve.js expireCards) and a `user` input denies every open card (D28, moveOn: the user moved on),
+ *     so its decision rows come before the new message.
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
  *     Each turn: the daily cap (agents.perDayUsd over agent:* rows), the host (a disabled or missing one, or a saved
  *     session of the other host, is a `cap` card and no spawn), then the host with headlessEnv plus AOS_AGENT_ID,
@@ -41,6 +43,13 @@
  *     one `codex-blocked` card when Codex's automatic review declined an action (D12), `run` end; the ledger row
  *     agent:<id> from the host's cost; a runs.jsonl row. A Codex Chief of Staff turn, whose sandbox holds all of persona/,
  *     runs between duty-guard's snapshot and check as a duty does: a restored trust file fails the run with a `cap` card.
+ *     A handoff (an input from agent:<asker> with a ref, not itself an answer) owes an answer (D8): when its turn ends,
+ *     however it ends, an `answer` row { ref, from: agent:<id>, text: the turn's final text or why it failed, status, via }
+ *     goes in this thread and the asker's. When agent_ask stopped waiting first (it marked the ref late in the asker's
+ *     state.json `asks`, checked and cleared under the asker's state lock), the answer row instead becomes the input of a
+ *     report-back turn for the asker (D25): startTurn with kind `answer`, the chain going on and one more hop, so the
+ *     Chief of Staff tells the user; with the asker unable to take a turn (off), the row lands in its thread alone.
+ *     deps.workerSpawn is that startTurn's spawn.
  *   stopAgent(vault, id, { env, graceMs })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue, marks the lock
  *     stopping, stops the running turn's host (SIGTERM, SIGKILL after graceMs), and reaps the lock if the worker is gone.
  *   reapIfDead({ thread, ctl }, { now })  →  the reaped lock record, or null. A lock whose pid is dead (or reused) goes
@@ -48,6 +57,7 @@
  *     it has one, a host that outlived its worker is stopped, and stray running.*.tmp files are swept. No process is ever
  *     signalled unless the lock recorded its start time and that time still matches.
  *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22).
+ *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
  *     never reads the config home.
  */
@@ -74,6 +84,8 @@ const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Skill'];
 /** The agenticos tools every agent turn may call without a card (D24: to-dos and notifications go through these). */
 const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'recall', 'memory_search', 'memory_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
+/** The Chief of Staff's handoff tools (D22): in its allowlist only; agent-ask.js refuses anyone else anyway. */
+const CHIEF_TOOLS = ['agent_ask', 'agent_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
 /** Where no agent workdir may be: what decides what runs, and the runtime (write-areas.js's guarded and executable areas). */
 const WORKDIR_DENY = ['brain/scripts/', 'brain/routines/', 'persona/teams/'];
 const FROM_RE = /^(user|agent:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}|routine:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80})$/;
@@ -81,6 +93,7 @@ const REF_RE = /^[A-Za-z0-9._:-]{1,80}$/;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const STATUS_RE = /^[a-z][a-z-]{0,30}$/;
 const NOTE_KINDS = ['routine', 'team'];
+const VIAS = ['turn', 'session'];
 /** MCP_TOOL_TIMEOUT for a Claude turn: a user-started turn's approval card lives 24 h (D28), plus five minutes' slack. */
 const MCP_WAIT_MS = 24 * 60 * 60 * 1000 + 5 * 60 * 1000;
 
@@ -243,6 +256,7 @@ function allowedFor(vault, id, host = 'claude', { env = process.env, dirs } = {}
       if (r.startsWith('Edit(')) add(`Write(${r.slice(5)}`);
     }
     own(chatRel(id));
+    for (const t of CHIEF_TOOLS) add(t);
   } else {
     for (const t of agentTools(id, dirs || dirsFor(env))) add(t);
     own(chatRel(id));
@@ -378,12 +392,18 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   if (ref !== null && !REF_RE.test(ref)) throw new T.UsageError(`bad --ref: ${ref}`);
   const kind = input.kind || 'user';
   if (!AT.ROW_KINDS.includes(kind)) throw new T.UsageError(`bad row kind: ${kind}`);
-  const why = missingAgent(vault, id, dirs || dirsFor(env, cfg || defaultConfig()));
-  if (why) throw new T.Refusal(why);
+  const given = (v) => v !== undefined && v !== null;
+  if (given(input.via) && !VIAS.includes(input.via)) throw new T.UsageError(`bad via: ${input.via} (turn or session)`);
+  if (given(input.status) && !STATUS_RE.test(String(input.status))) throw new T.UsageError(`bad status: ${input.status}`);
   // A handoff keeps the caller's chain and adds a hop (D27, agents.maxHops); anything else starts a fresh chain.
   const relay = from.startsWith('agent:');
-  const chain = relay ? String(env.AOS_AGENT_CHAIN || '') : '';
-  const hops = relay ? (Number(env.AOS_AGENT_HOPS) || 0) + 1 : 0;
+  const chain = relay ? String(given(input.chain) ? input.chain : env.AOS_AGENT_CHAIN || '') : '';
+  if (chain && !chain.split(',').every((c) => T.AGENT_RE.test(c))) throw new T.UsageError(`bad chain: ${chain}`);
+  if (given(input.hops) && !(Number.isInteger(input.hops) && input.hops >= 0)) throw new T.UsageError(`bad hops: ${input.hops}`);
+  const hops = relay ? (given(input.hops) ? input.hops : (Number(env.AOS_AGENT_HOPS) || 0) + 1) : 0;
+  const extra = { ...(given(input.via) ? { via: input.via } : {}), ...(given(input.status) ? { status: String(input.status) } : {}) };
+  const why = missingAgent(vault, id, dirs || dirsFor(env, cfg || defaultConfig()));
+  if (why) throw new T.Refusal(why);
   const P = pathsFor(vault, id, env);
   let row = null;
   let held = false;
@@ -396,8 +416,8 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
     const AA = require('./agent-approve.js');
     AA.expireCards(vault, id, { env, cfg });
     if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
-    row = AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}) });
-    s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ts: row.ts });
+    row = AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}), ...extra });
+    s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ts: row.ts });
     held = !!s.held;
     const starting = !!s.spawning && Number.isFinite(s.spawning.at) && Date.now() - s.spawning.at < STALE_LOCK_MS;
     started = !held && !starting && !AT.lockInfo(P.ctl);
@@ -411,11 +431,57 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
 
 // ── the worker ──
 
-/** The prompt a turn gets: the user's text as typed; a handoff or routine input says who sent it. */
+/** The prompt a turn gets: the user's text as typed; a handoff or routine input says who sent it. A handoff (`asked`)
+ *  says the reply goes back as the answer (D27: a question goes in it); a late answer (`answer`, D25) asks the Chief of
+ *  Staff to tell the user. */
 function promptFor(input) {
   const text = String(input.text || '');
   if (!input.from || input.from === 'user') return text;
-  return `From ${input.from}${input.ref ? ` (ref ${input.ref})` : ''}:\n\n${text}`;
+  const ref = input.ref ? ` (ref ${input.ref})` : '';
+  if (input.kind === 'answer' && input.from.startsWith('agent:')) {
+    const who = input.from.slice('agent:'.length);
+    const ok = !input.status || input.status === 'ok';
+    return ok
+      ? `${who} answered your handoff${ref} after agent_ask stopped waiting. Tell the user the result in a short reply.\n\n${text}`
+      : `${who}'s turn on your handoff${ref} ended ${input.status} after agent_ask stopped waiting. Tell the user what happened in a short reply.\n\n${text}`;
+  }
+  if (input.kind === 'asked') {
+    return `From ${input.from}${ref}. Your last message in this turn goes back as your answer, so put any question you have in it.\n\n${text}`;
+  }
+  return `From ${input.from}${ref}:\n\n${text}`;
+}
+
+/** Whether a turn's input is a handoff that owes its asker an answer: from an agent, with a ref, and not itself an
+ *  answer (a report-back answers nobody). */
+function owesAnswer(input) {
+  return !!input && !!input.ref && typeof input.from === 'string' && input.from.startsWith('agent:') && input.kind !== 'answer';
+}
+
+/** See the module comment (D8, D25). `outcome` is runTurn's { status, text }. */
+function answerHandoff(vault, id, input, outcome, { env, deps }) {
+  const asker = input.from.slice('agent:'.length);
+  const text = String(outcome.text || '').trim() ? String(outcome.text) : '(the turn ended with no reply)';
+  const row = { kind: 'answer', from: `agent:${id}`, ref: input.ref, text, status: outcome.status, ...(input.via ? { via: input.via } : {}) };
+  AT.appendRow(AT.threadDir(vault, id), row);
+  if (asker === id || !T.AGENT_RE.test(asker)) return;
+  const A = pathsFor(vault, asker, env);
+  let late = false;
+  // Under the asker's state lock: agent_ask marks a ref late under it only when no answer is in either thread yet.
+  AT.updateState(A.ctl, (s) => {
+    const asks = s.asks && typeof s.asks === 'object' && !Array.isArray(s.asks) ? s.asks : null;
+    late = !!(asks && asks[input.ref] && asks[input.ref].late);
+    if (late) delete asks[input.ref];
+    else AT.appendRow(A.thread, row);
+  });
+  if (!late) return;
+  const chain = [...String(input.chain || '').split(',').filter(Boolean), id].join(',');
+  try {
+    startTurn(vault, asker, { ...row, chain, hops: (Number(input.hops) || 0) + 1 }, { env, spawn: deps.workerSpawn || nodeSpawn, cfg: deps.cfg, dirs: deps.dirs });
+  } catch (e) {
+    // Refused before its row went in (the Chief of Staff is off): the answer still lands. Any later failure has the row.
+    if (e instanceof T.Refusal || e instanceof T.UsageError) AT.appendRow(A.thread, row);
+    else throw e;
+  }
 }
 
 /** Run the host; resolve when it exits. → { status, signal, error, stderr } */
@@ -466,7 +532,8 @@ function guardTurn(vault, env, notify) {
   };
 }
 
-/** One turn under the lock `run`. Writes every row it owes; throws only on a broken vault. */
+/** One turn under the lock `run`. Writes every row it owes; throws only on a broken vault. → { status, text }: how it
+ *  ended, and its final text (or why it failed), for a handoff's answer. */
 async function runTurn(vault, id, P, run, input, { env, deps }) {
   const cfg = deps.cfg || defaultConfig();
   const dirs = deps.dirs || dirsFor(env, cfg);
@@ -475,19 +542,21 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
   const say = (row) => AT.appendRow(P.thread, { from: id, ...row });
   const card = (type, title, body, extra = {}) => { const c = newCardId(); return say({ kind: 'card', type, id: c, card: c, title, body, ...extra }); };
   const label = id === AT.PERSONA_ID ? 'The Chief of Staff' : id;
+  /** A turn that does not run: a cap card saying why, and the same words as its outcome. */
+  const capped = (title, body) => { card('cap', title, body); return { status: 'failed', text: `${title}: ${body}` }; };
 
   const perDay = money(agents.perDayUsd, 10);
   const spent = spentToday(deps);
   if (spent >= perDay) {
-    return card('cap', 'Today\'s agent budget is spent', `Agent turns have spent $${spent.toFixed(2)} of $${perDay} today (agents.perDayUsd), so ${label} did not take this message. Raise the cap or send it again tomorrow.`);
+    return capped('Today\'s agent budget is spent', `Agent turns have spent $${spent.toFixed(2)} of $${perDay} today (agents.perDayUsd), so ${label} did not take this message. Raise the cap or send it again tomorrow.`);
   }
   const who = await resolveAgent(vault, id, { cfg, env, dirs, deps });
-  if (!who.host) return card('cap', `${label} cannot run`, who.reason);
+  if (!who.host) return capped(`${label} cannot run`, who.reason);
   const saved = AT.readState(P.ctl).sessions[DIRECT];
   const savedHost = saved && H.HOSTS.includes(saved.host) ? saved.host : null;
   if (savedHost && savedHost !== who.host) {
     // Review focus 4: a host's session never resumes on the other host.
-    return card('cap', `${label}'s conversation is on ${HOST_NAMES[savedHost]}`, `This conversation is a ${HOST_NAMES[savedHost]} session, and ${label} would run on ${HOST_NAMES[who.host]} now (${who.reason}); a ${HOST_NAMES[savedHost]} session never resumes on ${HOST_NAMES[who.host]}. Turn ${HOST_NAMES[savedHost]} back on (or sign in) to go on.`);
+    return capped(`${label}'s conversation is on ${HOST_NAMES[savedHost]}`, `This conversation is a ${HOST_NAMES[savedHost]} session, and ${label} would run on ${HOST_NAMES[who.host]} now (${who.reason}); a ${HOST_NAMES[savedHost]} session never resumes on ${HOST_NAMES[who.host]}. Turn ${HOST_NAMES[savedHost]} back on (or sign in) to go on.`);
   }
 
   const claude = who.host === 'claude';
@@ -507,14 +576,14 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
       disallowed: claude ? deniedFor(id) : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
     });
   } catch (e) {
-    if (e instanceof T.Refusal) return card('cap', `${label} cannot run`, e.message);
+    if (e instanceof T.Refusal) return capped(`${label} cannot run`, e.message);
     throw e;
   }
   // A Codex Chief of Staff's sandbox holds all of persona/: the duties' guard keeps its trust files (spec D24).
   let guard = null;
   if (who.persona && !claude) {
     try { guard = guardTurn(vault, env, deps.guardNotify); } catch (e) {
-      return card('cap', `${label} cannot run`, `duty-guard could not snapshot the Chief of Staff's trust files (${e.message}), so the Codex turn did not start.`);
+      return capped(`${label} cannot run`, `duty-guard could not snapshot the Chief of Staff's trust files (${e.message}), so the Codex turn did not start.`);
     }
   }
 
@@ -529,13 +598,13 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
   };
   const { createParser } = require('./session-events.js');
   const parser = createParser(who.host, { model: who.model });
-  const seen = { tools: {}, declined: [], errors: [], usage: null, done: null, session };
+  const seen = { tools: {}, declined: [], errors: [], usage: null, done: null, session, text: null };
   const handle = (events) => {
     for (const e of events) {
       if (e.kind === 'session' && e.id && e.id !== seen.session) {
         seen.session = e.id;
         AT.updateState(P.ctl, (s) => { s.sessions[DIRECT] = { host: who.host, id: e.id }; });
-      } else if (e.kind === 'text') say({ kind: 'text', text: e.text });
+      } else if (e.kind === 'text') { seen.text = e.text; say({ kind: 'text', text: e.text }); }
       else if (e.kind === 'tool') {
         if (e.id) seen.tools[e.id] = e.summary;
         say({ kind: 'step', tool: e.name, toolKind: e.toolKind, summary: e.summary, filePath: e.filePath || null });
@@ -614,11 +683,13 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
     schema: 1, ts: new Date().toISOString(), run, agent: id, host: who.host, model: who.model, session: seen.session, usd, status, error, ms,
     startedAt, from: input.from || 'user', input: input.row || null,
   });
-  return null;
+  const declined = seen.declined.length ? `Codex's automatic review declined: ${seen.declined.join('; ')}` : null;
+  return { status, text: status === 'ok' ? seen.text : error || declined || seen.text || status };
 }
 
-/** See the module comment. deps: { cfg, dirs, spawn (the host's), loggedIn, lookup, candidates, recordSpend, spentToday,
- *  guardNotify, ctl }. ctl.stopping (set by agent.js on SIGTERM) stops the current host and ends the worker after that turn. */
+/** See the module comment. deps: { cfg, dirs, spawn (the host's), workerSpawn (a report-back's worker), loggedIn, lookup,
+ *  candidates, recordSpend, spentToday, guardNotify, ctl }. ctl.stopping (set by agent.js on SIGTERM) stops the current
+ *  host and ends the worker after that turn. */
 async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
   const P = pathsFor(vault, id, env);
   const ctl = deps.ctl || {};
@@ -635,20 +706,28 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
     });
     if (!input) return;
     try {
-      await runTurn(vault, id, P, run, input, { env, deps: { ...deps, ctl } });
-    } catch (e) {
-      // The worker broke inside a turn (the disk, a bug, a thread it may not write): close it so it never reads as
-      // working, or say it never started. runs.jsonl records the failure even when the thread cannot take a row.
-      const error = `the worker failed: ${e.message}`;
-      let started = false;
-      try { started = !!runRows(P.thread, run).start; } catch { /* unreadable: record it below */ }
+      let outcome;
       try {
-        if (started) closeRun(P, run, { status: 'failed', error });
-        else { const c = newCardId(); AT.appendRow(P.thread, { kind: 'card', type: 'cap', id: c, card: c, from: id, title: `${id} could not start this turn`, body: e.message }); }
-      } catch {
-        if (!started) {
-          try { T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts: new Date().toISOString(), run, agent: id, host: null, model: null, session: null, usd: null, status: 'failed', error, ms: null }); } catch { /* the disk is gone */ }
+        outcome = await runTurn(vault, id, P, run, input, { env, deps: { ...deps, ctl } });
+      } catch (e) {
+        // The worker broke inside a turn (the disk, a bug, a thread it may not write): close it so it never reads as
+        // working, or say it never started. runs.jsonl records the failure even when the thread cannot take a row.
+        const error = `the worker failed: ${e.message}`;
+        outcome = { status: 'failed', text: error };
+        let started = false;
+        try { started = !!runRows(P.thread, run).start; } catch { /* unreadable: record it below */ }
+        try {
+          if (started) closeRun(P, run, { status: 'failed', error });
+          else { const c = newCardId(); AT.appendRow(P.thread, { kind: 'card', type: 'cap', id: c, card: c, from: id, title: `${id} could not start this turn`, body: e.message }); }
+        } catch {
+          if (!started) {
+            try { T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts: new Date().toISOString(), run, agent: id, host: null, model: null, session: null, usd: null, status: 'failed', error, ms: null }); } catch { /* the disk is gone */ }
+          }
         }
+      }
+      // Under the lock still, so the answer follows this turn's end row (D8, D25).
+      if (owesAnswer(input)) {
+        try { answerHandoff(vault, id, input, outcome || { status: 'failed', text: null }, { env, deps }); } catch { /* a thread that cannot take the row: agent_ask times out */ }
       }
     } finally {
       underStateLock(P.ctl, () => AT.releaseLock(P.ctl, { run }));
@@ -725,6 +804,6 @@ function listThreads(vault, { env = process.env } = {}) {
 
 module.exports = {
   resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, startTurn, runWorker, stopAgent, reapIfDead, noteRow, listThreads,
-  pathsFor, spawnWorker, promptFor, dirsFor, newCardId, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS,
-  MCP_WAIT_MS,
+  pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
+  READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS,
 };

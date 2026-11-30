@@ -1,0 +1,269 @@
+'use strict';
+// lib/agent-ask.js and its MCP tools (spec 2026-11-29-agents-chat §4.4, D8, D22, D24, D25, D27, D31): the Chief of Staff
+// hands work to an agent with agent_ask and reads its thread with agent_read; an agent turn adds a to-do with todo_add and
+// a notification with notify_post. The tools run through the SDK client against the real server, whose agent_ask starts a
+// real detached worker running the fake claude (agent-world.js, which answers "done" here), so a handoff round-trips as it
+// does live; the library is called in-process, with the harness's worker, for the edges.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+// This file's own ledger: recordSpend writes into the vault paths.js resolved first (agent-run.test.js says why).
+const LEDGER_VAULT = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-ask-ledger-'));
+fs.mkdirSync(path.join(LEDGER_VAULT, 'brain', '_index'), { recursive: true });
+fs.writeFileSync(path.join(LEDGER_VAULT, 'brain', 'config.json'), JSON.stringify({ provider: 'none' }));
+process.env.AOS_VAULT = LEDGER_VAULT;
+
+const AK = require('../lib/agent-ask.js');
+const AR = require('../lib/agent-run.js');
+const AT = require('../lib/agent-threads.js');
+const NT = require('../lib/notifications.js');
+const { world, harness, waitFor, withClient } = require('./agent-world.js');
+
+/** The env of the Chief of Staff's own chat turn, as the worker sets it on its host (and so on this MCP server). */
+const CHIEF_TURN = { AOS_HEADLESS: '1', AOS_AGENT_ID: 'persona', AOS_AGENT_RUN: 'run_chief', AOS_AGENT_CHAIN: 'persona', AOS_AGENT_HOPS: '0', AOS_AGENT_FROM: 'user' };
+const AGENT_TURN = { AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_a', AOS_AGENT_CHAIN: 'assistant', AOS_AGENT_HOPS: '0', AOS_AGENT_FROM: 'user' };
+
+function chiefWorld(opts = {}) {
+  const w = world({ agents: { assistant: 'claude', researcher: 'claude' }, ...opts });
+  w.env.FAKE_REPLY = 'done';
+  return w;
+}
+const on = (w) => fs.writeFileSync(path.join(w.vault, 'persona', 'IDENTITY.md'), 'You are Chief, the Chief of Staff.\n');
+const call = (client, name, args) => client.callTool({ name, arguments: args });
+const textOf = (res) => res.content[0].text;
+const refOf = (res) => (/\(ref (h_[0-9a-z]+)\)/.exec(textOf(res)) || [])[1];
+const idle = (w, id = 'assistant') => waitFor(() => AT.lockInfo(w.ctl(id)) === null && !w.state(id).spawning, `${id}'s worker to finish`);
+
+test('the Chief of Staff asks: ask, asked and answer rows joined by ref; the answer comes back', async () => {
+  const w = chiefWorld();
+  // a long thread to read, with a torn line in its tail
+  const rdir = w.dir('researcher');
+  for (let i = 0; i < 60; i++) AT.appendRow(rdir, { kind: 'text', from: 'researcher', text: `line ${i}` });
+  fs.appendFileSync(path.join(rdir, 'thread.jsonl'), '{"kind":"text","text":"cut sho');
+  AT.appendRow(rdir, { kind: 'text', from: 'researcher', text: 'the last\nline' });
+
+  await withClient(w, CHIEF_TURN, async (client) => {
+    const res = await call(client, 'agent_ask', { to: 'assistant', task: 'summarise the inbox' });
+    assert.notEqual(res.isError, true, textOf(res));
+    const ref = refOf(res);
+    assert.match(ref, /^h_[0-9a-z]+$/);
+    assert.match(textOf(res), /^assistant answered \(ref h_[0-9a-z]+\):\n\ndone$/);
+
+    const ask = w.rows('persona').find((r) => r.kind === 'ask');
+    assert.deepEqual([ask.from, ask.to, ask.task, ask.ref, ask.via], ['persona', 'assistant', 'summarise the inbox', ref, 'turn']);
+    const theirs = w.rows();
+    assert.deepEqual(theirs.map((r) => r.kind), ['asked', 'run', 'step', 'text', 'run', 'answer'], 'the handoff ran in the receiver\'s own thread (D8)');
+    assert.deepEqual([theirs[0].from, theirs[0].ref, theirs[0].text, theirs[0].via], ['agent:persona', ref, 'summarise the inbox', 'turn']);
+    const pick = (r) => [r.kind, r.from, r.ref, r.text, r.status, r.via];
+    assert.deepEqual(pick(theirs[5]), ['answer', 'agent:assistant', ref, 'done', 'ok', 'turn']);
+    await waitFor(() => w.rows('persona').some((r) => r.kind === 'answer'), 'the answer in the Chief of Staff\'s thread');
+    assert.deepEqual(w.rows('persona').map(pick), [['ask', 'persona', ref, undefined, undefined, 'turn'], pick(theirs[5])]);
+    const [turn] = w.log();
+    assert.deepEqual([turn.env.id, turn.env.from, turn.env.chain, turn.env.hops], ['assistant', 'agent:persona', 'persona,assistant', '1']);
+
+    // agent_read: compact lines, the last `last` rows
+    const read = await call(client, 'agent_read', { id: 'assistant', last: 100 });
+    assert.notEqual(read.isError, true, textOf(read));
+    const lines = textOf(read).split('\n');
+    assert.equal(lines.length, 6);
+    assert.match(lines[0], /^\d{4}-\d\d-\d\dT\S+ asked agent:persona: summarise the inbox$/);
+    assert.match(lines[3], /^\S+ text assistant: done$/);
+    assert.match(lines[5], /^\S+ answer agent:assistant: done$/);
+    assert.equal(textOf(await call(client, 'agent_read', { id: 'assistant', last: 2 })).split('\n').length, 2);
+    // at most 50 rows, the torn line skipped, a row's line breaks folded
+    const long = textOf(await call(client, 'agent_read', { id: 'researcher', last: 500 })).split('\n');
+    assert.equal(long.length, 49, 'the last 50 lines less the torn one');
+    assert.match(long[48], /text researcher: the last line$/);
+    assert.equal(long.some((l) => l.includes('cut sho')), false);
+    const none = await call(client, 'agent_read', { id: 'penny' });
+    assert.notEqual(none.isError, true);
+    assert.match(textOf(none), /penny has no chat yet/);
+  });
+  await idle(w);
+  const st = w.state('persona');
+  assert.deepEqual([st.queue, st.asks], [[], undefined], 'answered in time: nothing late, no report-back turn');
+});
+
+test('only the Chief of Staff may ask or read', async () => {
+  const w = chiefWorld();
+  on(w);
+  await withClient(w, AGENT_TURN, async (client) => {
+    for (const [name, args] of [['agent_ask', { to: 'researcher', task: 'help me' }], ['agent_read', { id: 'researcher' }]]) {
+      const res = await call(client, name, args);
+      assert.equal(res.isError, true, name);
+      assert.match(textOf(res), /only the Chief of Staff/, name);
+    }
+  });
+  // a duty, routine or other headless job is nobody, though the persona is on
+  await withClient(w, { AOS_HEADLESS: '1' }, async (client) => {
+    const res = await call(client, 'agent_ask', { to: 'researcher', task: 'help me' });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /only the Chief of Staff/);
+  });
+  assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'agents')), false, 'nothing written');
+  assert.deepEqual(w.log(), []);
+});
+
+test('an interactive session is the Chief of Staff only while the persona is on; its rows say via: session', async () => {
+  const w = chiefWorld();
+  const vault = w.vault;
+  assert.deepEqual(AK.callerOf({ AOS_AGENT_ID: 'assistant', AOS_HEADLESS: '1' }, { vault }), { id: 'assistant', via: 'turn' });
+  assert.equal(AK.callerOf({ AOS_AGENT_ID: '../x' }, { vault }), null);
+  assert.equal(AK.callerOf({}, { vault }), null, 'the persona is not set up');
+  on(w);
+  assert.deepEqual(AK.callerOf({}, { vault }), { id: 'persona', via: 'session' });
+  assert.equal(AK.callerOf({ AOS_HEADLESS: '1' }, { vault }), null, 'a headless job is never a caller');
+
+  await withClient(w, {}, async (client) => {
+    const res = await call(client, 'agent_ask', { to: 'assistant', task: 'what is due this week?' });
+    assert.notEqual(res.isError, true, textOf(res));
+    const ref = refOf(res);
+    assert.match(textOf(res), /\n\ndone$/);
+    await waitFor(() => w.rows('persona').some((r) => r.kind === 'answer'), 'the answer in the Chief of Staff\'s thread');
+    const handoff = [...w.rows('persona'), ...w.rows()].filter((r) => ['ask', 'asked', 'answer'].includes(r.kind));
+    assert.deepEqual(handoff.map((r) => [r.kind, r.ref, r.via]),
+      [['ask', ref, 'session'], ['answer', ref, 'session'], ['asked', ref, 'session'], ['answer', ref, 'session']], 'D31: marked via: session');
+    assert.deepEqual([w.log()[0].env.chain, w.log()[0].env.hops], ['persona,assistant', '1']);
+    assert.match(textOf(await call(client, 'agent_read', { id: 'assistant', last: 1 })), /answer agent:assistant: done$/);
+  });
+  await idle(w);
+  fs.writeFileSync(path.join(w.vault, 'persona', 'DISABLED'), '');
+  assert.equal(AK.callerOf({}, { vault }), null);
+  await withClient(w, {}, async (client) => {
+    for (const [name, args] of [['agent_ask', { to: 'assistant', task: 'again' }], ['agent_read', { id: 'assistant' }]]) {
+      const res = await call(client, name, args);
+      assert.equal(res.isError, true, name);
+      assert.match(textOf(res), /only the Chief of Staff/, name);
+    }
+  });
+  assert.equal(w.rows('persona').filter((r) => r.kind === 'ask').length, 1, 'the refused ask wrote nothing');
+});
+
+test('a target already in the chain is refused; hops past maxHops are refused', async () => {
+  const w = chiefWorld({ cfg: { agents: { maxHops: 3 } } });
+  await withClient(w, { ...CHIEF_TURN, AOS_AGENT_CHAIN: 'persona,assistant', AOS_AGENT_HOPS: '1' }, async (client) => {
+    const res = await call(client, 'agent_ask', { to: 'assistant', task: 'and you again' });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /assistant is already in this handoff chain \(persona → assistant\)/);
+  });
+  await withClient(w, { ...CHIEF_TURN, AOS_AGENT_HOPS: '3' }, async (client) => {
+    const res = await call(client, 'agent_ask', { to: 'researcher', task: 'one more' });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /agents\.maxHops is 3/);
+    for (const [to, why] of [['persona', /never hands work to itself/], ['ghost', /no agent named ghost/], ['../x', /agent id/]]) {
+      const r = await call(client, 'agent_ask', { to, task: 'hello' });
+      assert.equal(r.isError, true, to);
+      assert.match(textOf(r), why, to);
+    }
+  });
+  assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'agents')), false, 'a refused ask writes nothing');
+  assert.deepEqual(w.log(), []);
+
+  // in-process: one hop under the cap runs, its receiver one hop further; the answer is { status, text, ref }
+  const h = harness(w);
+  const base = { vault: w.vault, caller: { id: 'persona', via: 'turn' }, to: 'assistant', task: 'the last hop', cfg: w.cfg, dirs: w.dirs, spawn: h.spawn, pollMs: 20 };
+  const env = { ...w.env, AOS_AGENT_ID: 'persona', AOS_AGENT_CHAIN: 'persona', AOS_AGENT_HOPS: '2' };
+  const r = await AK.ask({ ...base, env });
+  await h.settle();
+  assert.deepEqual(r, { status: 'answered', text: 'done', ref: r.ref, result: 'ok' });
+  assert.deepEqual([w.log()[0].env.chain, w.log()[0].env.hops], ['persona,assistant', '3']);
+  await assert.rejects(AK.ask({ ...base, env: { ...env, AOS_AGENT_HOPS: '3' } }), /agents\.maxHops/);
+  await assert.rejects(AK.ask({ ...base, env, task: 'x'.repeat(4001) }), /at most 4000/);
+  await assert.rejects(AK.ask({ ...base, env, task: '  ' }), /needs a task/);
+  await assert.rejects(AK.ask({ ...base, env, caller: { id: 'assistant', via: 'turn' } }), /only the Chief of Staff/);
+  await assert.rejects(AK.ask({ ...base, env, caller: null }), /only the Chief of Staff/);
+});
+
+test('past askTimeoutSec: started, then the late answer starts a report-back turn for persona', async () => {
+  const w = chiefWorld({ cfg: { agents: { askTimeoutSec: 1 } } });
+  on(w);
+  // the Chief of Staff's session is open in Code (D29), so the report-back input waits in its queue where we can see it
+  AT.updateState(w.ctl('persona'), (s) => { s.held = { by: 'test', at: Date.now() }; });
+  let ref;
+  await withClient(w, { ...CHIEF_TURN, FAKE_SLEEP_MS: '3000' }, async (client) => {
+    const res = await call(client, 'agent_ask', { to: 'assistant', task: 'a slow job' });
+    assert.notEqual(res.isError, true, textOf(res));
+    ref = refOf(res);
+    assert.match(textOf(res), /^assistant is still working on it \(ref h_[0-9a-z]+\): agent_ask stopped waiting after 1 s/);
+    assert.match(textOf(res), /a new turn/);
+    assert.equal(w.rows().some((r) => r.kind === 'answer'), false, 'it returned before the answer');
+  });
+  const late = w.state('persona').asks[ref];
+  assert.deepEqual([late.to, late.late], ['assistant', true]);
+
+  const queued = await waitFor(() => w.state('persona').queue.find((q) => q.ref === ref), 'the report-back input in persona\'s queue');
+  assert.deepEqual([queued.kind, queued.from, queued.text, queued.status, queued.via], ['answer', 'agent:assistant', 'done', 'ok', 'turn']);
+  assert.equal(w.state('persona').asks[ref], undefined, 'the late mark is cleared');
+  const mine = w.rows('persona');
+  assert.deepEqual(mine.map((r) => r.kind), ['ask', 'answer'], 'no user row');
+  assert.equal(queued.row, mine[1].id, 'the answer row is the queued input');
+  assert.equal(w.rows().pop().kind, 'answer');
+  await idle(w);
+
+  // the session closes and the queue drains: the report-back turn tells the user
+  AT.updateState(w.ctl('persona'), (s) => { s.held = null; });
+  const h = harness(w);
+  await AR.runWorker(w.vault, 'persona', { env: w.env, deps: h.deps });
+  const back = w.log().filter((l) => l.env.id === 'persona').pop();
+  assert.match(back.args[1], new RegExp(`assistant answered your handoff \\(ref ${ref}\\) after agent_ask stopped waiting\\. Tell the user`));
+  assert.match(back.args[1], /\n\ndone$/);
+  const after = w.rows('persona');
+  assert.deepEqual(after.map((r) => r.kind), ['ask', 'answer', 'run', 'step', 'text', 'run']);
+  assert.equal(after[2].input, after[1].id);
+  assert.equal(after.pop().status, 'ok');
+});
+
+test('todo_add appends a #agent/<id> task to TODO.md; notify_post posts from <id>', async () => {
+  const w = chiefWorld();
+  on(w); // an interactive session is the Chief of Staff, but these two are for agent turns only
+  const todo = path.join(w.vault, 'TODO.md');
+  assert.equal(AK.TODO_SEED, fs.readFileSync(path.join(__dirname, '..', '..', '..', 'vault-template', 'TODO.md'), 'utf8'), 'the seed /todo writes');
+  await withClient(w, AGENT_TURN, async (client) => {
+    const a = await call(client, 'todo_add', { text: 'Renew the domain\nbefore Friday' });
+    assert.notEqual(a.isError, true, textOf(a));
+    assert.match(textOf(a), /- \[ \] Renew the domain before Friday #agent\/assistant/);
+    assert.notEqual((await call(client, 'todo_add', { text: 'Book the venue 📅 2026-12-01' })).isError, true);
+    const n = await call(client, 'notify_post', { title: 'Inbox summarised', body: 'Three threads need you.', level: 'info' });
+    assert.notEqual(n.isError, true, textOf(n));
+    const bad = await call(client, 'notify_post', { title: 'Loud', level: 'loud' });
+    assert.equal(bad.isError, true);
+    assert.match(textOf(bad), /level must be one of/);
+  });
+  assert.equal(fs.readFileSync(todo, 'utf8'), AK.TODO_SEED.replace('## Open\n', '## Open\n- [ ] Renew the domain before Friday #agent/assistant\n- [ ] Book the venue 📅 2026-12-01 #agent/assistant\n'));
+  const items = NT.list(w.vault).items;
+  assert.deepEqual(items.map((i) => [i.from, i.title, i.level]), [['assistant', 'Inbox summarised', 'info']]);
+  assert.match(fs.readFileSync(path.join(w.vault, items[0].path), 'utf8'), /Three threads need you\./);
+
+  // not an agent turn (an interactive session, though it is the Chief of Staff): refused, nothing written
+  const before = fs.readFileSync(todo, 'utf8');
+  await withClient(w, {}, async (client) => {
+    for (const [name, args] of [['todo_add', { text: 'from a session' }], ['notify_post', { title: 'from a session', level: 'info' }]]) {
+      const res = await call(client, name, args);
+      assert.equal(res.isError, true, name);
+      assert.match(textOf(res), /agent turn/, name);
+    }
+  });
+  assert.equal(fs.readFileSync(todo, 'utf8'), before);
+  assert.equal(NT.list(w.vault).items.length, 1);
+
+  // an existing list: only the new line goes in, after the last open item and its indented lines; CRLF kept
+  const caller = { id: 'researcher', via: 'turn' };
+  const mine = ['# To-Do', '', 'Mine.', '', '## Open', '- [ ] First #work', '  - a sub-note', '- [x] Done in Open', '', 'A paragraph.', '', '## Done', '- [x] Old ✅ 2026-11-01'];
+  fs.writeFileSync(todo, mine.join('\n'));
+  AK.addTodo({ vault: w.vault, caller, text: 'Read the paper' });
+  const want = [...mine];
+  want.splice(8, 0, '- [ ] Read the paper #agent/researcher');
+  assert.equal(fs.readFileSync(todo, 'utf8'), want.join('\n'), 'no trailing newline added, nothing else changed');
+  fs.writeFileSync(todo, '# To-Do\r\n\r\n## Open\r\n- [ ] One\r\n\r\n## Done\r\n');
+  AK.addTodo({ vault: w.vault, caller, text: 'Two' });
+  assert.equal(fs.readFileSync(todo, 'utf8'), '# To-Do\r\n\r\n## Open\r\n- [ ] One\r\n- [ ] Two #agent/researcher\r\n\r\n## Done\r\n');
+  assert.throws(() => AK.addTodo({ vault: w.vault, caller, text: 'x'.repeat(501) }), /at most 500/);
+  assert.throws(() => AK.addTodo({ vault: w.vault, caller, text: ' \n ' }), /needs text/);
+  assert.throws(() => AK.addTodo({ vault: w.vault, caller: { id: 'persona', via: 'session' }, text: 'x' }), /agent turn/);
+  assert.throws(() => AK.postNotice({ vault: w.vault, caller, title: 't'.repeat(121), level: 'info', cfg: w.cfg }), /at most 120/);
+  assert.throws(() => AK.postNotice({ vault: w.vault, caller, title: 'ok', body: 'b'.repeat(4001), level: 'info', cfg: w.cfg }), /at most 4000/);
+  assert.equal(fs.existsSync(`${todo}.lock`), false, 'the lock is released');
+});

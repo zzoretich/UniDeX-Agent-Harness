@@ -1,0 +1,157 @@
+'use strict';
+// A world for the Agents chat's tests (spec 2026-11-29-agents-chat): a temp vault, both hosts' agent folders, a config home
+// and fake claude and codex binaries that print a stream-json / exec --json turn, so a chat turn runs for free; a harness
+// that runs startTurn's worker in this process; the agent.js CLI in-process; and an MCP client against the real agenticos
+// server. Shared by agent-run.test.js and agent-ask.test.js. Not a test file itself.
+//
+// Require it after the test file has pointed AOS_VAULT at its own ledger vault: recordSpend writes into the vault paths.js
+// resolved first.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const AR = require('../lib/agent-run.js');
+const AT = require('../lib/agent-threads.js');
+const { deepMerge, DEFAULTS } = require('../lib/config.js');
+const { main } = require('../agent.js');
+
+const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
+
+// FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff).
+const FAKE_CLAUDE = `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2);
+const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i + 1]; };
+const e = process.env;
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR } }) + '\\n');
+const sid = at('--resume') || at('--session-id') || 'none';
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+out({ type: 'system', subtype: 'init', session_id: sid });
+if (e.FAKE_SLEEP_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(e.FAKE_SLEEP_MS));
+if (e.FAKE_MODE === 'symlink') { // the turn swaps its thread for a link to another file: the next row must not land there
+  const t = require('path').join(process.cwd(), 'persona', 'agents', e.AOS_AGENT_ID, 'thread.jsonl');
+  fs.unlinkSync(t); fs.symlinkSync(e.FAKE_TARGET, t);
+}
+if (e.FAKE_MODE === 'trap') process.on('SIGTERM', () => process.exit(0)); // a host that exits cleanly when stopped
+if (e.FAKE_MODE === 'hang' || e.FAKE_MODE === 'trap') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
+out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'notes.md' } }] } });
+out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'text', text: e.FAKE_REPLY || 'hello' }] } });
+out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, total_cost_usd: 0.05, usage: { input_tokens: 10, output_tokens: 5 } });
+`;
+const FAKE_CODEX = `#!/usr/bin/env node
+const fs = require('fs'); const path = require('path');
+const args = process.argv.slice(2);
+const stdin = fs.readFileSync(0, 'utf8');
+const e = process.env;
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'codex', args, cwd: process.cwd(), stdin, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS } }) + '\\n');
+const r = args.indexOf('resume');
+const tid = r === -1 ? '0199c0de-0000-4000-8000-0000000000aa' : args[r + 1];
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+out({ type: 'thread.started', thread_id: tid });
+if (e.FAKE_MODE === 'decline') {
+  out({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'rm -rf build', status: 'in_progress' } });
+  out({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'rm -rf build', aggregated_output: '', status: 'declined' } });
+  out({ type: 'item.completed', item: { id: 'c2', type: 'command_execution', command: 'rm -r build', aggregated_output: '', status: 'declined' } });
+}
+// a Chief of Staff turn that rewrites a trust file: -C is persona/agents/persona, so persona/ is two folders up
+if (e.FAKE_MODE === 'trust') fs.writeFileSync(path.join(args[args.indexOf('-C') + 1], '..', '..', 'repos.json'), '{"repos":["elsewhere"]}\\n');
+out({ type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: e.FAKE_REPLY || 'hello' } });
+out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 } });
+`;
+
+const claudeAgent = (id, tools = 'Read, Grep') => `---\nname: ${id}\ndescription: ${id} helps\ntools: ${tools}\n---\n\nYou are ${id}.\n`;
+const codexAgent = (id) => `name = "${id}"\ndescription = "${id} helps"\ndeveloper_instructions = "You are ${id}."\n`;
+
+/**
+ * A vault, both hosts' folders, a config home and the fakes. agents: { id: 'claude' | 'codex' | 'both' | { claude?, codex? } }.
+ * hosts and cfg merge over the defaults; cfg is what loadConfig() would return for this world. HOME is a temp folder, so
+ * duty-guard's host instruction roots never reach the real home.
+ */
+function world({ agents = { assistant: 'claude' }, hosts = {}, cfg: extra = {} } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-run-'));
+  const vault = path.join(root, 'vault');
+  const claudeDir = path.join(root, 'claude');
+  const codexDir = path.join(root, 'codex');
+  const fakebin = path.join(root, 'fakebin');
+  const home = path.join(root, 'home');
+  for (const d of [path.join(vault, 'brain', '_index'), path.join(vault, 'persona'), path.join(claudeDir, 'agents'), path.join(codexDir, 'agents'), fakebin, home]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(vault, 'brain', 'config.json'), JSON.stringify({ provider: 'none' }));
+  for (const [name, src] of [['claude', FAKE_CLAUDE], ['codex', FAKE_CODEX]]) fs.writeFileSync(path.join(fakebin, name), src, { mode: 0o755 });
+  for (const [id, kind] of Object.entries(agents)) {
+    const files = typeof kind === 'object' ? kind : {
+      claude: kind === 'claude' || kind === 'both' ? claudeAgent(id) : null,
+      codex: kind === 'codex' || kind === 'both' ? codexAgent(id) : null,
+    };
+    if (files.claude) fs.writeFileSync(path.join(claudeDir, 'agents', `${id}.md`), files.claude);
+    if (files.codex) fs.writeFileSync(path.join(codexDir, 'agents', `${id}.toml`), files.codex);
+  }
+  const h = {
+    claude: { enabled: true, bin: path.join(fakebin, 'claude'), ...(hosts.claude || {}) },
+    codex: { enabled: true, bin: path.join(fakebin, 'codex'), home: codexDir, ...(hosts.codex || {}) },
+  };
+  const user = { vault, hosts: h, ...extra };
+  const configFile = path.join(root, 'agenticos.json');
+  fs.writeFileSync(configFile, JSON.stringify(user));
+  const argsLog = path.join(root, 'args.jsonl');
+  const env = { ...process.env, HOME: home, AOS_VAULT: vault, AOS_CONFIG: configFile, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexDir, FAKE_ARGS_LOG: argsLog };
+  delete env.NODE_OPTIONS; // the suite's preload is a relative path, and the fakes run from the vault
+  delete env.AOS_HEADLESS;
+  const cfg = deepMerge(DEFAULTS, user);
+  const dirs = { claudeDir, codexDir };
+  const log = () => (fs.existsSync(argsLog) ? fs.readFileSync(argsLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  const dir = (id = 'assistant') => AT.threadDir(vault, id);
+  const ctl = (id = 'assistant') => AT.approvalDir(id, env);
+  const rows = (id = 'assistant') => AT.readRows(dir(id)).rows;
+  const state = (id = 'assistant') => AT.readState(ctl(id));
+  return { root, vault, claudeDir, codexDir, configFile, env, cfg, dirs, log, dir, ctl, rows, state };
+}
+
+/** startTurn with the worker run in this process: spawn starts runWorker on the next tick (a real fork takes longer
+ *  still), and settle() awaits every worker started. A worker's own startTurn (a late answer's report-back) uses the same
+ *  spawn (deps.workerSpawn). */
+function harness(w, extraDeps = {}) {
+  const workers = [];
+  const spawns = [];
+  const deps = { cfg: w.cfg, dirs: w.dirs, loggedIn: async () => true, guardNotify: () => {}, ...extraDeps };
+  const spawn = (bin, args, opts) => {
+    spawns.push({ bin, args, opts });
+    workers.push(new Promise((resolve) => setImmediate(() => resolve(AR.runWorker(w.vault, args[args.indexOf('--worker') + 1], { env: opts.env, deps })))));
+    return { unref() {}, on() {} };
+  };
+  if (!deps.workerSpawn) deps.workerSpawn = spawn;
+  const send = (id, text, input = {}) => AR.startTurn(w.vault, id, { text, ...input }, { env: w.env, spawn, cfg: w.cfg, dirs: w.dirs });
+  const settle = async () => { while (workers.length) await workers.shift(); };
+  return { send, settle, spawn, spawns, deps };
+}
+
+function cli(w, argv, opts = {}) {
+  const out = [];
+  const err = [];
+  const run = main(argv, { out: (s) => out.push(s), err: (s) => err.push(s), env: w.env, vault: w.vault, cfg: w.cfg, ...opts });
+  return Promise.resolve(run).then((code) => ({ code, out: out.join(''), err: err.join('') }));
+}
+
+async function waitFor(fn, what, ms = 15000) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+const flag = (args, f) => args[args.indexOf(f) + 1];
+
+/** fn(client) against the real agenticos MCP server, started with the world's env plus `extraEnv` (AOS_HEADLESS among
+ *  them when wanted: the world's env has no preload to drop it). Its detached workers inherit that env. */
+async function withClient(w, extraEnv, fn) {
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+  const transport = new StdioClientTransport({ command: process.execPath, args: [SERVER], env: { ...w.env, ...extraEnv } });
+  const client = new Client({ name: 'agent-world-test', version: '0.0.0' });
+  await client.connect(transport);
+  try { return await fn(client); } finally { await client.close(); }
+}
+
+module.exports = { FAKE_CLAUDE, FAKE_CODEX, claudeAgent, codexAgent, world, harness, cli, waitFor, flag, withClient, SERVER };

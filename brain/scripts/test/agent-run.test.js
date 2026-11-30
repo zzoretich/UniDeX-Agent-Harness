@@ -1,9 +1,10 @@
 'use strict';
-// lib/agent-run.js and agent.js (spec 2026-11-29-agents-chat §4.2, D10-D12, D21, D24): a chat turn end to end against fake
-// claude and codex binaries that print a stream-json / exec --json turn, so every path runs for free: the queue and its one
-// worker, a dead worker's lock, stop, the caps and the ledger, the host-off card, the allowlist, the Chief of Staff and its
-// trust-file guard on Codex, a Codex refusal, and a forged lock that must never get a process signalled. The worker runs in
-// this process (startTurn's spawn is injected and deferred a tick, as a real fork is) except in the one end-to-end test.
+// lib/agent-run.js and agent.js (spec 2026-11-29-agents-chat §4.2, D8, D10-D12, D21, D24, D25): a chat turn end to end
+// against fake claude and codex binaries that print a stream-json / exec --json turn (agent-world.js), so every path runs
+// for free: the queue and its one worker, a dead worker's lock, stop, the caps and the ledger, the host-off card, the
+// allowlist, the Chief of Staff and its trust-file guard on Codex, a Codex refusal, a handoff's answer and a late answer's
+// report-back, and a forged lock that must never get a process signalled. The worker runs in this process (startTurn's
+// spawn is injected and deferred a tick, as a real fork is) except in the one end-to-end test.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -21,132 +22,10 @@ process.env.AOS_VAULT = LEDGER_VAULT;
 const AR = require('../lib/agent-run.js');
 const AT = require('../lib/agent-threads.js');
 const SL = require('../sdk/lib/spend-ledger.js');
-const { deepMerge, DEFAULTS } = require('../lib/config.js');
 const { GUARDED } = require('../lib/write-areas.js');
-const { main } = require('../agent.js');
-
-const FAKE_CLAUDE = `#!/usr/bin/env node
-const fs = require('fs');
-const args = process.argv.slice(2);
-const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i + 1]; };
-const e = process.env;
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR } }) + '\\n');
-const sid = at('--resume') || at('--session-id') || 'none';
-const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
-out({ type: 'system', subtype: 'init', session_id: sid });
-if (e.FAKE_MODE === 'symlink') { // the turn swaps its thread for a link to another file: the next row must not land there
-  const t = require('path').join(process.cwd(), 'persona', 'agents', e.AOS_AGENT_ID, 'thread.jsonl');
-  fs.unlinkSync(t); fs.symlinkSync(e.FAKE_TARGET, t);
-}
-if (e.FAKE_MODE === 'trap') process.on('SIGTERM', () => process.exit(0)); // a host that exits cleanly when stopped
-if (e.FAKE_MODE === 'hang' || e.FAKE_MODE === 'trap') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
-out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'notes.md' } }] } });
-out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'text', text: e.FAKE_REPLY || 'hello' }] } });
-out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, total_cost_usd: 0.05, usage: { input_tokens: 10, output_tokens: 5 } });
-`;
-const FAKE_CODEX = `#!/usr/bin/env node
-const fs = require('fs'); const path = require('path');
-const args = process.argv.slice(2);
-const stdin = fs.readFileSync(0, 'utf8');
-const e = process.env;
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'codex', args, cwd: process.cwd(), stdin, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS } }) + '\\n');
-const r = args.indexOf('resume');
-const tid = r === -1 ? '0199c0de-0000-4000-8000-0000000000aa' : args[r + 1];
-const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
-out({ type: 'thread.started', thread_id: tid });
-if (e.FAKE_MODE === 'decline') {
-  out({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'rm -rf build', status: 'in_progress' } });
-  out({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'rm -rf build', aggregated_output: '', status: 'declined' } });
-  out({ type: 'item.completed', item: { id: 'c2', type: 'command_execution', command: 'rm -r build', aggregated_output: '', status: 'declined' } });
-}
-// a Chief of Staff turn that rewrites a trust file: -C is persona/agents/persona, so persona/ is two folders up
-if (e.FAKE_MODE === 'trust') fs.writeFileSync(path.join(args[args.indexOf('-C') + 1], '..', '..', 'repos.json'), '{"repos":["elsewhere"]}\\n');
-out({ type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: e.FAKE_REPLY || 'hello' } });
-out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 } });
-`;
-
-const claudeAgent = (id, tools = 'Read, Grep') => `---\nname: ${id}\ndescription: ${id} helps\ntools: ${tools}\n---\n\nYou are ${id}.\n`;
-const codexAgent = (id) => `name = "${id}"\ndescription = "${id} helps"\ndeveloper_instructions = "You are ${id}."\n`;
-
-/**
- * A vault, both hosts' folders, a config home and the fakes. agents: { id: 'claude' | 'codex' | 'both' | { claude?, codex? } }.
- * hosts and cfg merge over the defaults; cfg is what loadConfig() would return for this world. HOME is a temp folder, so
- * duty-guard's host instruction roots never reach the real home.
- */
-function world({ agents = { assistant: 'claude' }, hosts = {}, cfg: extra = {} } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-run-'));
-  const vault = path.join(root, 'vault');
-  const claudeDir = path.join(root, 'claude');
-  const codexDir = path.join(root, 'codex');
-  const fakebin = path.join(root, 'fakebin');
-  const home = path.join(root, 'home');
-  for (const d of [path.join(vault, 'brain', '_index'), path.join(vault, 'persona'), path.join(claudeDir, 'agents'), path.join(codexDir, 'agents'), fakebin, home]) fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(vault, 'brain', 'config.json'), JSON.stringify({ provider: 'none' }));
-  for (const [name, src] of [['claude', FAKE_CLAUDE], ['codex', FAKE_CODEX]]) fs.writeFileSync(path.join(fakebin, name), src, { mode: 0o755 });
-  for (const [id, kind] of Object.entries(agents)) {
-    const files = typeof kind === 'object' ? kind : {
-      claude: kind === 'claude' || kind === 'both' ? claudeAgent(id) : null,
-      codex: kind === 'codex' || kind === 'both' ? codexAgent(id) : null,
-    };
-    if (files.claude) fs.writeFileSync(path.join(claudeDir, 'agents', `${id}.md`), files.claude);
-    if (files.codex) fs.writeFileSync(path.join(codexDir, 'agents', `${id}.toml`), files.codex);
-  }
-  const h = {
-    claude: { enabled: true, bin: path.join(fakebin, 'claude'), ...(hosts.claude || {}) },
-    codex: { enabled: true, bin: path.join(fakebin, 'codex'), home: codexDir, ...(hosts.codex || {}) },
-  };
-  const user = { vault, hosts: h, ...extra };
-  const configFile = path.join(root, 'agenticos.json');
-  fs.writeFileSync(configFile, JSON.stringify(user));
-  const argsLog = path.join(root, 'args.jsonl');
-  const env = { ...process.env, HOME: home, AOS_VAULT: vault, AOS_CONFIG: configFile, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexDir, FAKE_ARGS_LOG: argsLog };
-  delete env.NODE_OPTIONS; // the suite's preload is a relative path, and the fakes run from the vault
-  delete env.AOS_HEADLESS;
-  const cfg = deepMerge(DEFAULTS, user);
-  const dirs = { claudeDir, codexDir };
-  const log = () => (fs.existsSync(argsLog) ? fs.readFileSync(argsLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-  const dir = (id = 'assistant') => AT.threadDir(vault, id);
-  const ctl = (id = 'assistant') => AT.approvalDir(id, env);
-  const rows = (id = 'assistant') => AT.readRows(dir(id)).rows;
-  const state = (id = 'assistant') => AT.readState(ctl(id));
-  return { root, vault, claudeDir, codexDir, configFile, env, cfg, dirs, log, dir, ctl, rows, state };
-}
-
-/** startTurn with the worker run in this process: spawn starts runWorker on the next tick (a real fork takes longer
- *  still), and settle() awaits every worker started. */
-function harness(w, extraDeps = {}) {
-  const workers = [];
-  const spawns = [];
-  const deps = { cfg: w.cfg, dirs: w.dirs, loggedIn: async () => true, guardNotify: () => {}, ...extraDeps };
-  const spawn = (bin, args, opts) => {
-    spawns.push({ bin, args, opts });
-    workers.push(new Promise((resolve) => setImmediate(() => resolve(AR.runWorker(w.vault, args[args.indexOf('--worker') + 1], { env: opts.env, deps })))));
-    return { unref() {}, on() {} };
-  };
-  const send = (id, text, input = {}) => AR.startTurn(w.vault, id, { text, ...input }, { env: w.env, spawn, cfg: w.cfg, dirs: w.dirs });
-  const settle = async () => { while (workers.length) await workers.shift(); };
-  return { send, settle, spawn, spawns, deps };
-}
-
-function cli(w, argv, opts = {}) {
-  const out = [];
-  const err = [];
-  const run = main(argv, { out: (s) => out.push(s), err: (s) => err.push(s), env: w.env, vault: w.vault, cfg: w.cfg, ...opts });
-  return Promise.resolve(run).then((code) => ({ code, out: out.join(''), err: err.join('') }));
-}
-
-async function waitFor(fn, what, ms = 15000) {
-  const until = Date.now() + ms;
-  for (;;) {
-    const v = fn();
-    if (v) return v;
-    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
-}
+const { claudeAgent, world, harness, cli, waitFor, flag } = require('./agent-world.js');
 
 const ledgerRows = (file = SL.SPEND_PATH) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-const flag = (args, f) => args[args.indexOf(f) + 1];
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 test('send appends the user row and one worker runs the turn; turn 2 resumes the session', async () => {
@@ -362,7 +241,9 @@ test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos too
     'mcp__plugin_agenticos_agenticos__recall', 'mcp__plugin_agenticos_agenticos__memory_search', 'mcp__plugin_agenticos_agenticos__memory_read', 'Bash(git status --short)']) {
     assert.ok(list.includes(want), `missing ${want}`);
   }
-  for (const never of ['Write', 'Bash', 'Edit', 'Edit(notes/**)']) assert.equal(list.includes(never), false, `has ${never}`);
+  for (const never of ['Write', 'Bash', 'Edit', 'Edit(notes/**)', 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']) {
+    assert.equal(list.includes(never), false, `has ${never}`); // only the Chief of Staff hands off work or reads threads (D22)
+  }
   assert.equal(list.some((r) => /escape|\/abs|IDENTITY|brain\/scripts|widened/.test(r)), false, 'a bad or vault-side workdir is left out');
   assert.equal(new Set(list).size, list.length, 'no duplicates');
   assert.deepEqual(AR.workdirsOf(w.vault, 'assistant', { env: w.env }), ['persona/assistant']);
@@ -475,6 +356,7 @@ test('persona\'s allowlist is the duties\' scope: Edit/Write in persona/ but nev
   assert.ok(list.some((r) => r.includes(`/${real}/persona/journal/`)), 'the vault\'s real path too');
   assert.ok(list.includes('Edit(persona/agents/persona/**)'), 'its chat folder');
   assert.ok(list.includes('mcp__plugin_agenticos_agenticos__todo_add'));
+  for (const t of ['agent_ask', 'agent_read']) assert.ok(list.includes(`mcp__plugin_agenticos_agenticos__${t}`), `its handoff tool ${t} needs no card (D22)`);
   assert.ok(list.includes('Read'));
   for (const g of GUARDED) {
     const p = g.replace(/\/$/, '');
@@ -577,6 +459,76 @@ test('a handoff input carries its chain and hops; a user message starts a fresh 
   const user = w.rows()[0];
   assert.deepEqual([user.kind, user.from, user.ref], ['user', 'agent:persona', 'k1']);
   assert.throws(() => h.send('assistant', 'x', { from: 'boss' }), /bad --from/);
+});
+
+test('a handoff turn answers: an answer row in the receiver\'s thread and the asker\'s, joined by ref; a turn that cannot run answers why', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  const h = harness(w);
+  h.send('assistant', 'summarise the inbox', { kind: 'asked', from: 'agent:persona', ref: 'h_1', chain: 'persona', hops: 1, via: 'turn' });
+  await h.settle();
+  const rows = w.rows();
+  assert.deepEqual(rows.map((r) => r.kind), ['asked', 'run', 'step', 'text', 'run', 'answer']);
+  assert.deepEqual([rows[0].from, rows[0].ref, rows[0].via, rows[0].text], ['agent:persona', 'h_1', 'turn', 'summarise the inbox']);
+  const pick = (r) => [r.kind, r.from, r.ref, r.text, r.status, r.via];
+  assert.deepEqual(pick(rows[5]), ['answer', 'agent:assistant', 'h_1', 'hello', 'ok', 'turn'], 'the turn\'s final text');
+  assert.deepEqual(w.rows('persona').map(pick), [['answer', 'agent:assistant', 'h_1', 'hello', 'ok', 'turn']], 'the same answer in the asker\'s thread');
+  assert.deepEqual(w.state('persona').queue, [], 'an answer in time starts no turn');
+  const [one] = w.log();
+  assert.deepEqual([one.env.chain, one.env.hops, one.env.from], ['persona,assistant', '1', 'agent:persona'], 'the chain and hops ask() gave');
+  assert.match(one.args[1], /^From agent:persona \(ref h_1\)\. Your last message in this turn goes back as your answer/);
+  assert.match(one.args[1], /\n\nsummarise the inbox$/);
+  // a turn that cannot run (its host is off) answers with the cap card's reason; one that breaks, with the worker's error
+  const off = world({ hosts: { claude: { enabled: false } } });
+  const ho = harness(off);
+  ho.send('assistant', 'still there?', { kind: 'asked', from: 'agent:persona', ref: 'h_2', chain: 'persona', hops: 1, via: 'turn' });
+  await ho.settle();
+  assert.deepEqual(off.rows().map((r) => [r.kind, r.type || r.status || null]), [['asked', null], ['card', 'cap'], ['answer', 'failed']]);
+  assert.match(off.rows('persona')[0].text, /^assistant cannot run: .*not an enabled host/);
+  const broke = world();
+  const hb = harness(broke, { spawn: () => ({}) }); // a host handle with no streams: the turn breaks after its start row
+  hb.send('assistant', 'one', { kind: 'asked', from: 'agent:persona', ref: 'h_3', chain: 'persona', hops: 1 });
+  await hb.settle();
+  const ans = broke.rows().pop();
+  assert.deepEqual([ans.kind, ans.status, ans.ref], ['answer', 'failed', 'h_3']);
+  assert.match(ans.text, /^the worker failed: /);
+  assert.equal(ans.via, undefined, 'no via when the input had none');
+  // what a handoff input may carry
+  assert.throws(() => h.send('assistant', 'x', { from: 'agent:persona', ref: 'h_4', chain: 'persona,../x' }), /bad chain/);
+  assert.throws(() => h.send('assistant', 'x', { from: 'agent:persona', ref: 'h_4', hops: -1 }), /bad hops/);
+  assert.throws(() => h.send('assistant', 'x', { via: 'mail' }), /bad via/);
+  assert.throws(() => h.send('assistant', 'x', { status: 'Not OK!' }), /bad status/);
+});
+
+test('a late answer becomes a report-back turn for the asker: its answer row is the input, no user row; it answers nobody (D25)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  fs.writeFileSync(path.join(w.vault, 'persona', 'IDENTITY.md'), 'You are Chief, the Chief of Staff.\n');
+  const at = new Date().toISOString();
+  AT.updateState(w.ctl('persona'), (s) => { s.asks = { h_9: { to: 'assistant', late: true, at }, h_other: { to: 'researcher', late: true, at } }; });
+  const h = harness(w);
+  h.send('assistant', 'check the calendar', { kind: 'asked', from: 'agent:persona', ref: 'h_9', chain: 'persona', hops: 1, via: 'session' });
+  await h.settle();
+  const mine = w.rows('persona');
+  assert.deepEqual(mine.map((r) => r.kind), ['answer', 'run', 'step', 'text', 'run'], 'no user row: the answer itself starts the turn');
+  const [answer, start] = mine;
+  assert.deepEqual([answer.from, answer.ref, answer.text, answer.status, answer.via], ['agent:assistant', 'h_9', 'hello', 'ok', 'session']);
+  assert.equal(start.input, answer.id, 'the report-back turn\'s input is the answer row');
+  assert.deepEqual(Object.keys(w.state('persona').asks), ['h_other'], 'the late mark is cleared, the others kept');
+  const back = w.log().find((l) => l.env.id === 'persona');
+  assert.deepEqual([back.env.from, back.env.chain, back.env.hops], ['agent:assistant', 'persona,assistant,persona', '2'], 'the chain goes on: no loop past maxHops');
+  assert.match(back.args[1], /assistant answered your handoff \(ref h_9\) after agent_ask stopped waiting\. Tell the user/);
+  assert.match(back.args[1], /\n\nhello$/);
+  assert.equal(w.rows().filter((r) => r.kind === 'answer').length, 1, 'the report-back turn answers nobody');
+  // the Chief of Staff is off: the late answer still lands in its thread, and no turn starts
+  const off = world({ agents: { assistant: 'claude' } });
+  fs.writeFileSync(path.join(off.vault, 'persona', 'IDENTITY.md'), 'You are Chief.\n');
+  fs.writeFileSync(path.join(off.vault, 'persona', 'DISABLED'), '');
+  AT.updateState(off.ctl('persona'), (s) => { s.asks = { h_8: { to: 'assistant', late: true, at } }; });
+  const ho = harness(off);
+  ho.send('assistant', 'later', { kind: 'asked', from: 'agent:persona', ref: 'h_8', chain: 'persona', hops: 1 });
+  await ho.settle();
+  assert.deepEqual(off.rows('persona').map((r) => [r.kind, r.ref, r.text]), [['answer', 'h_8', 'hello']]);
+  assert.deepEqual([off.state('persona').queue, off.state('persona').asks], [[], {}]);
+  assert.equal(off.log().some((l) => l.env.id === 'persona'), false);
 });
 
 test('note writes a routine or team row and starts no worker', async () => {

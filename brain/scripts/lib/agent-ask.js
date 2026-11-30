@@ -1,0 +1,254 @@
+'use strict';
+/**
+ * agent-ask.js — the Chief of Staff's handoffs and the agents' scoped writers (spec 2026-11-29-agents-chat §4.4, D8, D22,
+ * D24, D25, D27, D31), behind four agenticos MCP tools (sdk/lib/agent-tools.js): agent_ask, agent_read, todo_add and
+ * notify_post.
+ *
+ *   callerOf(env, { vault, cfg })  →  { id, via: 'turn' | 'session' } | null: who calls a tool. An agent turn is its
+ *     AOS_AGENT_ID (set by the worker, agent-run.js, never by the model); any other headless job (a duty, a routine) is
+ *     nobody; an interactive session is the Chief of Staff (`persona`, via session) while the persona is on, as it is
+ *     injected there (D31; agent-run personaOff).
+ *   ask({ vault, caller, to, task, env, cfg, spawn, dirs, pollMs })  →  Promise<{ status: 'answered', text, ref, result } |
+ *     { status: 'started', ref }>. Only the Chief of Staff (D22). Refused (T.Refusal), writing nothing: a `to` that is no
+ *     agent id, itself, or no agent in either host's folder; a `to` already in the chain (D27: AOS_AGENT_CHAIN for a turn,
+ *     the Chief of Staff alone for a session); a hop past agents.maxHops (the caller's AOS_AGENT_HOPS plus this one); an
+ *     empty task or one over TASK_MAX. Then an `ask` row { to, task, ref, via } in the caller's thread, and the receiver's
+ *     turn starts with an `asked` row as its input (agent-run startTurn: the chain, one more hop, via), run by a detached
+ *     worker that writes the `answer` row to both threads when the turn ends, however it ends. ask polls the receiver's
+ *     thread for that answer up to agents.askTimeoutSec; past it, under the caller's state lock (the one the worker checks
+ *     the mark under), it looks once more in both threads and else marks the ref late in the caller's state.json (`asks:
+ *     { <ref>: { to, late: true, at } }`, a week's marks kept), so the answer becomes a report-back turn (D25). `result`
+ *     is the answer's status (ok, failed, killed, blocked).
+ *   readThread({ vault, caller, id, last })  →  the last min(last, READ_MAX) rows of an agent's thread, one line each:
+ *     `<ts> <kind> <from>: <text>` (white space folded, cut at LINE_MAX; a torn line skipped). Only the Chief of Staff.
+ *   addTodo({ vault, caller, text })  →  { line }: `- [ ] <text> #agent/<id>` as the last item under `## Open` in
+ *     <vault>/TODO.md (after the last item and its indented lines), seeded with /todo's TODO_SEED when missing or empty;
+ *     one line (control characters and runs of white space become one space), at most TODO_MAX characters, under the
+ *     file's fsx lock, every other byte kept (line endings included). Only an agent turn.
+ *   postNotice({ vault, caller, title, body, level, cfg, now })  →  notifications.post's result, from the agent (its id,
+ *     or that id as a sender slug when it is not one); title ≤ TITLE_MAX, body ≤ BODY_MAX, level (default info) and the
+ *     rest checked by notifications.js. Only an agent turn.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const AT = require('./agent-threads.js');
+const AR = require('./agent-run.js');
+const T = require('./teams.js');
+const fsx = require('./fsx.js');
+
+const TASK_MAX = 4000;
+const READ_MAX = 50;
+const READ_DEFAULT = 20;
+const LINE_MAX = 4000;
+const TODO_MAX = 500;
+const TITLE_MAX = 120;
+const BODY_MAX = 4000;
+const POLL_MS = 500;
+/** How many of a thread's last rows a look for the answer scans. */
+const SCAN_ROWS = 500;
+/** A late mark whose answer never came is dropped after a week. */
+const LATE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+/** The variables a worker sets on its turn's host (agent-run runTurn): the receiver's worker gets its own, never these. */
+const TURN_ENV = ['AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'];
+/** /todo's seed for a missing TODO.md (plugin/commands/todo.md; vault-template/TODO.md). */
+const TODO_SEED = '# To-Do\n\nWritten by the Workbench To-Do tab and `/todo`. Tasks-plugin syntax: 📅 due date, ⏫ 🔼 🔽 priority, #tags.\n'
+  + 'Ticking an item moves it to Done with its completion date (✅).\n\n## Open\n\n## Done\n';
+const ITEM_RE = /^([-*]) \[([ xX])\] ?(.*)$/;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+function defaultConfig() { return require('./config.js').loadConfig(); }
+
+/** See the module comment. */
+function callerOf(env = process.env, { vault } = {}) {
+  const id = env.AOS_AGENT_ID;
+  if (id) return T.AGENT_RE.test(id) ? { id, via: 'turn' } : null;
+  if (env.AOS_HEADLESS === '1') return null;
+  return vault && !AR.personaOff(vault) ? { id: AT.PERSONA_ID, via: 'session' } : null;
+}
+
+function chiefOnly(caller, what) {
+  if (caller && caller.id === AT.PERSONA_ID) return;
+  throw new T.Refusal(caller
+    ? `only the Chief of Staff can ${what}; ${caller.id} cannot (D22): put what you need in your reply`
+    : `only the Chief of Staff can ${what}, from its own chat turn or a session where it is on`);
+}
+
+function agentOnly(caller, what) {
+  if (caller && caller.via === 'turn') return;
+  throw new T.Refusal(`${what} works only in a background agent turn (aos agent); outside one, use /todo or aos notify`);
+}
+
+/** agents.askTimeoutSec, or its default. */
+function askTimeoutSec(cfg) {
+  const s = Number(((cfg && cfg.agents) || {}).askTimeoutSec);
+  return Number.isFinite(s) && s > 0 ? s : 600;
+}
+
+/** The chain an ask comes from: a turn's AOS_AGENT_CHAIN (the worker ends it with the turn's own id), a session's
+ *  Chief of Staff alone. */
+function chainOf(caller, env) {
+  const chain = caller.via === 'turn' ? String(env.AOS_AGENT_CHAIN || '').split(',').map((s) => s.trim()).filter((s) => T.AGENT_RE.test(s)) : [];
+  if (!chain.includes(caller.id)) chain.push(caller.id);
+  return chain;
+}
+
+/** h_<base36 ms><4 hex>, as card ids are c_… */
+const newRef = () => `h_${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
+
+/** The thread's `answer` row for `ref` among its last rows, or null. */
+function findAnswer(dir, ref) {
+  return AT.readRows(dir, { last: SCAN_ROWS }).rows.find((r) => r.kind === 'answer' && r.ref === ref) || null;
+}
+
+/** What changes when a row is appended (or the file rewritten): a poll reads the rows only then. */
+function threadStamp(dir) {
+  try { const st = fs.statSync(path.join(dir, 'thread.jsonl')); return `${st.size}:${st.mtimeMs}`; } catch { return null; }
+}
+
+const answered = (row, ref) => ({ status: 'answered', text: String(row.text === undefined || row.text === null ? '' : row.text), ref, result: row.status || null });
+
+/** See the module comment. */
+async function ask({ vault, caller, to, task, env = process.env, cfg, spawn, dirs, pollMs = POLL_MS } = {}) {
+  chiefOnly(caller, 'hand off work with agent_ask');
+  const c = cfg || defaultConfig();
+  const agents = (c && c.agents) || {};
+  if (typeof to !== 'string' || !T.AGENT_RE.test(to)) throw new T.Refusal(`agent_ask needs an agent id to hand the task to (got ${JSON.stringify(String(to)).slice(0, 90)})`);
+  if (to === caller.id) throw new T.Refusal('the Chief of Staff never hands work to itself: do it in this turn');
+  const text = typeof task === 'string' ? task : '';
+  if (!text.trim()) throw new T.Refusal('agent_ask needs a task');
+  if (text.length > TASK_MAX) throw new T.Refusal(`the task is ${text.length} characters; agent_ask takes at most ${TASK_MAX}`);
+  const missing = AR.missingAgent(vault, to, dirs || AR.dirsFor(env, c));
+  if (missing) throw new T.Refusal(missing);
+  const chain = chainOf(caller, env);
+  if (chain.includes(to)) throw new T.Refusal(`${to} is already in this handoff chain (${chain.join(' → ')}), so it is not asked again (D27): a receiver puts any question in its answer`);
+  const hops = caller.via === 'turn' ? Math.max(0, Math.floor(Number(env.AOS_AGENT_HOPS) || 0)) : 0;
+  const maxHops = Number.isInteger(agents.maxHops) && agents.maxHops > 0 ? agents.maxHops : 8;
+  if (hops + 1 > maxHops) throw new T.Refusal(`this chain has taken ${hops} hop(s) and agents.maxHops is ${maxHops}, so ${to} is not asked`);
+
+  const ref = newRef();
+  const via = caller.via;
+  const mine = AT.threadDir(vault, caller.id);
+  const theirs = AT.threadDir(vault, to);
+  AT.appendRow(mine, { kind: 'ask', from: caller.id, to, task: text, ref, via });
+  const workerEnv = { ...env };
+  for (const k of TURN_ENV) delete workerEnv[k];
+  try {
+    AR.startTurn(vault, to, { kind: 'asked', from: `agent:${caller.id}`, ref, text, chain: chain.join(','), hops: hops + 1, via }, { env: workerEnv, spawn, cfg: c, dirs });
+  } catch (e) {
+    AT.appendRow(mine, { kind: 'answer', from: `agent:${to}`, ref, text: `the handoff did not start: ${e.message}`, status: 'failed', via });
+    throw e;
+  }
+
+  const deadline = Date.now() + askTimeoutSec(c) * 1000;
+  let seen = null;
+  for (;;) {
+    const stamp = threadStamp(theirs);
+    if (stamp !== seen) {
+      seen = stamp;
+      const a = findAnswer(theirs, ref);
+      if (a) return answered(a, ref);
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    await sleep(Math.min(pollMs, left));
+  }
+  let found = null;
+  AT.updateState(AT.approvalDir(caller.id, env), (s) => {
+    found = findAnswer(theirs, ref) || findAnswer(mine, ref);
+    if (found) return;
+    const now = Date.now();
+    const asks = {};
+    for (const [k, v] of Object.entries(plainObject(s.asks) ? s.asks : {})) {
+      if (plainObject(v) && now - (Date.parse(v.at) || 0) < LATE_KEEP_MS) asks[k] = v;
+    }
+    asks[ref] = { to, late: true, at: new Date(now).toISOString() };
+    s.asks = asks;
+  });
+  return found ? answered(found, ref) : { status: 'started', ref };
+}
+
+const fold = (v) => String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
+
+/** A row's text for agent_read: its words, or for a row with none, what it records. */
+function rowText(r) {
+  switch (r.kind) {
+    case 'ask': return `${r.to}: ${r.task}`;
+    case 'answer': return `${r.status && r.status !== 'ok' ? `[${r.status}] ` : ''}${r.text}`;
+    case 'card': return `${r.type || 'card'} card: ${r.title || ''}`;
+    case 'decision': return `${r.choice} (${r.by}) on ${r.card}`;
+    case 'run': return [r.phase, r.status, r.error].filter(Boolean).join(' ');
+    case 'step': return r.summary || r.tool;
+    default: return r.text;
+  }
+}
+
+/** See the module comment. → the lines, oldest first ([] when there is no thread). */
+function readThread({ vault, caller, id, last } = {}) {
+  chiefOnly(caller, 'read an agent\'s thread with agent_read');
+  if (typeof id !== 'string' || !T.AGENT_RE.test(id)) throw new T.Refusal(`agent_read needs an agent id (got ${JSON.stringify(String(id)).slice(0, 90)})`);
+  const n = Math.min(Number.isInteger(last) && last > 0 ? last : READ_DEFAULT, READ_MAX);
+  return AT.readRows(AT.threadDir(vault, id), { last: n }).rows.map((r) => {
+    const text = fold(rowText(r));
+    return `${fold(r.ts)} ${fold(r.kind)} ${fold(r.from)}: ${text.length > LINE_MAX ? `${text.slice(0, LINE_MAX)}…` : text}`;
+  });
+}
+
+/** TODO.md's text with `line` as the last item under ## Open (the To-Do tab's addTodo, hud/src/data/todos.ts), keeping
+ *  every other byte: a CRLF file gets a CRLF line, a file with no final newline gets none. */
+function insertOpen(before, line) {
+  const src = before && before.trim() ? before : TODO_SEED;
+  const cr = src.includes('\r\n') ? '\r' : '';
+  const lines = src.split('\n');
+  const trailing = lines.length > 1 && lines[lines.length - 1] === '';
+  if (trailing) lines.pop();
+  const bare = (l) => l.replace(/\r$/, '');
+  let at = lines.findIndex((l) => /^## Open\s*$/.test(l));
+  if (at < 0) {
+    while (lines.length && !bare(lines[lines.length - 1]).trim()) lines.pop();
+    if (lines.length) lines.push(cr);
+    lines.push(`## Open${cr}`);
+    at = lines.length - 1;
+  }
+  let end = at + 1;
+  for (let i = at + 1; i < lines.length && !/^## /.test(lines[i]); i++) {
+    if (ITEM_RE.test(bare(lines[i])) || (/^[ \t]+\S/.test(lines[i]) && i === end)) end = i + 1;
+  }
+  lines.splice(end, 0, `${line}${cr}`);
+  return lines.join('\n') + (trailing ? '\n' : '');
+}
+
+/** See the module comment. */
+function addTodo({ vault, caller, text } = {}) {
+  agentOnly(caller, 'todo_add');
+  const raw = typeof text === 'string' ? text : '';
+  if (raw.length > TODO_MAX) throw new T.Refusal(`the to-do is ${raw.length} characters; todo_add takes at most ${TODO_MAX}`);
+  const body = raw.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (!body) throw new T.Refusal('todo_add needs text');
+  const line = `- [ ] ${body} #agent/${caller.id}`;
+  fsx.updateSync(path.join(vault, 'TODO.md'), (before) => insertOpen(before, line));
+  return { line };
+}
+
+/** See the module comment. */
+function postNotice({ vault, caller, title, body, level, cfg, now } = {}) {
+  agentOnly(caller, 'notify_post');
+  const NT = require('./notifications.js');
+  const t = typeof title === 'string' ? title : '';
+  if (t.length > TITLE_MAX) throw new T.Refusal(`the title is ${t.length} characters; notify_post takes at most ${TITLE_MAX}`);
+  const b = body === undefined || body === null ? undefined : String(body);
+  if (b !== undefined && b.length > BODY_MAX) throw new T.Refusal(`the body is ${b.length} characters; notify_post takes at most ${BODY_MAX}`);
+  const from = NT.SENDER_RE.test(caller.id) ? caller.id : NT.slugify(caller.id, 40);
+  try {
+    return NT.post({ from, title: t, body: b, level: level === undefined || level === null ? 'info' : level }, { vault, cfg: cfg || defaultConfig(), now: now || new Date() });
+  } catch (e) {
+    if (e && Array.isArray(e.errors)) throw new T.Refusal(e.message);
+    throw e;
+  }
+}
+
+module.exports = {
+  callerOf, ask, readThread, addTodo, postNotice, askTimeoutSec, insertOpen,
+  TODO_SEED, TASK_MAX, READ_MAX, TODO_MAX, TITLE_MAX, BODY_MAX,
+};

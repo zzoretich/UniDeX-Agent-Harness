@@ -1,7 +1,7 @@
 'use strict';
 /**
- * agent-tools.js — the Agents chat's MCP tools (spec 2026-11-29-agents-chat §4.3, D11). Registered by sdk/mcp-server.js
- * beside the computer tools, in the same style: registerAgentTools(server, z, { vault, env }).
+ * agent-tools.js — the Agents chat's MCP tools (spec 2026-11-29-agents-chat §4.3, §4.4, D11, D22, D24, D25, D31).
+ * Registered by sdk/mcp-server.js beside the computer tools, in the same style: registerAgentTools(server, z, { vault, env }).
  *
  *   approve {tool_name, input, tool_use_id}  →  text JSON {"behavior":"allow","updatedInput":{…}} or
  *     {"behavior":"deny","message":"…"}, Claude Code's permission-prompt-tool contract. A Claude agent turn names it with
@@ -9,19 +9,37 @@
  *     turn's allowlist comes here: lib/agent-approve.js requestApproval posts an approval card in the agent's chat and
  *     waits for the user's answer, which only `aos agent decide` (the HUD's buttons, refused headless) writes.
  *
- * approve is the second tool that writes the vault, beside wrap_session, and the only one that does so under
- * AOS_HEADLESS=1 (every agent turn is headless): it appends a card row (and on expiry a decision row) to its own agent's
- * thread only, the one AOS_AGENT_ID names (set by the worker, agent-run.js, never by the model), and writes its request
- * file outside the vault. Without AOS_AGENT_ID (an interactive session, Codex) it denies: "not an agent turn".
+ *   agent_ask {to, task}  →  the receiver's answer, or "still working on it" past agents.askTimeoutSec (its late answer
+ *     then starts a Chief of Staff turn that tells the user, D25). agent_read {id, last}  →  the last rows of an agent's
+ *     thread as lines. Both only for the Chief of Staff: its chat turn, or an interactive session while the persona is
+ *     on (D22, D31); lib/agent-ask.js.
+ *   todo_add {text}  →  a `- [ ] … #agent/<id>` line under ## Open in TODO.md. notify_post {title, body, level}  →  an
+ *     item in the Notifications tab from the agent. Both only in an agent turn (D24: an agent's to-dos and notices go
+ *     through these, not file writes).
+ *
+ * Who calls is agent-ask.js callerOf: AOS_AGENT_ID, which the worker (agent-run.js) sets on its host and so on this
+ * server, never the model; any other headless job is nobody. These tools and wrap_session write the vault; under
+ * AOS_HEADLESS=1 (every agent turn is headless) only these do, each in its own place: approve appends a card row (and on
+ * expiry a decision row) to its own agent's thread only and writes its request file outside the vault (without
+ * AOS_AGENT_ID, as in an interactive session or Codex, it denies: "not an agent turn"); agent_ask appends the handoff's
+ * rows to the Chief of Staff's thread and the receiver's and starts the receiver's turn; todo_add writes TODO.md under its
+ * lock, one line; notify_post writes one notification item.
  */
-const WRITES_THREAD = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const WRITES_VAULT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+
+const said = (text) => ({ content: [{ type: 'text', text: String(text) }] });
+function refused(tool, e) {
+  const T = require('../../lib/teams.js');
+  return { content: [{ type: 'text', text: `${tool} ${e instanceof T.Refusal ? 'refused' : 'failed'}: ${e.message}` }], isError: true };
+}
 
 function registerAgentTools(server, z, { vault, env = process.env } = {}) {
   server.registerTool(
     'approve',
     {
       title: 'Ask the user to approve a background agent\'s tool call',
-      annotations: WRITES_THREAD,
+      annotations: WRITES_VAULT,
       description: 'Internal: the permission prompt of background agent turns (aos agent), called by Claude Code itself for a tool call outside '
         + 'the turn\'s allowlist. It posts an approval card in the agent\'s chat and waits for the user\'s answer. Never call it yourself; '
         + 'outside an agent turn it always denies.',
@@ -46,6 +64,103 @@ function registerAgentTools(server, z, { vault, env = process.env } = {}) {
         }));
       } catch (e) {
         return reply({ behavior: 'deny', message: `the approval card could not be posted (${e.message}), so this call was denied` });
+      }
+    }
+  );
+
+  const AK = () => require('../../lib/agent-ask.js');
+  const config = () => require('../../lib/config.js').loadConfig();
+  const caller = (cfg) => AK().callerOf(env, { vault, cfg });
+
+  server.registerTool(
+    'agent_ask',
+    {
+      title: 'Hand a task to one of your agents and wait for its answer',
+      annotations: WRITES_VAULT,
+      description: 'Chief of Staff only. Hands a task to one of your agents (aos agent list): it runs as a turn in that agent\'s own chat, '
+        + 'so the agent remembers it, and this call waits for the answer (up to agents.askTimeoutSec). If the agent takes longer, the call '
+        + 'says it is still working, and its answer later starts a new turn of your chat to tell the user. Put everything the agent needs '
+        + 'in the task: it cannot ask you back, and puts any question in its answer.',
+      inputSchema: {
+        to: z.string().max(100).describe('The agent\'s id'),
+        task: z.string().min(1).max(4000).describe('What the agent should do, with everything it needs to know'),
+      },
+    },
+    async (args) => {
+      try {
+        const cfg = config();
+        const r = await AK().ask({ vault, caller: caller(cfg), to: args.to, task: args.task, env, cfg });
+        if (r.status === 'started') {
+          return said(`${args.to} is still working on it (ref ${r.ref}): agent_ask stopped waiting after ${AK().askTimeoutSec(cfg)} s. `
+            + 'When the answer arrives, a new turn of the Chief of Staff\'s chat tells the user; tell the user that now.');
+        }
+        const how = r.result && r.result !== 'ok' ? `${args.to}'s turn ended ${r.result}` : `${args.to} answered`;
+        return said(`${how} (ref ${r.ref}):\n\n${r.text}`);
+      } catch (e) {
+        return refused('agent_ask', e);
+      }
+    }
+  );
+
+  server.registerTool(
+    'agent_read',
+    {
+      title: 'Read an agent\'s chat',
+      annotations: READ_ONLY,
+      description: 'Chief of Staff only. The last rows of an agent\'s chat thread (at most 50), one line each: time, kind, sender, text.',
+      inputSchema: {
+        id: z.string().max(100).describe('The agent\'s id'),
+        last: z.number().int().min(1).optional().describe('How many rows (default 20, at most 50)'),
+      },
+    },
+    async (args) => {
+      try {
+        const lines = AK().readThread({ vault, caller: caller(), id: args.id, last: args.last });
+        return said(lines.length ? lines.join('\n') : `${args.id} has no chat yet`);
+      } catch (e) {
+        return refused('agent_read', e);
+      }
+    }
+  );
+
+  server.registerTool(
+    'todo_add',
+    {
+      title: 'Add a to-do to the user\'s list',
+      annotations: WRITES_VAULT,
+      description: 'In a background agent turn: adds one line to TODO.md (the To-Do tab), tagged with your agent id. Obsidian Tasks syntax '
+        + 'works in the text: 📅 YYYY-MM-DD for a due date, ⏫ 🔼 🔽 for priority, #tags.',
+      inputSchema: { text: z.string().min(1).max(500).describe('The to-do, one line') },
+    },
+    async (args) => {
+      try {
+        return said(`Added to TODO.md: ${AK().addTodo({ vault, caller: caller(), text: args.text }).line}`);
+      } catch (e) {
+        return refused('todo_add', e);
+      }
+    }
+  );
+
+  server.registerTool(
+    'notify_post',
+    {
+      title: 'Post a notification to the user',
+      annotations: WRITES_VAULT,
+      description: 'In a background agent turn: posts an item to the Notifications tab from your agent. level: info (default), edition, '
+        + 'alert or breaking; keep alert and breaking for what cannot wait.',
+      inputSchema: {
+        title: z.string().min(1).max(120).describe('One line'),
+        body: z.string().max(4000).optional().describe('Markdown'),
+        level: z.string().max(20).optional().describe('info, edition, alert or breaking'),
+      },
+    },
+    async (args) => {
+      try {
+        const cfg = config();
+        const r = AK().postNotice({ vault, caller: caller(cfg), title: args.title, body: args.body, level: args.level, cfg });
+        return said(`Posted ${r.id} to the Notifications tab${r.downgraded ? ' as info: over notifications.maxPerSenderPerHour' : ''}`);
+      } catch (e) {
+        return refused('notify_post', e);
       }
     }
   );
