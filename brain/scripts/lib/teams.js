@@ -262,7 +262,7 @@ function tail(t, { n = 20, item } = {}) {
 
 // ── board writes ──
 
-function withLock(file, fn) { return fsx.withLockSync(file, fn, { timeoutMs: 10000 }); }
+function withLock(file, fn, opts = {}) { return fsx.withLockSync(file, fn, { timeoutMs: 10000, ...opts }); }
 function withBoard(t, fn) { return withLock(path.join(t.dir, 'board.jsonl'), fn); }
 
 /** True when `want`, a partial object, matches `have`: objects key by key (recursively), anything else by JSON equality. */

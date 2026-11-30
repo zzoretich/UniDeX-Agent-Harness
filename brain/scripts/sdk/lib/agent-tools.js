@@ -7,7 +7,9 @@
  *     {"behavior":"deny","message":"…"}, Claude Code's permission-prompt-tool contract. A Claude agent turn names it with
  *     --permission-prompt-tool mcp__plugin_agenticos_agenticos__approve (headless.agentArgs), so every call outside the
  *     turn's allowlist comes here: lib/agent-approve.js requestApproval posts an approval card in the agent's chat and
- *     waits for the user's answer, which only `aos agent decide` (the HUD's buttons, refused headless) writes.
+ *     waits for the user's answer, which only `aos agent decide` (the HUD's buttons, refused headless) writes. It answers
+ *     only a Claude Code turn: the worker sets AOS_AGENT_HOST on the turn's host, which Claude Code passes on to this server
+ *     and a Codex registration does not forward, so anything but `claude` denies.
  *
  *   agent_ask {to, task}  →  the receiver's answer, or "still working on it" past agents.askTimeoutSec (its late answer
  *     then starts a Chief of Staff turn that tells the user, D25). agent_read {id, last}  →  the last rows of an agent's
@@ -28,8 +30,8 @@
  *
  * These tools and wrap_session write the vault; under AOS_HEADLESS=1 (every agent turn is headless) only these do, each in
  * its own place: approve appends a card row (and on expiry a decision row) to its own agent's thread only and writes its
- * request file outside the vault (without AOS_AGENT_ID, as in an interactive session or Codex, it denies: "not an agent
- * turn"); agent_ask appends the handoff's rows to the Chief of Staff's thread and the receiver's and starts the receiver's
+ * request file outside the vault (without AOS_AGENT_ID, as in an interactive session, it denies: "not an agent turn";
+ * without AOS_AGENT_HOST=claude, as on Codex, too); agent_ask appends the handoff's rows to the Chief of Staff's thread and the receiver's and starts the receiver's
  * turn; todo_add writes TODO.md under its lock, one line; notify_post writes one notification item; agent_instructions
  * appends one card row to the caller's own thread and writes its request outside the vault (the agent file changes only
  * when the user approves it, through decide, which is refused headless).
@@ -68,6 +70,9 @@ function registerAgentTools(server, z, { vault, env = process.env } = {}) {
       const id = env.AOS_AGENT_ID;
       if (!id || !T.AGENT_RE.test(id) || !env.AOS_AGENT_RUN) {
         return reply({ behavior: 'deny', message: 'not an agent turn: approve answers only for a background agent turn (aos agent), so this call was denied' });
+      }
+      if (env.AOS_AGENT_HOST !== 'claude') {
+        return reply({ behavior: 'deny', message: 'approve is the permission prompt of a Claude Code agent turn only (AOS_AGENT_HOST), so this call was denied' });
       }
       try {
         const AA = require('../../lib/agent-approve.js');

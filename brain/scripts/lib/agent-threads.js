@@ -5,8 +5,8 @@
  *
  *   thread.jsonl   the chat, one row per line, append-only
  *
- * What decides how a turn runs lives outside the vault, in <config home>/agenticos-agents/<id>/ (approvalDir), so no turn
- * can rewrite it (agent-run.js pathsFor):
+ * What decides how a turn runs lives outside the vault, in <config home>/agenticos-agents/<id>/ (approvalDir, made 0700),
+ * so no turn can rewrite it (agent-run.js pathsFor):
  *
  *   state.json     sessions, queue, held
  *   running.json   the one-turn lock: the runner's pid, its start time, the run id and the input it serves (no text);
@@ -146,7 +146,7 @@ function readState(dir) {
 
 /** Read, change (fn mutates or returns a new state) and write state.json under its lock. Returns the written state. */
 function updateState(dir, fn) {
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return teams.withLock(stateFile(dir), () => {
     const cur = readState(dir);
     const out = fn(cur);
@@ -170,7 +170,7 @@ const lockFile = (dir) => path.join(dir, 'running.json');
 /** Take the one-turn lock: false when a lock file exists, alive or not (reaping a dead one is releaseLock's caller's job).
  *  The record is written to a temp file and linked into place, so running.json is never seen empty. */
 function takeLock(dir, info = {}) {
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const rec = { ...info, pid: process.pid, start: teams.processStart(process.pid), startedAt: new Date().toISOString() };
   const tmp = path.join(dir, `running.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   try {

@@ -36,7 +36,8 @@
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
  *     Each turn: the daily cap (agents.perDayUsd over agent:* rows), the host (a disabled or missing one, or a saved
  *     session of the other host, is a `cap` card and no spawn), then the host with headlessEnv plus AOS_AGENT_ID,
- *     AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS and AOS_AGENT_FROM (the approve tool's card lifetime), and for Claude
+ *     AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and AOS_AGENT_HOST
+ *     (the turn's host: approve answers only claude, agent-tools.js), and for Claude
  *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h) and
  *     CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 (every Bash call starts at the vault root, where no agent writes, so an
  *     exact Always rule never runs a file the agent wrote by its bare name, agent-approve.js). A row that cannot be
@@ -788,7 +789,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   const chain = [...String(input.chain || '').split(',').map((s) => s.trim()).filter(Boolean), id].join(',');
   const childEnv = {
     ...H.headlessEnv(env, { codexHome: who.home }),
-    AOS_AGENT_ID: id, AOS_AGENT_RUN: run, AOS_AGENT_CHAIN: chain, AOS_AGENT_HOPS: String(Number(input.hops) || 0), AOS_AGENT_FROM: input.from || 'user',
+    AOS_AGENT_ID: id, AOS_AGENT_RUN: run, AOS_AGENT_CHAIN: chain, AOS_AGENT_HOPS: String(Number(input.hops) || 0), AOS_AGENT_FROM: input.from || 'user', AOS_AGENT_HOST: who.host,
     ...(claude ? { MCP_TOOL_TIMEOUT: String(MCP_WAIT_MS), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' } : {}),
   };
   const { createParser } = require('./session-events.js');
@@ -1081,7 +1082,7 @@ function setWorkdirs(vault, id, list, { env = process.env, cfg, dirs } = {}) {
     if (!out.includes(v.rel)) out.push(v.rel);
   }
   const file = path.join(pathsFor(vault, id, env).ctl, 'agent.json');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); // the control folder, allow.json's too
   T.withLock(file, () => {
     let cur = {};
     try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); if (v && typeof v === 'object' && !Array.isArray(v)) cur = v; } catch { /* missing or corrupt */ }

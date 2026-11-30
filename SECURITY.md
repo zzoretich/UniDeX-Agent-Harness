@@ -295,7 +295,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
 - **Write scope: own folders only (D24).** A Claude Code turn runs in `default` permission mode with an allowlist: the
   agent file's tools less every writing tool, `Edit` and `Write` on its chat folder (`persona/agents/<id>/`, less its
   `thread.jsonl`) and on the working folders the user set (`aos agent set`), the agenticos tools, and the exact rules the
-  user kept with Always. Any other call goes to the `approve` tool, which posts an approval card and waits for the user.
+  user kept with Always. Any other call goes to the `approve` tool, which posts an approval card and waits for the user;
+  it answers only a Claude Code turn (the worker names the turn's host, `AOS_AGENT_HOST`) and denies anything else.
   A working folder is vault-relative and refused wherever a duty's write scope is (`lib/write-areas.js`: the runtime,
   schedules, workspaces, the Chief of Staff's guarded files and every instruction area), and anywhere in `persona/teams/`
   (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`;
@@ -323,14 +324,15 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths are taken from disk, instead of stopping
   every later run.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
-  `agenticos.json`) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the working folders
-  (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode 0600, never read or
-  written through a link; `aos agent stop` denies the stopped turn's open cards through that same once-only answer, and
-  a card's two files are removed a week after it was answered) and the allow list (`allow.json`). No turn can write
-  there, so an agent can neither answer its own card, nor widen its own scope, nor release another turn's lock. `decide`
-  reads only the request file, never a thread row, and the user's answer names what the card showed: an Always answer
-  the rule (`--rule`), an instructions card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is
-  refused, with the card left open, unless it is what the request holds.
+  `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
+  working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
+  0600, never read or written through a link; `aos agent stop` denies the stopped turn's open cards through that same
+  once-only answer, and a card's two files are removed a week after it was answered) and the allow list (`allow.json`,
+  mode 0600, written under a lock file that is 0600 too). No turn can write there, so an agent can neither answer its
+  own card, nor widen its own scope, nor release another turn's lock. `decide` reads only the request file, never a
+  thread row, and the user's answer names what the card showed: an Always answer the rule (`--rule`), an instructions
+  card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is refused, with the card left open, unless it
+  is what the request holds.
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
   the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread; an
   `agent_instructions` card row in the caller's own thread (the agent file changes only when the user approves it,

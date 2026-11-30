@@ -341,7 +341,7 @@ test('allow.json: a rule that would widen a turn past D24 is dropped (Task 5 rev
     'mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos__approve', 'mcp__plugin_agenticos_agenticos', 'mcp__agenticos',
     // fix round 2: a bare name could run what the agent wrote: task runners, interpreters by pattern, script files, another folder
     'Bash(npm test)', 'Bash(make)', 'Bash(pytest)', 'Bash(cargo run)', 'Bash(python3.12 x.py)', 'Bash(nodejs x.js)', 'Bash(awk -f x y)', 'Bash(git -C repo status)',
-    'Write(**)', 'Edit(notes/**)', 'Write(*.md)', 'Write(todo.md)', 'Write(persona/IDENTITY.md)', 'Edit(persona/ledger.jsonl)', 'Write(persona/repos.json)', 'Edit(CLAUDE.md)',
+    'Write(**)', 'Edit(**)', 'Bash(**)', 'Edit(notes/**)', 'Write(*.md)', 'Write(todo.md)', 'Write(persona/IDENTITY.md)', 'Edit(persona/ledger.jsonl)', 'Write(persona/repos.json)', 'Edit(CLAUDE.md)',
     'Write(Persona/Identity.md)', 'Write(persona/agents/researcher/MEMORY.md)', 'Write(persona/agents/researcher)', 'Write(persona/agents/assistant/thread.jsonl)',
     'Write(persona/agents/assistant)', 'Write(persona/groups/crew/thread.jsonl)', 'Write(persona/assistant/IDENTITY.md)', 'Write(persona/assistant)', 'Write(persona/researcher/notes.md)', 'Write(brain/scripts/lib/x.js)',
     'Write(brain/routines/x.md)', 'Write(brain/memory/feedback/rule.md)', 'Write(brain/memory)', 'Write(.claude/settings.json)', 'Write(notes/../persona/IDENTITY.md)',
@@ -354,6 +354,15 @@ test('allow.json: a rule that would widen a turn past D24 is dropped (Task 5 rev
   const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
   for (const r of keep) assert.ok(list.includes(r), `dropped ${r}`);
   for (const r of drop) assert.equal(list.includes(r), false, `kept ${r}`);
+});
+
+test('the worker names the turn\'s host to its agenticos server (AOS_AGENT_HOST), which approve answers only for claude (B2)', async () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'codex' } });
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  h.send('researcher', 'hi');
+  await h.settle();
+  assert.deepEqual(w.log().map((l) => [l.bin, l.env.host]).sort(), [['claude', 'claude'], ['codex', 'codex']]);
 });
 
 test('a thread swapped for a symlink mid-turn: no row lands in the target, and the worker records a failed run', async () => {

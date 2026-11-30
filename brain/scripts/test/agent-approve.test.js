@@ -76,6 +76,9 @@ function cli(w, argv, env = w.env) {
     .then((code) => ({ code, out: out.join(''), err: err.join('') }));
 }
 
+/** The variables the worker sets on a Claude Code turn's host, and so on its agenticos server (agent-run runTurn). */
+const CLAUDE_TURN = { AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'r1', AOS_AGENT_FROM: 'user', AOS_AGENT_HOST: 'claude' };
+
 async function withClient(w, extraEnv, fn) {
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -91,7 +94,7 @@ async function withClient(w, extraEnv, fn) {
 test('approve writes a card and waits; decide allow returns allow with the input', async () => {
   const w = world();
   const input = { command: 'git status --short', description: 'Show the working tree' };
-  await withClient(w, { AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'r1', AOS_AGENT_FROM: 'user' }, async (client) => {
+  await withClient(w, CLAUDE_TURN, async (client) => {
     let settled = false;
     const call = client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input, tool_use_id: 'tu1' } }).then((r) => { settled = true; return r; });
     const row = await waitFor(() => w.rows().find((r) => r.kind === 'card'), 'the card row');
@@ -139,6 +142,47 @@ test('approve refuses without AOS_AGENT_ID', async () => {
     assert.equal(out.behavior, 'deny');
   });
   assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'agents')), false);
+});
+
+test('approve answers only a Claude Code turn: with AOS_AGENT_HOST anything but claude it denies and writes nothing (B2)', async () => {
+  const w = world();
+  for (const host of [{}, { AOS_AGENT_HOST: 'codex' }, { AOS_AGENT_HOST: 'Claude' }]) {
+    const env = { ...CLAUDE_TURN, ...host };
+    if (!host.AOS_AGENT_HOST) delete env.AOS_AGENT_HOST;
+    await withClient(w, env, async (client) => {
+      const out = JSON.parse((await client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls' } } })).content[0].text);
+      assert.equal(out.behavior, 'deny', JSON.stringify(host));
+      assert.match(out.message, /Claude Code/, JSON.stringify(host));
+    });
+  }
+  assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'agents')) || fs.existsSync(w.cards()), false, 'no card, no request');
+});
+
+test('allow.json\'s folder is made 0700 and its lock file 0600 (B2)', async () => {
+  const w = world();
+  const spawn = () => ({ unref() {}, on() {} });
+  // the control folder (allow.json's) is made by the first send, or by set before any send
+  AR.startTurn(w.vault, 'assistant', { text: 'hello', from: 'routine:daily' }, { env: w.env, spawn, cfg: w.cfg, dirs: w.dirs });
+  assert.equal(mode(w.ctl()), 0o700);
+  assert.equal(mode(path.dirname(w.ctl())), 0o700, 'agenticos-agents/ too');
+  AR.setWorkdirs(w.vault, 'researcher', 'notes', { env: w.env, cfg: w.cfg, dirs: w.dirs });
+  assert.equal(mode(w.ctl('researcher')), 0o700);
+  // Always writes allow.json under a lock file only its owner can read
+  const fsx = require('../lib/fsx.js');
+  const real = fsx.writeAtomic;
+  const locks = [];
+  fsx.writeAtomic = (file, ...rest) => {
+    if (path.basename(file) === 'allow.json') locks.push(mode(`${file}.lock`));
+    return real(file, ...rest);
+  };
+  try {
+    const a = await ask(w, 'Bash', { command: 'git status --short' });
+    assert.equal(AA.decide(w.vault, 'assistant', a.card, 'always', { env: w.env, rule: a.row.rule }).kept, true);
+    await a.p;
+  } finally { fsx.writeAtomic = real; }
+  assert.deepEqual(locks, [0o600]);
+  assert.equal(mode(path.join(w.ctl(), 'allow.json')), 0o600);
+  assert.equal(fs.existsSync(path.join(w.ctl(), 'allow.json.lock')), false, 'released');
 });
 
 test('always adds the exact rule to allow.json outside the vault', async () => {

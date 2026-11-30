@@ -10,8 +10,9 @@
  *   updateSync(file, fn, opts)              lock → read → fn(text | null) → write when it changed
  *   appendLineSync(file, line, opts)        one O_APPEND write; opts.lock waits for a rewrite to finish first
  *
- * The lock file holds { pid, id, until }. It is broken only when its owner's pid is gone or its `until` has passed,
- * and released only by the id that took it, so a slow holder never deletes a waiter's lock. `timeoutMs` bounds the
+ * The lock file holds { pid, id, until }, created with opts.mode (default 0666 less the umask). It is broken only when its
+ * owner's pid is gone or its `until` has passed, and released only by the id that took it, so a slow holder never deletes
+ * a waiter's lock. `timeoutMs` bounds the
  * wait; on timeout `onBusy: 'throw'` (default) throws a LockBusy error and `onBusy: 'run'` runs fn without the lock,
  * for best-effort writers that must never block a hook for long. Synchronous by design: the writers are.
  */
@@ -75,7 +76,7 @@ function withLockSync(file, fn, opts = {}) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   for (;;) {
     let fd = null;
-    try { fd = fs.openSync(lockPath, 'wx'); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    try { fd = fs.openSync(lockPath, 'wx', o.mode === undefined ? 0o666 : o.mode); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     if (fd !== null) {
       try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
       taken = true;

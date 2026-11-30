@@ -63,7 +63,10 @@ test('the Chief of Staff asks: ask, asked and answer rows joined by ref; the ans
     assert.deepEqual(w.rows('persona').map(pick), [['ask', 'persona', ref, undefined, undefined, 'turn'], pick(theirs[5])]);
     const [turn] = w.log();
     assert.deepEqual([turn.env.id, turn.env.from, turn.env.chain, turn.env.hops], ['assistant', 'agent:persona', 'persona,assistant', '1']);
-    assert.deepEqual(turn.vars, [...AK.AGENT_ENV_VARS].sort(), 'the worker sets exactly what a Codex registration forwards');
+    // what a Codex registration forwards, and the host, which only approve reads (a Codex server never sees it: it denies)
+    assert.deepEqual(turn.vars, [...AK.AGENT_ENV_VARS, 'AOS_AGENT_HOST'].sort(), 'the worker sets what a Codex registration forwards, and the host');
+    assert.equal(AK.AGENT_ENV_VARS.includes('AOS_AGENT_HOST'), false);
+    assert.ok(AK.TURN_ENV.includes('AOS_AGENT_HOST'), 'a receiver\'s worker never inherits the asker\'s host');
 
     // agent_read: compact lines, the last `last` rows
     const read = await call(client, 'agent_read', { id: 'assistant', last: 100 });

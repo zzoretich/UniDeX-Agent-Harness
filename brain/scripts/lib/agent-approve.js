@@ -410,15 +410,15 @@ function readAllow(file) {
   return Array.isArray(v) ? v.filter((r) => typeof r === 'string') : [];
 }
 
-/** Add `rule` to allow.json once, atomically, 0600, under its lock. */
+/** Add `rule` to allow.json once, atomically, 0600, under its lock (0600, in a folder made 0700). */
 function keepRule(id, rule, env) {
   const file = path.join(AT.approvalDir(id, env), 'allow.json');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   T.withLock(file, () => {
     const list = readAllow(file);
     if (!list.includes(rule)) list.push(rule);
     fsx.writeAtomic(file, `${JSON.stringify(list, null, 2)}\n`, { mode: 0o600 });
-  });
+  }, { mode: 0o600 });
 }
 
 // ── asking and answering ──

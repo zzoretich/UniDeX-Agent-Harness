@@ -55,10 +55,12 @@ const SCAN_ROWS = 500;
 /** A late mark whose answer never came is dropped after a week. */
 const LATE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** The variables a worker sets on its turn's host (agent-run runTurn): the receiver's worker gets its own, never these. */
-const TURN_ENV = ['AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'];
+const TURN_ENV = ['AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM', 'AOS_AGENT_HOST'];
 /** What the agenticos server reads from its host's environment to know its caller: a worker's turn variables and the
- *  headless flag. A Codex registration forwards exactly these (`env_vars`, cli/codex-host.js, both install modes). */
-const AGENT_ENV_VARS = ['AOS_HEADLESS', ...TURN_ENV];
+ *  headless flag. A Codex registration forwards exactly these (`env_vars`, cli/codex-host.js, both install modes): all but
+ *  AOS_AGENT_HOST, which only the approve tool reads, and approve is Claude Code's permission prompt, so a Codex server
+ *  never needs it (without it, approve denies). */
+const AGENT_ENV_VARS = ['AOS_HEADLESS', ...TURN_ENV.filter((v) => v !== 'AOS_AGENT_HOST')];
 /** "1" in the server's own env when its Codex registration forwards AGENT_ENV_VARS (written with them, never alone). */
 const IDENTITY_MARKER = 'AOS_MCP_IDENTITY';
 /** Codex's tool_timeout_sec for the agenticos server: agent_ask may wait the schema's longest agents.askTimeoutSec
