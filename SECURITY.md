@@ -339,9 +339,11 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   requested: an agent that rewrites its card row gets that answer refused.
 - **Codex forwards the agent's identity, and fails closed.** The agenticos MCP server learns whose turn calls it from the
   worker's `AOS_AGENT_*` variables. Codex starts the server with only the variables its config names, so the plugin's
-  `.mcp.json` and the direct-mode registration forward exactly those and say so with `AOS_MCP_IDENTITY=1`. A Codex server
-  without that marker has no caller at all: `agent_ask`, `agent_read`, `agent_instructions`, `todo_add` and `notify_post`
-  refuse, and it never counts as the Chief of Staff.
+  `.mcp.json` and the direct-mode registration forward exactly those and say so with `AOS_MCP_IDENTITY=1`. The
+  direct-mode edit that adds the marker stands only when the Codex CLI reads it back with the forwarded `env_vars`
+  (`codex mcp get agenticos --json`, or `config.toml` from a CLI without `--json`); otherwise it is put back, so the
+  marker never stands without the forwarding. A Codex server without that marker has no caller at all: `agent_ask`,
+  `agent_read`, `agent_instructions`, `todo_add` and `notify_post` refuse, and it never counts as the Chief of Staff.
 - **New agents, instructions and Open in Code.** `aos agent new` writes one agent file in the chosen host's agents folder
   (a stub that asks for its job) and seats it in the Chief of Staff's team; an approved instructions card rewrites only the
   agent's own file (never an `aos agents sync` copy) and resets its session. Both hold duty-guard's lock. A path a running

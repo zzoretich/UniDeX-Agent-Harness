@@ -8,7 +8,9 @@
 # `mcp add` fail, to exercise the allowFail path without touching the network.
 # With CODEX_HOME set, `mcp add` and `mcp remove` also edit "$CODEX_HOME/config.toml" the way codex-cli 0.167 does
 # (checked in a scratch Codex home): remove drops every [mcp_servers.agenticos…] table, the per-tool approvals among
-# them (agent-computer D33); add writes the server's own tables in place of any it had.
+# them (agent-computer D33); add writes the server's own tables in place of any it had. `mcp get --json` shows the
+# server's `env_vars` as config.toml lists them (FAKE_CODEX_NO_ENV_VARS=1: a CLI that does not know the key and drops
+# it); FAKE_CODEX_NO_MCP_JSON=1 is a CLI that predates `mcp get --json` (a usage error) and prints text without it.
 #
 # Plugins (design 2026-09-23-codex-plugin), answered the way Codex 0.155.1 did in the design spike: the marketplace
 # source lives in "$FAKE_CODEX_STATE.mkt", the installed plugin version in "$FAKE_CODEX_STATE.plugin" (read from
@@ -31,6 +33,16 @@ drop_server() {
     { printf "%s", blanks; blanks = ""; print }
     END { if (!skip) printf "%s", blanks }
   ' "$CODEX_HOME/config.toml" > "$CODEX_HOME/config.toml.fake" && mv "$CODEX_HOME/config.toml.fake" "$CODEX_HOME/config.toml"
+}
+# env_vars — the agenticos server's `env_vars = [...]` value in "$CODEX_HOME/config.toml" (already JSON), or [] when it
+# has none.
+env_vars() {
+  [ -n "${CODEX_HOME:-}" ] && [ -f "$CODEX_HOME/config.toml" ] || { printf '[]'; return 0; }
+  awk '
+    /^[[:space:]]*\[/ { inside = ($0 ~ /^[[:space:]]*\[mcp_servers\.agenticos\][[:space:]]*$/) }
+    inside && /^[[:space:]]*env_vars[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); printf "%s", $0; found = 1; exit }
+    END { if (!found) printf "[]" }
+  ' "$CODEX_HOME/config.toml"
 }
 # The plugin's server as codex-plugin/.mcp.json declares it: AOS_MCP_IDENTITY=1 says it forwards the agent's identity.
 PLUGIN_SERVER='{"name":"agenticos","enabled":true,"transport":{"type":"stdio","command":"sh","args":["./bin/aos","mcp-server"],"env":{"AOS_HOST":"codex","AOS_MCP_IDENTITY":"1"},"cwd":"/fake/plugins/cache/agenticos-workbench/agenticos/."}}'
@@ -90,10 +102,16 @@ case "$KEY" in
     if [ "${FAKE_CODEX_LOGGED_OUT:-}" = "1" ]; then echo "Not logged in"; exit 1; fi
     echo "Logged in using ChatGPT" ;;
   "mcp get")
+    JSON=""; for a in "$@"; do [ "$a" = "--json" ] && JSON=1; done
+    if [ -n "$JSON" ] && [ "${FAKE_CODEX_NO_MCP_JSON:-}" = "1" ]; then
+      printf "error: unexpected argument '--json' found\n\nUsage: codex mcp get <NAME>\n" >&2; exit 2
+    fi
     if [ -n "$STATE" ] && [ -f "$STATE" ]; then
       LAUNCHER=$(sed -n 1p "$STATE"); HOSTENV=$(sed -n 2p "$STATE")
+      if [ -z "$JSON" ]; then printf 'agenticos\n  enabled: true\n  transport: stdio\n  command: sh\n  args: %s mcp-server\n' "$LAUNCHER"; exit 0; fi
       if [ "$HOSTENV" = "AOS_HOST=codex" ]; then ENVJSON='{"AOS_CONFIG":"x","AOS_HOST":"codex"}'; else ENVJSON='{"AOS_CONFIG":"x"}'; fi
-      printf '{"name":"agenticos","enabled":true,"transport":{"type":"stdio","command":"sh","args":["%s","mcp-server"],"env":%s}}\n' "$LAUNCHER" "$ENVJSON"
+      VARS=""; [ "${FAKE_CODEX_NO_ENV_VARS:-}" = "1" ] || VARS=",\"env_vars\":$(env_vars)"
+      printf '{"name":"agenticos","enabled":true,"transport":{"type":"stdio","command":"sh","args":["%s","mcp-server"],"env":%s%s}}\n' "$LAUNCHER" "$ENVJSON" "$VARS"
     elif [ -n "$PSTATE" ] && [ -f "$PSTATE" ]; then
       echo "$PLUGIN_SERVER"
     else

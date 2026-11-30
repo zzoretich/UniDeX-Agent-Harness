@@ -34,6 +34,12 @@ function codexAdd(home, launcher, envs) {
   const env = envs.map((e) => { const i = e.indexOf('='); return `${e.slice(0, i)} = ${JSON.stringify(e.slice(i + 1))}`; });
   fs.writeFileSync(file, `${before}${before && !before.endsWith('\n') ? '\n' : ''}${before ? '\n' : ''}[mcp_servers.agenticos]\ncommand = "sh"\nargs = [${JSON.stringify(launcher)}, "mcp-server"]\n${env.length ? `\n[mcp_servers.agenticos.env]\n${env.join('\n')}\n` : ''}`);
 }
+/** The agenticos server's env_vars in a config.toml text, as `codex mcp get --json` shows them ([] when it lists none). */
+function envVarsIn(toml) {
+  const m = /^\[mcp_servers\.agenticos\]\n((?:(?!\[).*(?:\n|$))*)/m.exec(toml);
+  const line = m && m[1].split('\n').find((l) => /^\s*env_vars\s*=/.test(l));
+  try { return line ? JSON.parse(line.replace(/^[^=]*=\s*/, '')) : []; } catch { return []; }
+}
 function codexRemove(home) {
   const file = path.join(home, 'config.toml');
   if (fs.existsSync(file)) fs.writeFileSync(file, dropServer(fs.readFileSync(file, 'utf8')));
@@ -58,9 +64,10 @@ function fakeRun(state = {}) {
     const home = state.home ? (opts.env && opts.env.CODEX_HOME) || state.home : null;
     const key = args.slice(0, 2).join(' ');
     if (key === 'login status') return state.loggedOut ? { status: 1, stdout: 'Not logged in\n', stderr: '' } : { status: 0, stdout: 'Logged in using ChatGPT\n', stderr: '' };
-    const toml = home && fs.existsSync(path.join(home, 'config.toml')) ? fs.readFileSync(path.join(home, 'config.toml'), 'utf8') : '';
+    const reads = (opts.env && opts.env.CODEX_HOME) || state.home; // the file Codex reads, whether or not it edits one here
+    const toml = reads && fs.existsSync(path.join(reads, 'config.toml')) ? fs.readFileSync(path.join(reads, 'config.toml'), 'utf8') : '';
     if (key === 'mcp get' && state.rejectApprovals && /approval_mode/.test(toml)) return err('Error: failed to load configuration');
-    if (key === 'mcp get') return state.registered ? { status: 0, stdout: JSON.stringify({ name: 'agenticos', transport: { type: 'stdio', command: 'sh', args: [state.registered, 'mcp-server'], env: state.hostEnv ? { AOS_CONFIG: CONFIG, AOS_HOST: 'codex' } : { AOS_CONFIG: CONFIG } } }), stderr: '' } : { status: 1, stdout: '', stderr: 'no such server' };
+    if (key === 'mcp get') return state.registered ? { status: 0, stdout: JSON.stringify({ name: 'agenticos', transport: { type: 'stdio', command: 'sh', args: [state.registered, 'mcp-server'], env: state.hostEnv ? { AOS_CONFIG: CONFIG, AOS_HOST: 'codex' } : { AOS_CONFIG: CONFIG }, env_vars: envVarsIn(toml) } }), stderr: '' } : { status: 1, stdout: '', stderr: 'no such server' };
     if (key === 'mcp add') {
       if (state.failAdd) return { status: 1, stdout: '', stderr: 'boom' };
       state.registered = args[args.indexOf('--') + 2]; state.hostEnv = args.includes('AOS_HOST=codex');
@@ -755,4 +762,39 @@ test('codexPluginStatus reports the plugin, its MCP server and any direct wiring
   // an older plugin's server: no AOS_MCP_IDENTITY, so it forwards no agent identity (aos upgrade installs the new one)
   const older = fakeRun({ home, installed: true, mkt: 'owner/repo', olderPlugin: true });
   assert.equal(CH.codexPluginStatus({ cfg: {}, launcher: LAUNCHER, run: older.run, env, dir }).mcp, 'stale');
+});
+
+// PR 1 hardening (D1): against the fake CLI (fixtures/fake-codex.sh, spawned as the real one is), the direct-mode edit
+// stands only when Codex reads the forwarded env_vars back; a CLI without `mcp get --json` is read from config.toml.
+const FAKE_CODEX = path.join(__dirname, 'fixtures', 'fake-codex.sh');
+/** A Codex home and run() for fixtures/fake-codex.sh, its state file and `knobs` in the env. */
+function fakeCodex(knobs = {}) {
+  const home = tmp('aos-fake-codex-home-');
+  const run = (cmd, args, opts = {}) => CH.defaultRun(cmd, args, { ...opts, env: { ...(opts.env || {}), FAKE_CODEX_STATE: path.join(home, 'fake-state'), ...knobs } });
+  return { home, run, at: { bin: FAKE_CODEX, run, launcher: LAUNCHER, cfg: {}, env: { CODEX_HOME: home } } };
+}
+
+test('direct mode keeps its config.toml edit only when `codex mcp get --json` shows the forwarded env_vars (D1)', () => {
+  const f = fakeCodex();
+  assert.equal(CH.registerMcp({ ...f.at, config: CONFIG }), 'added');
+  assert.equal(CH.mcpState(f.at), 'ok');
+  assert.deepEqual(JSON.parse(f.run(FAKE_CODEX, ['mcp', 'get', 'agenticos', '--json'], { env: f.at.env }).stdout).transport.env_vars, FORWARDED);
+  // a CLI that drops the key: the identity marker must never stand without the forwarding, so the edit is put back
+  const old = fakeCodex({ FAKE_CODEX_NO_ENV_VARS: '1' });
+  const warnings = [];
+  assert.equal(CH.registerMcp({ ...old.at, config: CONFIG, io: { warn: (m) => warnings.push(m) } }), 'unapproved');
+  const text = fs.readFileSync(path.join(old.home, 'config.toml'), 'utf8');
+  assert.ok(!text.includes('AOS_MCP_IDENTITY') && !text.includes('env_vars'), 'config.toml is back as codex mcp add left it');
+  assert.match(warnings.join('\n'), /reads it without the forwarded env_vars/);
+  assert.equal(CH.mcpState(old.at), 'unapproved', 'and aos upgrade tries again');
+});
+
+test('a CLI without `mcp get --json`: the read-back falls back to config.toml, where a 0.5.0 registration reads stale (D1)', () => {
+  const f = fakeCodex({ FAKE_CODEX_NO_MCP_JSON: '1' });
+  // a registration written the 0.5.0 way: no AOS_HOST
+  assert.equal(f.run(FAKE_CODEX, ['mcp', 'add', 'agenticos', '--env', `AOS_CONFIG=${CONFIG}`, '--', 'sh', LAUNCHER, 'mcp-server'], { env: f.at.env }).status, 0);
+  assert.equal(CH.mcpState(f.at), 'stale');
+  assert.equal(CH.registerMcp({ ...f.at, config: CONFIG }), 'added', 'aos upgrade replaces it');
+  assert.equal(CH.mcpState(f.at), 'ok');
+  assert.deepEqual(CH.mcpGaps(fs.readFileSync(path.join(f.home, 'config.toml'), 'utf8')), [], 'the edit stands');
 });

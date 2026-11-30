@@ -10,14 +10,16 @@
  *            entries and unknown top-level keys survive a merge and a removal. SessionEnd entries carry the
  *            3 s cap Codex enforces; every one of those handlers detaches its real work.
  *   mcp      `codex mcp add agenticos --env AOS_CONFIG=<config> --env AOS_HOST=codex -- sh <launcher> mcp-server`,
- *            skipped when `codex mcp get agenticos --json` already names that launcher with that env; then one edit of
+ *            skipped when `codex mcp get agenticos --json` (config.toml, from a CLI without --json) already names that
+ *            launcher with that env (one without AOS_HOST, from 0.5.0, is stale and replaced); then one edit of
  *            config.toml, in place, keeping every other key of the server: `[mcp_servers.agenticos.tools.<tool>]` tables
  *            with `approval_mode = "approve"` for the acting computer tools (agent-computer D33: `codex mcp add` takes no
  *            per-tool approval, and the app's own ask gate is those tools' only gate) and the agent tools that write
  *            (agents-chat D24); on the server, `env_vars` naming the agent identity variables (merged into any list it
  *            has) and `tool_timeout_sec` long enough for agent_ask; and `AOS_MCP_IDENTITY = "1"` in its env, which the
  *            server reads as "this registration forwards the identity" (lib/agent-ask.js: without it a Codex server has no
- *            caller). The marker is written in that same edit, never by `codex mcp add`, so it never stands without the
+ *            caller). The marker is written in that same edit, never by `codex mcp add`, and the edit stands only when
+ *            the Codex CLI reads it back with the forwarded `env_vars`, so the marker never stands without the
  *            forwarding. Every `codex mcp` call runs with CODEX_HOME set to the home aos resolves, so the registration and
  *            the edit share one file.
  *   skills   <skillsDir>/<name>/SKILL.md carries GENERATED_MARKER right under its frontmatter; only
@@ -180,15 +182,37 @@ function mcpAddArgs({ config, launcher }) {
  */
 function mcpState({ bin, run = defaultRun, launcher, cfg = null, env = process.env }) {
   if (!bin) return 'no-binary';
-  const r = run(bin, ['mcp', 'get', 'agenticos', '--json'], mcpRunOpts(cfg, env));
-  if (r.status !== 0) return 'missing';
-  const j = safeParse(r.stdout);
-  const t = j && j.transport && typeof j.transport === 'object' ? j.transport : {};
-  const args = Array.isArray(t.args) ? t.args : [];
-  if (!(args.includes(launcher) && args.includes('mcp-server'))) return 'missing';
-  const serverEnv = t.env && typeof t.env === 'object' ? t.env : {};
-  if (serverEnv.AOS_HOST !== 'codex') return 'stale';
+  const { reg } = readBack({ bin, run, cfg, env });
+  if (!reg || !(reg.args.includes(launcher) && reg.args.includes('mcp-server'))) return 'missing';
+  if (reg.env.AOS_HOST !== 'codex') return 'stale';
   return mcpApproved(cfg, env) ? 'ok' : 'unapproved';
+}
+
+/**
+ * The agenticos registration as the Codex CLI reads it: `codex mcp get agenticos --json` → { reg: { args, env, envVars } }
+ * (envVars: the server's `env_vars`). A CLI that predates `--json` (a usage error naming it, or text where JSON was asked
+ * for) must still read config.toml (plain `codex mcp get agenticos` succeeds), and then the file says what the server has.
+ * { reg: null, why } when Codex has no such server or refuses the file.
+ */
+function readBack({ bin, run, cfg, env }) {
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  const map = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const said = (r) => `${r.stderr || ''}${r.stdout || ''}`.trim() || `exit ${r.status}`;
+  const r = run(bin, ['mcp', 'get', 'agenticos', '--json'], mcpRunOpts(cfg, env));
+  const j = r.status === 0 ? safeParse(r.stdout) : null;
+  if (j && typeof j === 'object') {
+    const t = map(j.transport);
+    return { reg: { args: list(t.args), env: map(t.env), envVars: list(t.env_vars || j.env_vars) } };
+  }
+  if (r.status !== 0 && !/--json/.test(said(r))) return { reg: null, why: said(r) };
+  const plain = run(bin, ['mcp', 'get', 'agenticos'], mcpRunOpts(cfg, env));
+  if (plain.status !== 0) return { reg: null, why: said(plain) };
+  let tables;
+  try { tables = tomlTables(fs.readFileSync(path.join(codexHome(cfg, env), 'config.toml'), 'utf8').split('\n')); } catch (e) { return { reg: null, why: e.message }; }
+  const own = tables.find((t) => t.table === SERVER_TABLE && !t.array);
+  const vars = tables.find((t) => t.table === `${SERVER_TABLE}.env` && !t.array);
+  if (!own) return { reg: null, why: `config.toml has no [${SERVER_TABLE}]` };
+  return { reg: { args: list(own.top.args), env: map(vars && vars.top), envVars: list(own.top.env_vars) } };
 }
 function mcpRegistered(o) { return mcpState(o) === 'ok'; }
 /**
@@ -454,8 +478,9 @@ function replaceFile(file, text) {
 
 /**
  * Write withMcpApprovals' edit into the Codex home's config.toml (right after `codex mcp add`), then let the Codex CLI
- * read the file back: one it refuses is put back as it was. True when config.toml has it all; false (with a warning that
- * says why and what Codex will do) otherwise.
+ * read the file back (readBack): one it refuses, or reads without the forwarded `env_vars` (a CLI that drops the key, so
+ * the identity marker would stand without the forwarding), is put back as it was. True when config.toml has it all and
+ * Codex reads it so; false (with a warning that says why and what Codex will do) otherwise.
  */
 function approveMcp({ bin, run, cfg, env, io }) {
   const file = path.join(codexHome(cfg, env), 'config.toml');
@@ -475,8 +500,9 @@ function approveMcp({ bin, run, cfg, env, io }) {
     warn(`the agenticos server's approvals were not written to ${file} (${e.code === 'ENOENT' ? 'there is no such file' : e.message}); ${consequence}`);
     return false;
   }
-  const check = run(bin, ['mcp', 'get', 'agenticos', '--json'], mcpRunOpts(cfg, env));
-  if (check.status === 0) {
+  const check = readBack({ bin, run, cfg, env });
+  const unforwarded = check.reg ? forwardedVars().filter((v) => !check.reg.envVars.includes(v)) : [];
+  if (check.reg && !unforwarded.length) {
     // D33 needs them approved; a user who chose otherwise still sees what changed.
     for (const { tool, key, was } of next.replaced) {
       if (tool) say(`${tool}: approval_mode was ${JSON.stringify(was)} in ${file}; now "approve" (the UniDeX Computer pane asks before irreversible actions instead, agent-computer D33)`);
@@ -487,7 +513,8 @@ function approveMcp({ bin, run, cfg, env, io }) {
   }
   let back = 'is back as it was';
   try { replaceFile(file, before); } catch (e) { back = `could not be put back (${e.message})`; }
-  warn(`the agenticos server's approvals were taken out of ${file} again: the Codex CLI refused config.toml with them (${(check.stderr || check.stdout).trim() || 'exit ' + check.status}), and the file ${back}; ${consequence}`);
+  const why = check.reg ? `the Codex CLI reads it without the forwarded env_vars (${unforwarded.join(', ')}), so the agent identity would not reach the server` : `the Codex CLI refused config.toml with them (${check.why})`;
+  warn(`the agenticos server's approvals were taken out of ${file} again: ${why}, and the file ${back}; ${consequence}`);
   return false;
 }
 
@@ -906,5 +933,5 @@ module.exports = {
   mcpAddArgs, mcpState, mcpRegistered, registerMcp, approvedComputerTools, approvedAgentTools, approvedTools, forwardedVars, identityVar,
   toolTimeoutSec, mcpApprovalsIn, mcpGaps, withMcpApprovals, mcpApprovalProblem,
   parseFrontmatter, rewriteBody, commandToSkill, skillToCodex, generateSkills, removeSkills, countGenerated,
-  installCodexHost, removeCodexHost, codexHostStatus,
+  installCodexHost, removeCodexHost, codexHostStatus, defaultRun,
 };
