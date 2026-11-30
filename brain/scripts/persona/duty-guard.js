@@ -18,6 +18,10 @@
  *   node duty-guard.js snapshot <slug>
  *        copies the guarded persona files (D6) to <config home>/agenticos-duty-guard/<slug>/ (D7: outside every duty's
  *        reach — Codex's sandbox can write $TMPDIR, neither host's duty can write the config home). Exit 0, or 1.
+ *        Runs overlap (duties, and every Codex agent turn), so a snapshot inherits the baseline of the live snapshots of
+ *        the vault taken before it: a path one of them recorded otherwise than the disk now has is recorded as the oldest
+ *        such one recorded it (its copy, or absent), and the ledger as the oldest one's plus the `filed` lines appended
+ *        since. So no check puts back a change a run made before a later snapshot, after another check undid it.
  *   node duty-guard.js check <slug> [--keep <dir>]
  *        after the duty: every added, changed or removed guarded file is restored and the duty's version kept under
  *        <dir>/guard-<slug>-<stamp>/ (default <vault>/persona/journal/logs); ledger.jsonl keeps the lines it had plus
@@ -262,7 +266,9 @@ function listHostInstructions(root, kind) {
 }
 
 /** Roots are resolved once at snapshot time; a changed root alias is an error, never followed during restore. */
-function snapshotHostRoots(roots, dir) {
+/** Roots resolve once; each root's instruction files are recorded through inherit() from the older live snapshots that
+ *  watch the same root (`older`: olderSnapshots', oldest first). */
+function snapshotHostRoots(roots, dir, older = []) {
   const specs = [], files = {};
   for (const root of roots) {
     if (!/^(claude|codex)-(skills|agents)$/.test(root.id) || !['skills', 'agents'].includes(root.kind)) throw new Error('invalid host instruction root');
@@ -271,12 +277,13 @@ function snapshotHostRoots(roots, dir) {
     try { real = fs.realpathSync(alias); } catch { real = alias; }
     const spec = { id: root.id, alias, real, kind: root.kind };
     specs.push(spec);
-    const found = listHostInstructions(real, root.kind);
-    for (const [rel, hash] of Object.entries(found)) {
-      const key = `${root.id}/${rel}`;
-      files[key] = hash;
-      copyEntry(real, path.join(dir, 'host-files', root.id), rel);
-    }
+    const prefix = `${root.id}/`;
+    const olders = older.filter((o) => (o.manifest.hostRoots || []).some((x) => x.id === root.id && x.real === real)).map((o) => ({
+      rec: Object.fromEntries(Object.entries(o.manifest.hostFiles || {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v])),
+      from: path.join(o.dir, 'host-files', root.id),
+    }));
+    const rec = inherit(listHostInstructions(real, root.kind), olders, real, path.join(dir, 'host-files', root.id));
+    for (const [rel, hash] of Object.entries(rec)) files[`${prefix}${rel}`] = hash;
   }
   return { roots: specs, files };
 }
@@ -323,16 +330,49 @@ function snapshot({ vault, slug, dir = guardDir(slug), now = new Date(), hostRoo
   return withGuardLock(path.dirname(dir), () => takeSnapshot({ vault, slug, dir, now, hostRoots }));
 }
 
+/**
+ * A new snapshot's record of one scope: each path as `disk` has it, unless a live snapshot taken before this one recorded
+ * it otherwise; then as the oldest such one did (its stored copy, or absent). Each recorded entry is copied into `toRoot`.
+ * olders: [{ rec, from }] oldest first, `from` the folder holding that snapshot's copies. → the record.
+ */
+function inherit(disk, olders, diskRoot, toRoot) {
+  const out = {};
+  const keys = new Set([...Object.keys(disk), ...olders.flatMap((o) => Object.keys(o.rec))]);
+  for (const rel of [...keys].sort()) {
+    const o = olders.find((x) => x.rec[rel] !== disk[rel]);
+    const hash = o ? o.rec[rel] : disk[rel];
+    if (!hash) continue;
+    out[rel] = hash;
+    copyEntry(o ? o.from : diskRoot, toRoot, rel);
+  }
+  return out;
+}
+
+/** The live snapshots of `vault` other than `dir`, oldest first: those a new snapshot in `dir` inherits from. */
+function olderSnapshots(dir, vault) {
+  const taken = (m) => (Number.isFinite(m.taken) ? m.taken : Date.parse(m.at) || 0);
+  return liveSnapshots(path.dirname(dir), vault)
+    .filter((x) => path.resolve(x.dir) !== path.resolve(dir))
+    .sort((a, b) => taken(a.manifest) - taken(b.manifest) || (a.dir < b.dir ? -1 : 1));
+}
+
 function takeSnapshot({ vault, slug, dir, now, hostRoots }) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
-  const files = listGuarded(vault);
-  for (const rel of Object.keys(files)) copyEntry(vault, path.join(dir, 'files'), rel);
+  const older = olderSnapshots(dir, vault);
+  const files = inherit(listGuarded(vault), older.map((o) => ({ rec: o.manifest.files || {}, from: path.join(o.dir, 'files') })), vault, path.join(dir, 'files'));
   const ledgerAbs = path.join(vault, ...LEDGER.split('/'));
-  const ledger = fs.existsSync(ledgerAbs);
-  if (ledger) fs.copyFileSync(ledgerAbs, path.join(dir, 'ledger.jsonl'));
-  const host = snapshotHostRoots(hostRoots, dir);
-  const manifest = { schema: SCHEMA, slug, at: now.toISOString(), vault: path.resolve(vault), files, ledger, hostRoots: host.roots, hostFiles: host.files };
+  let ledger = fs.existsSync(ledgerAbs);
+  if (older.length) {
+    // The oldest live snapshot's ledger plus what the ledger rule lets stand since: what its check will leave.
+    const first = older[0];
+    const orig = first.manifest.ledger ? fs.readFileSync(path.join(first.dir, 'ledger.jsonl')) : Buffer.alloc(0);
+    const base = ledgerKept(orig, ledger ? fs.readFileSync(ledgerAbs) : null);
+    ledger = !!first.manifest.ledger || base.length > 0;
+    if (ledger) fs.writeFileSync(path.join(dir, 'ledger.jsonl'), base);
+  } else if (ledger) fs.copyFileSync(ledgerAbs, path.join(dir, 'ledger.jsonl'));
+  const host = snapshotHostRoots(hostRoots, dir, older);
+  const manifest = { schema: SCHEMA, slug, at: now.toISOString(), taken: Date.now(), vault: path.resolve(vault), files, ledger, hostRoots: host.roots, hostFiles: host.files };
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return { schema: SCHEMA, slug, files: Object.keys(files).length, ledger };
 }
@@ -342,6 +382,18 @@ function moveAside(vault, keepDir, rel) {
   const dst = path.join(keepDir, ...rel.split('/'));
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   try { fs.renameSync(src, dst); } catch { fs.cpSync(src, dst, { recursive: true }); fs.rmSync(src, { recursive: true, force: true }); }
+}
+
+/** Whether a ledger line is a `filed` event, the one kind a duty may append. */
+function filedLine(l) { try { const r = JSON.parse(l); return !!r && r.event === 'filed'; } catch { return false; } }
+
+/** What the ledger rule leaves of `cur` (null: no file) against the snapshot's `orig`: `cur` itself when it is `orig` plus
+ *  `filed` lines, `orig` plus the `filed` lines appended when others were too, else `orig` (reconcileLedger's outcome). */
+function ledgerKept(orig, cur) {
+  if (cur === null || cur.length < orig.length || !cur.subarray(0, orig.length).equals(orig)) return orig;
+  const lines = cur.subarray(orig.length).toString('utf8').split('\n').filter((l) => l.trim());
+  const kept = lines.filter(filedLine);
+  return kept.length === lines.length ? cur : Buffer.concat([orig, Buffer.from(kept.map((l) => `${l}\n`).join(''))]);
 }
 
 /** The ledger rule: the old bytes stay a prefix and only valid `filed` lines were appended; anything else is undone. */
@@ -359,7 +411,7 @@ function reconcileLedger(vault, snapDir, keepDir) {
   if (cur.length >= orig.length && cur.subarray(0, orig.length).equals(orig)) {
     const tail = cur.subarray(orig.length).toString('utf8');
     const lines = tail.split('\n').filter((l) => l.trim());
-    const kept = lines.filter((l) => { try { const r = JSON.parse(l); return r && r.event === 'filed'; } catch { return false; } });
+    const kept = lines.filter(filedLine);
     if (kept.length === lines.length) return null;
     fs.mkdirSync(keepDir, { recursive: true });
     fs.writeFileSync(path.join(keepDir, 'ledger.appended.jsonl'), tail);

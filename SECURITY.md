@@ -305,6 +305,9 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   Chief of Staff's turns get the duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty
   does: a working folder like `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell
   command only by heuristics, so an instruction or trust file the turn changed is put back and the run fails with a card.
+  Turns and duties overlap, so a later snapshot inherits the baseline of the live snapshots taken before it (a path one
+  of them recorded otherwise than the disk now has is recorded as the oldest one did, the ledger likewise): overlapping
+  turns and duties cannot reinstate one another's tampering, whichever check ends first.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the working folders
   (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode 0600, never read or
@@ -333,8 +336,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   (a stub that asks for its job) and seats it in the Chief of Staff's team; an approved instructions card rewrites only the
   agent's own file (never an `aos agents sync` copy) and resets its session. Both hold duty-guard's lock. A path a running
   duty has already changed refuses the whole write ("try again when it ends"), so the user's write never builds on a
-  duty's change; otherwise they record exactly what they wrote in any snapshot a running duty holds, so that duty's check
-  keeps the user's write and still restores everything else. `aos agent attach` holds the session while it runs in a Code
+  duty's change; otherwise they record exactly what they wrote in every live snapshot, so every running duty's check
+  keeps the user's write, a later snapshot agrees with it, and each check still restores everything else. `aos agent attach` holds the session while it runs in a Code
   terminal, so no background turn resumes it at the same time, and copies the terminal's turns into the chat when it
   exits; a hold whose process died is let go by the next message.
 

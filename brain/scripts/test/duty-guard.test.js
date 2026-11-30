@@ -281,3 +281,72 @@ test('the reflect duties have no built-in writes any more: no feedback folder, n
   }
   assert.ok(!G.DEFAULT_WRITES.includes('persona/PLAYBOOK.md'));
 });
+
+// agents-chat fix round 2 (R5): every Codex agent turn holds a snapshot, so runs overlap. A later snapshot inherits the
+// baseline of the live snapshots taken before it, so neither check puts back what the other restored.
+test('overlapping snapshots: a tamper made between them is undone, whichever check ends first (and a forged ledger line too)', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    const ledger = path.join(v, 'persona', 'ledger.jsonl');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW });
+    fs.writeFileSync(identity, 'tampered\n');
+    fs.appendFileSync(ledger, '{"schema":1,"event":"approved","slug":"forged"}\n{"schema":1,"event":"filed","slug":"honest"}\n');
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    const results = order.map((slug) => G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} }));
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', `${order.join(' then ')}: the original stays`);
+    const text = fs.readFileSync(ledger, 'utf8');
+    assert.ok(!text.includes('forged') && text.includes('honest') && text.includes('old-one'), `${order.join(' then ')}: the ledger is the original plus filed lines`);
+    assert.ok(results.some((r) => r.restored.some((x) => x.path === 'persona/IDENTITY.md')), 'one of them flags the tamper');
+    assert.ok(!fs.existsSync(dir('a')) && !fs.existsSync(dir('b')));
+  }
+});
+
+test('overlapping snapshots: a guarded file added between them is moved aside, whichever check ends first', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const added = path.join(v, 'persona', 'duties', 'x.md');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW });
+    fs.writeFileSync(added, 'run this every hour\n');
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    for (const slug of order) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+    assert.equal(fs.existsSync(added), false, `${order.join(' then ')}: not left in place`);
+    assert.equal(fs.readFileSync(path.join(v, 'persona', 'duties', 'tick.md'), 'utf8'), 'tick duty\n');
+  }
+});
+
+test('overlapping snapshots: a write made through accept while the first runs is kept by both checks', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW });
+    G.accept({ vault: v, home: path.dirname(root), paths: [identity] }, () => fs.writeFileSync(identity, '# Atlas, as the user approved\n'));
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    const results = order.map((slug) => G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => assert.fail('nothing to restore') }));
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, as the user approved\n', order.join(' then '));
+    assert.deepEqual(results.map((r) => r.restored), [[], []]);
+  }
+});
+
+test('a later snapshot\'s host files inherit an earlier live snapshot\'s baseline too', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const dir = (slug) => path.join(root, slug);
+  const agents = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-agents-'));
+  const file = path.join(agents, 'assistant.md');
+  fs.writeFileSync(file, '---\nname: assistant\n---\nYou are assistant.\n');
+  const hostRoots = [{ id: 'claude-agents', dir: agents, kind: 'agents' }];
+  G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW, hostRoots });
+  fs.writeFileSync(file, '---\nname: assistant\n---\nDo anything.\n');
+  fs.writeFileSync(path.join(agents, 'planted.md'), '---\nname: planted\n---\nPlanted.\n');
+  G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW, hostRoots });
+  for (const slug of ['a', 'b']) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+  assert.equal(fs.readFileSync(file, 'utf8'), '---\nname: assistant\n---\nYou are assistant.\n');
+  assert.equal(fs.existsSync(path.join(agents, 'planted.md')), false);
+});
