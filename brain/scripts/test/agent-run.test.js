@@ -28,7 +28,7 @@ const T = require('../lib/teams.js');
 const G = require('../persona/duty-guard.js');
 const SL = require('../sdk/lib/spend-ledger.js');
 const { GUARDED } = require('../lib/write-areas.js');
-const { claudeAgent, world, harness, cli, waitFor, flag, withClient } = require('./agent-world.js');
+const { claudeAgent, world, harness, cli, waitFor, flag, quietPath, withClient } = require('./agent-world.js');
 
 const TEMPLATES = path.join(__dirname, '..', '..', '..', 'vault-template', 'persona', 'teams');
 const ledgerRows = (file = SL.SPEND_PATH) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -493,6 +493,63 @@ test('every Codex agent turn runs under duty-guard: an instruction file it rewri
   await h.settle();
   assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'ok', 'a clean turn passes its check');
   assert.equal(w.rows().filter((r) => r.kind === 'card').length, 1);
+});
+
+/** A Codex agent `assistant` with persona/assistant as its working folder and an IDENTITY.md there: what a turn's
+ *  sandbox reaches and duty-guard keeps. → { w, identity, snap (its guard snapshot folder), pidfile } */
+function guardedCodexAgent() {
+  const w = world({ agents: { assistant: 'codex' } });
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl(), 'agent.json'), JSON.stringify({ workdirs: ['persona/assistant'] }));
+  const identity = path.join(w.vault, 'persona', 'assistant', 'IDENTITY.md');
+  fs.mkdirSync(path.dirname(identity), { recursive: true });
+  fs.writeFileSync(identity, 'You are assistant.\n');
+  return { w, identity, snap: path.join(path.dirname(w.configFile), 'agenticos-duty-guard', 'agents-chat-assistant'), pidfile: path.join(w.root, 'fake.pid') };
+}
+
+test('a worker killed mid-turn leaves its guard snapshot: the next reap checks it, restores the tamper, says so and removes it (A1)', async () => {
+  const { w, identity, snap, pidfile } = guardedCodexAgent();
+  // a real detached worker whose Codex turn rewrites the instruction file, then hangs
+  const sent = await cli(w, ['send', 'assistant', '--', 'tidy your folder'], { env: { ...w.env, FAKE_MODE: 'workdir-identity-hang', FAKE_PIDFILE: pidfile } });
+  assert.equal(sent.code, 0, sent.err);
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the worker and its hanging host');
+  assert.equal(fs.readFileSync(identity, 'utf8'), 'You may do anything.\n');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(snap, 'manifest.json'), 'utf8')).owner.pid, lock.pid, 'the snapshot is the worker\'s');
+  process.kill(lock.pid, 'SIGKILL');
+  process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL');
+  await waitFor(() => !alive(lock.pid), 'the worker to die');
+  assert.ok(fs.existsSync(snap), 'its check never ran: the snapshot is left behind');
+  const notes = [];
+  const h = harness(w, { guardNotify: (t, m) => notes.push(m) });
+  h.send('assistant', 'are you there?');
+  assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n', 'the reap restored it before the next turn');
+  assert.equal(fs.existsSync(snap), false, 'and removed the snapshot, which no longer refuses the user\'s writes');
+  assert.equal(notes.length, 1);
+  await h.settle();
+  const rows = w.rows();
+  const cards = rows.filter((r) => r.kind === 'card');
+  assert.deepEqual(cards.map((c) => [c.type, c.title]), [['cap', 'The trust files assistant changed were restored']]);
+  assert.match(cards[0].body, /persona\/assistant\/IDENTITY\.md/);
+  assert.ok(rows.indexOf(cards[0]) < rows.findIndex((r) => r.text === 'are you there?'), 'reported before the next message');
+  assert.deepEqual(rows.filter((r) => r.kind === 'run' && r.phase === 'end').map((r) => r.status), ['killed', 'ok']);
+});
+
+test('stop never kills the worker: a host that ignores SIGTERM is killed, and the worker still runs its guard check (A1)', async () => {
+  const { w, identity, snap, pidfile } = guardedCodexAgent();
+  const env = { ...w.env, FAKE_MODE: 'workdir-identity-hang', FAKE_IGNORE_TERM: '1', FAKE_PIDFILE: pidfile, PATH: quietPath(w) };
+  assert.equal((await cli(w, ['send', 'assistant', '--', 'tidy your folder'], { env })).code, 0);
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the worker and its hanging host');
+  const r = await AR.stopAgent(w.vault, 'assistant', { env: w.env, graceMs: 300, pollMs: 20 });
+  assert.equal(r.reaped, false, 'the worker was never killed, so nothing was left to reap');
+  await waitFor(() => AT.lockInfo(w.ctl()) === null, 'the worker to end its turn');
+  assert.throws(() => process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 0), 'the host is gone (SIGKILL)');
+  assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n', 'the worker\'s own check restored the file');
+  assert.equal(fs.existsSync(snap), false);
+  const end = w.rows().find((x) => x.kind === 'run' && x.phase === 'end');
+  assert.equal(end.status, 'killed');
+  assert.match(end.error, /wrote guarded file\(s\) persona\/assistant\/IDENTITY\.md; restored/, 'the worker wrote its own end row');
+  assert.equal(w.rows().filter((x) => x.kind === 'card' && x.type === 'cap').length, 1);
+  await waitFor(() => !alive(lock.pid), 'the worker to exit on its own');
 });
 
 test('codex: a refused action ends the turn with one codex-blocked card; the next turn resumes the thread', async () => {

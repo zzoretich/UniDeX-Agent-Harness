@@ -18,10 +18,18 @@
  *   node duty-guard.js snapshot <slug>
  *        copies the guarded persona files (D6) to <config home>/agenticos-duty-guard/<slug>/ (D7: outside every duty's
  *        reach — Codex's sandbox can write $TMPDIR, neither host's duty can write the config home). Exit 0, or 1.
- *        Runs overlap (duties, and every Codex agent turn), so a snapshot inherits the baseline of the live snapshots of
- *        the vault taken before it: a path one of them recorded otherwise than the disk now has is recorded as the oldest
- *        such one recorded it (its copy, or absent), and the ledger as the oldest one's plus the `filed` lines appended
- *        since. So no check puts back a change a run made before a later snapshot, after another check undid it.
+ *        The manifest names its owner, the run that took it ({ pid, start }: its process start, as the one-turn lock
+ *        records one; the CLI's caller, run-duty.sh, or agent-run.js's worker for a Codex turn), and a sequence number
+ *        one past every live snapshot's. Runs overlap (duties, and every Codex agent turn), so a snapshot inherits the
+ *        baseline of the live snapshots of the vault taken before it (by sequence): a path one of them recorded otherwise
+ *        than the disk now has is recorded as the oldest such one recorded it (its copy, or absent; never beneath a parent
+ *        already recorded, and never through a link in the snapshot folder), and the ledger as the oldest one's check
+ *        would leave it (its copy plus the `filed` lines appended since while its bytes are still a prefix, else its
+ *        copy). So no check puts back a change a run made before a later snapshot, after another check undid it.
+ *        Every snapshot of the vault is settled first: one whose owner is gone (or that names none: written before owners
+ *        were) is dead, so it is checked as its run's own check would have been and never inherited from; one whose stored
+ *        copies or ledger are missing or unreadable is quarantined (moved to <config home>/agenticos-duty-guard-quarantine/,
+ *        a notice posted) and its paths are taken from disk.
  *   node duty-guard.js check <slug> [--keep <dir>]
  *        after the duty: every added, changed or removed guarded file is restored and the duty's version kept under
  *        <dir>/guard-<slug>-<stamp>/ (default <vault>/persona/journal/logs); ledger.jsonl keeps the lines it had plus
@@ -33,9 +41,11 @@
  *
  * Every snapshot and check holds the guard folder's lock (<config home>/agenticos-duty-guard.lock), and so does accept():
  * a write the user makes while duties run (agents-chat: `aos agent new` writes an agent file and seats it in a TEAM.md, an
- * approved instructions card rewrites an agent file) runs under it and is recorded in every live snapshot of the vault,
- * so no check restores it as if a duty had written it. A path a running duty has already changed refuses the whole write
- * instead, so the user's write never builds on, or keeps, a duty's change.
+ * approved instructions card rewrites an agent file) settles the snapshots as a snapshot does, runs under the lock and is
+ * recorded in every live snapshot of the vault, so no check restores it as if a duty had written it; a ledger line it
+ * appends is recorded too. A path a running duty has already changed (for the ledger: anything but `filed` lines
+ * appended) refuses the whole write instead, so the user's write never builds on, or keeps, a duty's change.
+ * checkLeftover() is agent-run.js's reaper: a dead worker's own snapshot, checked when its owner is gone.
  *
  * The write scope (D5) is DEFAULT_WRITES, the duty's DUTY_WRITES (--duty) and a routine's `writes:` entries
  * (PERSONA_WRITES). An entry that is the vault, holds or sits in a guarded or executable area, or has a dot-segment is
@@ -222,6 +232,27 @@ function copyEntry(fromRoot, toRoot, rel) {
   else fs.copyFileSync(src, dst);
 }
 
+/** copyEntry into a snapshot folder (`toRoot`), never following a link there: a parent that is not a real folder is
+ *  refused, a file is created anew with O_NOFOLLOW (its mode kept), and a link is made as a link. */
+function copyInto(fromRoot, toRoot, rel) {
+  const parts = rel.split('/');
+  fs.mkdirSync(toRoot, { recursive: true });
+  let dir = toRoot;
+  for (const p of parts.slice(0, -1)) {
+    dir = path.join(dir, p);
+    let st = null;
+    try { st = fs.lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (!st) fs.mkdirSync(dir);
+    else if (!st.isDirectory()) throw new Error(`refused to copy ${rel} into the snapshot through ${path.relative(toRoot, dir)}, which is not a folder`);
+  }
+  const src = path.join(fromRoot, ...parts);
+  const dst = path.join(dir, parts[parts.length - 1]);
+  const st = fs.lstatSync(src);
+  if (st.isSymbolicLink()) { fs.symlinkSync(fs.readlinkSync(src), dst); return; }
+  const fd = fs.openSync(dst, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), st.mode & 0o777);
+  try { fs.writeFileSync(fd, fs.readFileSync(src)); } finally { fs.closeSync(fd); }
+}
+
 /** User-owned instruction roots, only when the installed config identifies this vault. */
 function hostInstructionRoots(vault, env = process.env) {
   let cfg;
@@ -265,9 +296,9 @@ function listHostInstructions(root, kind) {
   return out;
 }
 
-/** Roots are resolved once at snapshot time; a changed root alias is an error, never followed during restore. */
-/** Roots resolve once; each root's instruction files are recorded through inherit() from the older live snapshots that
- *  watch the same root (`older`: olderSnapshots', oldest first). */
+/** Roots resolve once, at snapshot time (a changed root alias is an error, never followed during restore); each root's
+ *  instruction files are recorded through inherit() from the older live snapshots that watch the same root (`older`,
+ *  oldest first). */
 function snapshotHostRoots(roots, dir, older = []) {
   const specs = [], files = {};
   for (const root of roots) {
@@ -326,40 +357,102 @@ function withGuardLock(root, fn) {
   return require('../lib/fsx.js').withLockSync(root, fn, { timeoutMs: 15000, staleMs: 120000 });
 }
 
-function snapshot({ vault, slug, dir = guardDir(slug), now = new Date(), hostRoots = [] } = {}) {
-  return withGuardLock(path.dirname(dir), () => takeSnapshot({ vault, slug, dir, now, hostRoots }));
+/** This process as a snapshot's owner: its pid and its start as ps tells it (the one-turn lock's pair). */
+function selfOwner(pid = process.pid) { return { pid, start: require('../lib/teams.js').processStart(pid) }; }
+
+/** `owner` is the run the snapshot belongs to (default: this process); `notify` reaches the checks of dead snapshots and
+ *  the notice of a quarantined one. */
+function snapshot({ vault, slug, dir = guardDir(slug), now = new Date(), hostRoots = [], owner = selfOwner(), notify } = {}) {
+  return withGuardLock(path.dirname(dir), () => takeSnapshot({ vault, slug, dir, now, hostRoots, owner, notify }));
 }
 
 /**
  * A new snapshot's record of one scope: each path as `disk` has it, unless a live snapshot taken before this one recorded
- * it otherwise; then as the oldest such one did (its stored copy, or absent). Each recorded entry is copied into `toRoot`.
- * olders: [{ rec, from }] oldest first, `from` the folder holding that snapshot's copies. → the record.
+ * it otherwise; then as the oldest such one did (its stored copy, or absent). Each recorded entry is copied into `toRoot`
+ * (copyInto: never through a link there), and none beneath a path already recorded (olders that disagree could give a
+ * link for a folder and a file in it). olders: [{ rec, from }] oldest first, `from` the folder holding that snapshot's
+ * copies. → the record.
  */
 function inherit(disk, olders, diskRoot, toRoot) {
   const out = {};
   const keys = new Set([...Object.keys(disk), ...olders.flatMap((o) => Object.keys(o.rec))]);
+  const under = (rel) => rel.split('/').slice(0, -1).some((_, i, parts) => parts.slice(0, i + 1).join('/') in out);
   for (const rel of [...keys].sort()) {
     const o = olders.find((x) => x.rec[rel] !== disk[rel]);
     const hash = o ? o.rec[rel] : disk[rel];
-    if (!hash) continue;
+    if (!hash || under(rel)) continue;
     out[rel] = hash;
-    copyEntry(o ? o.from : diskRoot, toRoot, rel);
+    copyInto(o ? o.from : diskRoot, toRoot, rel);
   }
   return out;
 }
 
-/** The live snapshots of `vault` other than `dir`, oldest first: those a new snapshot in `dir` inherits from. */
-function olderSnapshots(dir, vault) {
-  const taken = (m) => (Number.isFinite(m.taken) ? m.taken : Date.parse(m.at) || 0);
-  return liveSnapshots(path.dirname(dir), vault)
-    .filter((x) => path.resolve(x.dir) !== path.resolve(dir))
-    .sort((a, b) => taken(a.manifest) - taken(b.manifest) || (a.dir < b.dir ? -1 : 1));
+/** Whether a snapshot's owner (manifest.owner { pid, start }) still runs: agent-threads.js processAlive, the one-turn
+ *  lock's rule. A manifest that names no owner, or no start, has none. */
+function ownerAlive(manifest) {
+  const o = manifest && manifest.owner;
+  return !!o && Number.isInteger(o.pid) && Number.isFinite(o.start) && require('../lib/agent-threads.js').processAlive(o.pid, o.start);
 }
 
-function takeSnapshot({ vault, slug, dir, now, hostRoots }) {
+/** Whether every copy `manifest` names is in `dir` as recorded (a file that reads and hashes to its entry, a link with its
+ *  target), and its ledger copy reads when it has one. */
+function intact(dir, manifest) {
+  const holds = (abs, hash) => {
+    try {
+      const st = fs.lstatSync(abs);
+      if (String(hash).startsWith('link:')) return st.isSymbolicLink() && `link:${fs.readlinkSync(abs)}` === hash;
+      return st.isFile() && `sha256:${sha(fs.readFileSync(abs))}` === hash;
+    } catch { return false; }
+  };
+  const files = Object.entries(manifest.files || {}).every(([rel, hash]) => holds(path.join(dir, 'files', ...rel.split('/')), hash));
+  const host = Object.entries(manifest.hostFiles || {}).every(([key, hash]) => holds(path.join(dir, 'host-files', ...key.split('/')), hash));
+  if (!files || !host) return false;
+  if (!manifest.ledger) return true;
+  try { fs.readFileSync(path.join(dir, 'ledger.jsonl')); return true; } catch { return false; }
+}
+
+/** A damaged snapshot moved aside to <config home>/agenticos-duty-guard-quarantine/, and a notice in the vault (with an
+ *  OS banner through `notify`) that the guard skipped it. */
+function quarantine(snap, { vault, now, notify, why }) {
+  const slug = path.basename(snap.dir);
+  const to = path.join(path.dirname(path.dirname(snap.dir)), 'agenticos-duty-guard-quarantine', `${slug}-${stamp(now)}-${crypto.randomBytes(2).toString('hex')}`);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.renameSync(snap.dir, to);
+  try {
+    require('../lib/notifications.js').post({
+      from: 'duty-guard', level: 'alert', title: `The guard skipped a damaged snapshot: ${slug}`,
+      body: `duty-guard found the snapshot '${slug}' ${why}, so it skipped it: no check restores from it and no later snapshot inherits from it. It was moved to ${shown(to)}.`,
+    }, { vault, now, notify: notify || ((t, m) => require('./watchdog.js').osNotify(t, m)) });
+  } catch { /* the notice is best effort: the snapshot is out of the way */ }
+}
+
+/**
+ * The live snapshots of `vault` under `root`, oldest first (by `seq`, then `taken`), once the rest are dealt with: a
+ * damaged one is quarantined, and one whose owner is gone is checked as its run's own check would have been (its tamper
+ * restored, its folder removed; quarantined when that check fails). Call it under the guard lock. → [{ dir, manifest }]
+ */
+function settle(root, vault, { now = new Date(), notify } = {}) {
+  const live = [];
+  for (const snap of snapshotsOf(root, vault)) {
+    if (!intact(snap.dir, snap.manifest)) { quarantine(snap, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing or unreadable)' }); continue; }
+    if (ownerAlive(snap.manifest)) { live.push(snap); continue; }
+    try {
+      runCheck({ vault, slug: path.basename(snap.dir), dir: snap.dir, keepRoot: path.join(vault, 'persona', 'journal', 'logs'), now, notify });
+    } catch (e) { quarantine(snap, { vault, now, notify, why: `left by a run that is gone, and its check failed (${e.message})` }); }
+  }
+  const order = (m) => [Number.isFinite(m.seq) ? m.seq : 0, Number.isFinite(m.taken) ? m.taken : Date.parse(m.at) || 0];
+  return live.sort((a, b) => {
+    const [x, y] = [order(a.manifest), order(b.manifest)];
+    return x[0] - y[0] || x[1] - y[1] || (a.dir < b.dir ? -1 : 1);
+  });
+}
+
+function takeSnapshot({ vault, slug, dir, now, hostRoots, owner, notify }) {
+  const live = settle(path.dirname(dir), vault, { now, notify }); // this slug's own leftover from a dead run is checked here
+  const older = live.filter((x) => path.resolve(x.dir) !== path.resolve(dir));
+  const seq = live.reduce((n, x) => Math.max(n, Number.isFinite(x.manifest.seq) ? x.manifest.seq : 0), 0) + 1;
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
-  const older = olderSnapshots(dir, vault);
   const files = inherit(listGuarded(vault), older.map((o) => ({ rec: o.manifest.files || {}, from: path.join(o.dir, 'files') })), vault, path.join(dir, 'files'));
   const ledgerAbs = path.join(vault, ...LEDGER.split('/'));
   let ledger = fs.existsSync(ledgerAbs);
@@ -372,7 +465,7 @@ function takeSnapshot({ vault, slug, dir, now, hostRoots }) {
     if (ledger) fs.writeFileSync(path.join(dir, 'ledger.jsonl'), base);
   } else if (ledger) fs.copyFileSync(ledgerAbs, path.join(dir, 'ledger.jsonl'));
   const host = snapshotHostRoots(hostRoots, dir, older);
-  const manifest = { schema: SCHEMA, slug, at: now.toISOString(), taken: Date.now(), vault: path.resolve(vault), files, ledger, hostRoots: host.roots, hostFiles: host.files };
+  const manifest = { schema: SCHEMA, slug, at: now.toISOString(), taken: Date.now(), seq, owner, vault: path.resolve(vault), files, ledger, hostRoots: host.roots, hostFiles: host.files };
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return { schema: SCHEMA, slug, files: Object.keys(files).length, ledger };
 }
@@ -562,7 +655,7 @@ function sameVault(a, b) {
 /** The snapshot's copy of one entry, set to what is at `fromRoot`/rel now (`hash` set) or removed (`hash` null). */
 function recordEntry(fromRoot, toRoot, rel, hash) {
   fs.rmSync(path.join(toRoot, ...rel.split('/')), { recursive: true, force: true });
-  if (hash) copyEntry(fromRoot, toRoot, rel);
+  if (hash) copyInto(fromRoot, toRoot, rel);
 }
 
 /** `abs` as a message names it: under the home folder as ~/…, else as it is. */
@@ -604,8 +697,8 @@ function scoped(manifest, dir, vault, paths) {
   return out;
 }
 
-/** The live snapshots of `vault` under `root`: [{ dir, manifest }]. */
-function liveSnapshots(root, vault) {
+/** Every snapshot of `vault` under `root` whose manifest reads, live or not (settle() tells): [{ dir, manifest }]. */
+function snapshotsOf(root, vault) {
   let slugs = [];
   try { slugs = fs.readdirSync(root); } catch { return []; }
   const out = [];
@@ -618,28 +711,72 @@ function liveSnapshots(root, vault) {
   return out;
 }
 
+/** The vault's ledger as it is now (null: no file). */
+function ledgerNow(vault) { try { return fs.readFileSync(path.join(vault, ...LEDGER.split('/'))); } catch { return null; } }
+
+/** Whether the ledger holds more than snapshot `dir`'s copy plus appended `filed` lines (what its check would undo). */
+function ledgerMoved(dir, manifest, vault) {
+  const cur = ledgerNow(vault);
+  const orig = manifest.ledger ? fs.readFileSync(path.join(dir, 'ledger.jsonl')) : Buffer.alloc(0);
+  return cur === null ? orig.length > 0 : !ledgerKept(orig, cur).equals(cur);
+}
+
 /**
- * A write the user makes while duties may be running (see the module comment). Under the guard lock: every path of
- * `paths` (absolute) in a live snapshot's scope must still be as that snapshot recorded it (absent as absent), else
- * nothing runs and a teams.js Refusal says which path a running duty changed; then write() runs, and every live snapshot
- * of `vault` in <home>/agenticos-duty-guard/ records the new state of exactly those paths, so its check keeps them. What a
- * duty writes anywhere else is restored as before. → write()'s result.
+ * A write the user makes while duties may be running (see the module comment). Under the guard lock, the snapshots
+ * settled first (settle(): a dead one is checked, so a run that is gone never refuses the user): every path of `paths`
+ * (absolute) in a live snapshot's scope must still be as that snapshot recorded it (absent as absent), and the ledger,
+ * when `paths` names it, must hold only `filed` lines appended since; else nothing runs and a teams.js Refusal says which
+ * path a running duty changed. Then write() runs, and every live snapshot of `vault` in <home>/agenticos-duty-guard/
+ * records the new state of exactly those paths (the ledger as it is now), so its check keeps them. What a duty writes
+ * anywhere else is restored as before. `home` defaults to the config home of `env` over this process's (a caller's env
+ * may name only some variables). → write()'s result.
  */
-function accept({ vault, home = configHome(), paths = [] }, write) {
-  const root = path.join(home, 'agenticos-duty-guard');
+function accept({ vault, home, env = {}, paths = [], notify }, write) {
+  const root = path.join(home || configHome({ ...process.env, ...env }), 'agenticos-duty-guard');
+  const vaults = [path.resolve(vault)];
+  try { vaults.push(fs.realpathSync(vault)); } catch { /* not there */ }
+  const ledger = paths.some((abs) => vaults.some((v) => relUnder(abs, v) === LEDGER));
   return withGuardLock(root, () => {
-    const live = liveSnapshots(root, vault);
+    const live = settle(root, vault, { notify });
     for (const { dir, manifest } of live) {
       const moved = scoped(manifest, dir, vault, paths).find((e) => e.now !== e.was);
-      if (moved) throw new (require('../lib/teams.js').Refusal)(`A running duty changed ${moved.show}; try again when it ends.`);
+      if (moved || (ledger && ledgerMoved(dir, manifest, vault))) {
+        throw new (require('../lib/teams.js').Refusal)(`A running duty changed ${moved ? moved.show : LEDGER}; try again when it ends.`);
+      }
     }
     const out = write();
     for (const { dir, manifest } of live) {
       const entries = scoped(manifest, dir, vault, paths);
       for (const e of entries) e.record();
-      if (entries.length) require('../lib/fsx.js').writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+      if (ledger) {
+        const cur = ledgerNow(vault);
+        if (cur === null) fs.rmSync(path.join(dir, 'ledger.jsonl'), { force: true });
+        else require('../lib/fsx.js').writeAtomic(path.join(dir, 'ledger.jsonl'), cur);
+        manifest.ledger = cur !== null;
+      }
+      if (entries.length || ledger) require('../lib/fsx.js').writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     }
     return out;
+  });
+}
+
+/**
+ * agent-run.js's reaper, for a run that died (a worker killed mid-turn): its snapshot in `dir`, when there is one and its
+ * owner is gone, checked as the run's own check would have been (quarantined when damaged), so its tamper comes back and
+ * it stops refusing the user's writes. → check's result, { quarantined: true }, or null (no snapshot, another vault's,
+ * or its owner still runs).
+ */
+function checkLeftover({ vault, dir, keepRoot = path.join(vault, 'persona', 'journal', 'logs'), now = new Date(), notify } = {}) {
+  if (!fs.existsSync(path.join(dir, 'manifest.json'))) return null; // the usual case (a Claude turn's, a clean end): no lock
+  return withGuardLock(path.dirname(dir), () => {
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { return null; }
+    if (!sameVault(manifest.vault, vault) || ownerAlive(manifest)) return null;
+    if (!intact(dir, manifest)) {
+      quarantine({ dir, manifest }, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing or unreadable)' });
+      return { schema: SCHEMA, slug: path.basename(dir), restored: [], quarantined: true };
+    }
+    return runCheck({ vault, slug: path.basename(dir), dir, keepRoot, now, notify });
   });
 }
 
@@ -685,7 +822,8 @@ function main(argv, { stdout = (s) => process.stdout.write(s), stderr = (s) => p
     }
     if ((verb === 'snapshot' || verb === 'check') && !SLUG_RE.test(String(slug || ''))) { stderr(USAGE); return 2; }
     const dir = guardDir(slug, configHome(env));
-    if (verb === 'snapshot') { stdout(JSON.stringify(snapshot({ vault, slug, dir, now, hostRoots: hostInstructionRoots(vault, env) })) + '\n'); return 0; }
+    // The snapshot belongs to the caller (run-duty.sh, which runs the duty and its check), not this short-lived process.
+    if (verb === 'snapshot') { stdout(JSON.stringify(snapshot({ vault, slug, dir, now, hostRoots: hostInstructionRoots(vault, env), owner: selfOwner(process.ppid) })) + '\n'); return 0; }
     if (verb === 'check') {
       const r = check({ vault, slug, dir, keepRoot: flags.keep || undefined, now });
       stdout(JSON.stringify(r) + '\n');
@@ -701,5 +839,5 @@ if (require.main === module) process.exit(main(process.argv.slice(2)));
 module.exports = {
   SCHEMA, EXIT_RESTORED, EXIT_NO_SNAPSHOT, DEFAULT_WRITES, FEEDBACK_DIR, DUTY_WRITES, GUARDED, LEDGER, EXECUTABLE, GIT_WRITE_OUT, DROP_BASH,
   splitTools, fold, refusal, dailyNoteDir, dutyWrites, writeScope, vaultForms, claudeTools, codexDirs, configHome, guardDir, listGuarded, listHostInstructions, hostInstructionRoots, snapshot,
-  memoryLabel, indexFeedback, check, accept, flagState, main,
+  memoryLabel, indexFeedback, check, accept, checkLeftover, flagState, main,
 };

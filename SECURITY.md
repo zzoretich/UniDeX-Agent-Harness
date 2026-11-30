@@ -305,9 +305,18 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   Chief of Staff's turns get the duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty
   does: a working folder like `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell
   command only by heuristics, so an instruction or trust file the turn changed is put back and the run fails with a card.
-  Turns and duties overlap, so a later snapshot inherits the baseline of the live snapshots taken before it (a path one
-  of them recorded otherwise than the disk now has is recorded as the oldest one did, the ledger likewise): overlapping
-  turns and duties cannot reinstate one another's tampering, whichever check ends first.
+  The check runs however the turn ends, and `aos agent stop` kills only the turn's host, never the worker, so the worker
+  still runs it. Turns and duties overlap, so a later snapshot inherits the baseline of the live snapshots taken before
+  it (a path one of them recorded otherwise than the disk now has is recorded as the oldest one did, the ledger
+  likewise): overlapping turns and duties cannot reinstate one another's tampering, whichever check ends first. A
+  snapshot names its owner (the worker or `run-duty.sh`, by pid and process start, as the one-turn lock does), so one a
+  run that died left behind (a worker killed with `kill -9`, a reboot) is dead: the reaper that closes the dead worker's
+  run checks it, and so does the next snapshot or user write, which restores its tamper (with the turn's card, a
+  `STATE.md` flag and a notification) and removes it, and no later snapshot inherits from it. A snapshot written before
+  owners were recorded counts as dead too. Inheritance never copies beneath a path already recorded, nor through a link
+  in the snapshot folder. A live snapshot whose stored copies or ledger copy are missing or unreadable is moved aside to
+  `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths are taken from disk, instead of stopping
+  every later run.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the working folders
   (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode 0600, never read or
@@ -338,9 +347,11 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   agent's own file (never an `aos agents sync` copy) and resets its session. Both hold duty-guard's lock. A path a running
   duty has already changed refuses the whole write ("try again when it ends"), so the user's write never builds on a
   duty's change; otherwise they record exactly what they wrote in every live snapshot, so every running duty's check
-  keeps the user's write, a later snapshot agrees with it, and each check still restores everything else. `aos agent attach` holds the session while it runs in a Code
-  terminal, so no background turn resumes it at the same time, and copies the terminal's turns into the chat when it
-  exits; a hold whose process died is let go by the next message.
+  keeps the user's write, a later snapshot agrees with it, and each check still restores everything else. A ledger line
+  such a write appends is recorded the same way, so no check drops it; one a running duty forged refuses the write.
+  `aos agent attach` holds the session while it runs in a Code terminal, so no background turn resumes it at the same
+  time, and copies the terminal's turns into the chat when it exits; a hold whose process died is let go by the next
+  message.
 
 ## The door
 

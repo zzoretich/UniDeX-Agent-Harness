@@ -8,7 +8,8 @@
  * Where things live (D21): the vault's persona/agents/<id>/ holds what the agent may write, thread.jsonl, its optional
  * MEMORY.md and its own files. What decides how a turn runs lives out of the vault in approvalDir(id)
  * (<config home>/agenticos-agents/<id>/): state.json (sessions, queue, held, the spawn marker), running.json (the lock),
- * agent.json (workdirs), runs.jsonl, beside allow.json and cards/. pathsFor(vault, id, env) → { thread, ctl } names both.
+ * agent.json (workdirs), runs.jsonl, beside allow.json and cards/. pathsFor(vault, id, env) → { vault, thread, ctl, guard }
+ * names both, and the duty-guard snapshot a Codex turn runs under.
  *
  *   resolveAgent(vault, id, { cfg, env, dirs, deps })  →  Promise<{ host, bin, model, effort, home, agent, persona, reason }>
  *     host: the seat's provider in a team (a TEAM.md member whose agent is <id>), else the agent's own host (the one host
@@ -45,7 +46,8 @@
  *     agent:<id> from the host's cost; a runs.jsonl row. Every Codex turn runs between duty-guard's snapshot and check, as a
  *     duty does (its own snapshot, agents-chat-<id>): its sandbox holds its working folders (the Chief of Staff's, all of
  *     persona/), and a persona/<name>/ one holds instruction files instruction-guard may not see a shell write; a restored
- *     trust file fails the run with a `cap` card.
+ *     trust file fails the run with a `cap` card. The check runs however the turn ends (a finally), and the snapshot is
+ *     the worker's: one a killed worker leaves is checked by the reaper.
  *     A handoff (an input from agent:<asker> with a ref, not itself an answer) owes an answer (D8): when its turn ends,
  *     however it ends, an `answer` row { ref, from: agent:<id>, text: the turn's final text or why it failed, status, via }
  *     goes in this thread and the asker's. When agent_ask stopped waiting first (it marked the ref late in the asker's
@@ -62,13 +64,16 @@
  *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
  *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue (each
  *     dropped handoff answered `stopped`), marks the lock stopping, stops the running turn's host (SIGTERM, SIGKILL after
- *     graceMs), and reaps the lock if the worker is gone.
- *   reapIfDead({ thread, ctl }, { now })  →  the reaped lock record, or null. A lock whose pid is dead (or reused) goes
- *     now; one that cannot be read goes once it is STALE_LOCK_MS old. Its run gets a `run` end row `status: killed` unless
- *     it has one, a host that outlived its worker is stopped, and stray running.*.tmp files are swept. No process is ever
- *     signalled unless the lock recorded its start time and that time still matches. When the run served a handoff, its
- *     `killed` answer goes in the thread and the record's `owed` lists it, for deliverAnswers once the state lock is
- *     released.
+ *     graceMs; never the worker, whose finally still runs the turn's guard check and closes the run), and reaps the lock
+ *     if the worker is gone.
+ *   reapIfDead(pathsFor(…), { now, notify })  →  the reaped lock record, or null. A lock whose pid is dead (or reused)
+ *     goes now; one that cannot be read goes once it is STALE_LOCK_MS old. Its run gets a `run` end row `status: killed`
+ *     unless it has one, a host that outlived its worker is stopped, and stray running.*.tmp files are swept. No process
+ *     is ever signalled unless the lock recorded its start time and that time still matches. When the run served a
+ *     handoff, its `killed` answer goes in the thread and the record's `owed` lists it, for deliverAnswers once the state
+ *     lock is released. The run's guard snapshot, left when its worker died before the check (a Codex turn), is checked
+ *     as that check would have been (duty-guard checkLeftover, `notify` its notifier): its tamper restored with the
+ *     trust-files card, and its snapshot no longer refuses the user's writes.
  *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22).
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
@@ -170,9 +175,11 @@ function checkId(id) {
   return id;
 }
 
-/** { thread, ctl }: the chat folder in the vault and the control folder outside it (D21; see the module comment). */
+/** { vault, thread, ctl, guard }: the chat folder in the vault, the control folder outside it (D21; see the module
+ *  comment), and the duty-guard snapshot a Codex turn of `id` runs under (agents-chat-<id>, beside the control folder). */
 function pathsFor(vault, id, env = process.env) {
-  return { thread: AT.threadDir(vault, checkId(id)), ctl: AT.approvalDir(id, env) };
+  const G = require('../persona/duty-guard.js');
+  return { vault, thread: AT.threadDir(vault, checkId(id)), ctl: AT.approvalDir(id, env), guard: G.guardDir(`${GUARD_SLUG}-${id}`, G.configHome(env)) };
 }
 
 /** The chat folder, vault-relative: what an agent's own Edit/Write rules and the thread deny rules name. */
@@ -426,8 +433,30 @@ function closeRun(P, run, { status, error }) {
   return true;
 }
 
-/** See the module comment. Call it under the state lock, so two senders never both close one run. */
-function reapIfDead(P, { now = Date.now() } = {}) {
+/** The trust-files card a Codex turn's guard check posts when it restored something (`restored`, `kept`: check's). */
+function guardCard(vault, id, g, what) {
+  const names = g.restored.map((r) => r.path).join(', ');
+  const title = id === AT.PERSONA_ID ? 'The Chief of Staff\'s trust files were restored' : `The trust files ${id} changed were restored`;
+  return { kind: 'card', type: 'cap', title, body: `${what} changed ${names}, which no turn may write. duty-guard put them back and kept the turn's version in ${path.relative(vault, g.kept)}.` };
+}
+
+/** A dead run's guard snapshot (its Codex turn's, when the worker died before its check), checked now as that check would
+ *  have been: duty-guard.js checkLeftover. A restore gets the turn's trust-files card. */
+function guardLeftover(P, notify) {
+  let g = null;
+  try { g = require('../persona/duty-guard.js').checkLeftover({ vault: P.vault, dir: P.guard, notify }); } catch (e) {
+    workerError(P.ctl, path.basename(P.thread), `the dead turn's guard check did not complete: ${e.message}`);
+    return;
+  }
+  if (!g || !g.restored || !g.restored.length) return;
+  const id = path.basename(P.thread);
+  const c = newCardId();
+  try { AT.appendRow(P.thread, { ...guardCard(P.vault, id, g, 'The turn that ended before it finished'), id: c, card: c, from: id }); } catch { /* STATE.md has the guard's flag */ }
+}
+
+/** See the module comment. Call it under the state lock, so two senders never both close one run. `notify` is the guard
+ *  check's notifier (tests'). */
+function reapIfDead(P, { now = Date.now(), notify } = {}) {
   sweepTmp(P.ctl, now);
   const info = AT.lockInfo(P.ctl);
   if (!info || info.alive) return null;
@@ -436,6 +465,7 @@ function reapIfDead(P, { now = Date.now() } = {}) {
   if (info.run) {
     try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }); } catch { /* the thread cannot be written: runs.jsonl has it */ }
   }
+  if (P.vault && P.guard) guardLeftover(P, notify); // its trust files come back, and its snapshot stops refusing user writes
   // The handoff this run served is answered once: here, unless the worker wrote its answer before it died.
   const input = info.input && typeof info.input === 'object' ? info.input : null;
   if (owesAnswer(input)) {
@@ -487,7 +517,7 @@ function spawnWorker(vault, id, { env = process.env, spawn = nodeSpawn, marker }
 }
 
 /** See the module comment. Throws UsageError (a bad id, --from or --ref) or Refusal (no such agent). */
-function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn, cfg, dirs } = {}) {
+function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn, cfg, dirs, guardNotify } = {}) {
   checkId(id);
   const text = String(input.text === undefined || input.text === null ? '' : input.text);
   if (!text.trim()) throw new T.UsageError('nothing to send');
@@ -519,7 +549,7 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   // released the lock and this starts the next one. The row goes in under it too, so rows and queue keep one order. A
   // worker that is still starting (a fork takes a moment to take the lock) is the spawn marker: no second one starts.
   AT.updateState(P.ctl, (s) => {
-    reaped = reapIfDead(P);
+    reaped = reapIfDead(P, { notify: guardNotify });
     const AA = require('./agent-approve.js');
     AA.expireCards(vault, id, { env, cfg });
     if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
@@ -667,12 +697,14 @@ function spentToday(deps) {
   try { return Number((deps.spentToday || require('../sdk/lib/spend-ledger.js').agentSpendToday)()) || 0; } catch { return 0; }
 }
 
-/** duty-guard around agent `id`'s Codex turn, as run-duty.sh does around a duty: snapshot() → { check() → result }. */
+/** duty-guard around agent `id`'s Codex turn, as run-duty.sh does around a duty: snapshot() → { check() → result }. The
+ *  snapshot is this worker's (its owner), so if the worker dies before check(), the reaper checks it (guardLeftover), or
+ *  the next snapshot or accept() does. */
 function guardTurn(vault, env, notify, id) {
   const G = require('../persona/duty-guard.js');
   const slug = `${GUARD_SLUG}-${id}`;
   const dir = G.guardDir(slug, G.configHome(env));
-  G.snapshot({ vault, slug, dir, hostRoots: G.hostInstructionRoots(vault, env) });
+  G.snapshot({ vault, slug, dir, hostRoots: G.hostInstructionRoots(vault, env), notify });
   let result = null;
   return {
     check() {
@@ -684,9 +716,16 @@ function guardTurn(vault, env, notify, id) {
   };
 }
 
-/** One turn under the lock `run`. Writes every row it owes; throws only on a broken vault. → { status, text }: how it
- *  ended, and its final text (or why it failed), for a handoff's answer. */
-async function runTurn(vault, id, P, run, input, { env, deps }) {
+/** One turn under the lock `run` (takeTurn), with its guard snapshot always checked: however the turn ends, a throw
+ *  included, a Codex turn's trust files come back (A1). */
+async function runTurn(vault, id, P, run, input, opts) {
+  const held = { guard: null };
+  try { return await takeTurn(vault, id, P, run, input, opts, held); } finally { if (held.guard) held.guard.check(); }
+}
+
+/** One turn under the lock `run`. Writes every row it owes; throws only on a broken vault. `held.guard` is its guard,
+ *  once taken. → { status, text }: how it ended, and its final text (or why it failed), for a handoff's answer. */
+async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   const cfg = deps.cfg || defaultConfig();
   const dirs = deps.dirs || dirsFor(env, cfg);
   const ctl = deps.ctl || {};
@@ -735,7 +774,7 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
   // its shell commands only by heuristics: the duties' guard keeps the trust files of every Codex turn (spec D24).
   let guard = null;
   if (!claude) {
-    try { guard = guardTurn(vault, env, deps.guardNotify, id); } catch (e) {
+    try { guard = held.guard = guardTurn(vault, env, deps.guardNotify, id); } catch (e) {
       return capped(`${label} cannot run`, `duty-guard could not snapshot the trust files (${e.message}), so the Codex turn did not start.`);
     }
   }
@@ -781,17 +820,11 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
       if (ctl.child) { try { ctl.child.kill('SIGTERM'); } catch { /* gone */ } }
     }
   };
-  let res;
-  try {
-    res = await runHost(who.bin, built.argv, {
-      cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl, onStdout,
-      onSpawn: (pid) => { const childStart = T.processStart(pid); underStateLock(P.ctl, () => patchLock(P.ctl, run, { child: pid, childStart })); },
-    });
-    if (broken) throw broken;
-  } catch (e) {
-    if (guard) guard.check(); // the trust files come back even when the worker breaks
-    throw e;
-  }
+  const res = await runHost(who.bin, built.argv, {
+    cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl, onStdout,
+    onSpawn: (pid) => { const childStart = T.processStart(pid); underStateLock(P.ctl, () => patchLock(P.ctl, run, { child: pid, childStart })); },
+  });
+  if (broken) throw broken; // runTurn's finally checks the guard
   if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)
   const userStop = !!(lockOf(P.ctl, run) || {}).stopping; // `stop` marks the lock before it signals anything
   const stopped = !!(res.signal || ctl.stopping || userStop); // a host may exit cleanly on SIGTERM
@@ -818,10 +851,10 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
       if (status !== 'killed') status = 'failed';
       error = `the guard check did not complete: ${g.error}`;
     } else if (g.restored.length) {
-      const names = g.restored.map((r) => r.path).join(', ');
       if (status !== 'killed') status = 'failed';
-      error = `wrote guarded file(s) ${names}; restored`;
-      card('cap', who.persona ? 'The Chief of Staff\'s trust files were restored' : `The trust files ${id} changed were restored`, `This Codex turn changed ${names}, which no turn may write. duty-guard put them back and kept the turn's version in ${path.relative(vault, g.kept)}.`);
+      error = `wrote guarded file(s) ${g.restored.map((r) => r.path).join(', ')}; restored`;
+      const c = guardCard(vault, id, g, 'This Codex turn');
+      card('cap', c.title, c.body);
     }
   }
   if (seen.declined.length) {
@@ -855,7 +888,7 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
     let reaped = null;
     AT.updateState(P.ctl, (s) => {
       delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
-      reaped = reapIfDead(P);
+      reaped = reapIfDead(P, { notify: deps.guardNotify });
       if (ctl.stopping) return; // told to stop (a signal): what is queued waits for the next send's worker
       if (liveHold(s) || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
       // The lock records which input this run serves (never its text), so a reaper can answer a handoff it ends.
@@ -917,7 +950,7 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
       try { owed.push({ input: q, row: AT.appendRow(P.thread, answerRow(id, q, STOPPED)) }); } catch { /* the thread cannot take it */ }
     }
     s.queue = [];
-    reaped = reapIfDead(P);
+    reaped = reapIfDead(P, { notify: deps.guardNotify });
     if (reaped && reaped.owed) owed.push(...reaped.owed);
     info = reaped ? null : AT.lockInfo(P.ctl);
     if (info && info.alive && info.run) patchLock(P.ctl, info.run, { stopping: true });
@@ -931,13 +964,11 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   const gone = () => { const i = AT.lockInfo(P.ctl); return !i || i.run !== run; };
   const wait = async (ms) => { const until = Date.now() + ms; while (!gone() && Date.now() < until) await sleep(pollMs); return gone(); };
   if (await wait(graceMs)) return { stopped: true, run, reaped: false, dropped };
+  // Only the host is killed, never the worker: its finally still runs the turn's guard check and closes the run (A1).
   const i = AT.lockInfo(P.ctl);
-  if (i && i.run === run && i.alive) {
-    if (sameProcess(i.child, i.childStart)) signal(i.child, 'SIGKILL');
-    if (sameProcess(i.pid, i.start)) signal(i.pid, 'SIGKILL');
-  }
+  if (i && i.run === run && i.alive && sameProcess(i.child, i.childStart)) signal(i.child, 'SIGKILL');
   await wait(Math.min(graceMs, 2000));
-  AT.updateState(P.ctl, () => { reaped = reapIfDead(P); });
+  AT.updateState(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify }); });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
   return { stopped: gone(), run, reaped: !!reaped, dropped };
 }
@@ -1115,7 +1146,7 @@ function releaseHold(vault, id, { env = process.env, spawn = nodeSpawn, deps = {
   const marker = Date.now();
   AT.updateState(P.ctl, (s) => {
     if (s.held && s.held.pid === process.pid) s.held = null;
-    reaped = reapIfDead(P);
+    reaped = reapIfDead(P, { notify: deps.guardNotify });
     started = !liveHold(s) && s.queue.length > 0 && !starting(s) && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: marker };
   });
@@ -1147,7 +1178,7 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
   let refusal = null;
   let reaped = null;
   AT.updateState(P.ctl, (s) => {
-    reaped = reapIfDead(P);
+    reaped = reapIfDead(P, { notify: deps.guardNotify });
     if (liveHold(s)) refusal = `${label}'s session is open in Code already`;
     else if (starting(s) || AT.lockInfo(P.ctl)) refusal = `${label} is working on a turn: Open in Code once it ends, or stop it first`;
     else s.held = { at: new Date().toISOString(), pid: process.pid, start: T.processStart(process.pid), host, session: saved.id };

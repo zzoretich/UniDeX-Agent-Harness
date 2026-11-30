@@ -186,6 +186,17 @@ function unreadable(dir) {
   return { alive: false, unreadable: true, mtimeMs };
 }
 
+/** Whether `pid` is still the process that recorded `start` (ms; null when it recorded none): alive, and, when both
+ *  starts are known, ps gives the same one within 2 s (a reused pid is not). The one-turn lock and duty-guard's snapshot
+ *  owners are judged by it. */
+function processAlive(pid, start) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); } catch (e) { if (!e || e.code !== 'EPERM') return false; }
+  if (!Number.isFinite(start)) return true;
+  const now = teams.processStart(pid);
+  return now === null || Math.abs(now - start) <= 2000;
+}
+
 /** The lock record plus `alive`, or null when there is no lock. A record with a process start is alive while that pid
  *  is (and ps, when it can tell, gives the same start); one without is alive only while its pid is and for STALE_LOCK_MS
  *  after it was written (a forged or foreign lock naming a live pid would otherwise hold the queue forever). */
@@ -196,17 +207,11 @@ function lockInfo(dir) {
     return unreadable(dir); // present but empty or unparsable: not provably dead, so a reaper should allow a grace period
   }
   if (!rec || typeof rec !== 'object') return unreadable(dir);
-  let alive = false;
-  if (Number.isInteger(rec.pid) && rec.pid > 0) {
-    try { process.kill(rec.pid, 0); alive = true; } catch (e) { alive = !!e && e.code === 'EPERM'; }
-    if (alive && Number.isFinite(rec.start)) {
-      const now = teams.processStart(rec.pid);
-      if (now !== null && Math.abs(now - rec.start) > 2000) alive = false;
-    } else if (alive) {
-      let age = -1;
-      try { age = Date.now() - Math.floor(fs.statSync(lockFile(dir)).mtimeMs); } catch { /* gone since */ }
-      alive = age >= 0 && age < STALE_LOCK_MS; // a time in the future (the clock went back) is stale too
-    }
+  let alive = processAlive(rec.pid, Number.isFinite(rec.start) ? rec.start : null);
+  if (alive && !Number.isFinite(rec.start)) {
+    let age = -1;
+    try { age = Date.now() - Math.floor(fs.statSync(lockFile(dir)).mtimeMs); } catch { /* gone since */ }
+    alive = age >= 0 && age < STALE_LOCK_MS; // a time in the future (the clock went back) is stale too
   }
   return { ...rec, alive };
 }
@@ -224,5 +229,5 @@ function releaseLock(dir, { run } = {}) {
 
 module.exports = {
   PERSONA_ID, ROW_KINDS, STALE_LOCK_MS, threadDir, approvalDir, appendRow, readRows, readState, updateState, readAgentConfig,
-  takeLock, lockInfo, releaseLock,
+  takeLock, lockInfo, releaseLock, processAlive,
 };
