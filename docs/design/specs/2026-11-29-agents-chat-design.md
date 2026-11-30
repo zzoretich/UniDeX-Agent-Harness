@@ -108,7 +108,7 @@ agent's own files. Out of the vault, in `<config home>/agenticos-agents/<id>/`: 
 `aos agent list --json` reports what the HUD needs from them. A row is `{schema:1, id, ts, kind, from, …}` with kinds
 `user`, `text`, `step` (a tool call summarised, drawn folded), `ask` / `asked` / `answer` (handoffs, joined by `ref`),
 `card` (`{card, type: approval|codex-blocked|routine|instructions|agent|cap, title, detail, actions, expiresAt}`),
-`decision` (`{card, choice, by: user|expired|moved-on}`), `routine` (`{slug, status, text}`), `team` (a seat result or
+`decision` (`{card, choice, by: user|expired|moved-on|stopped}`), `routine` (`{slug, status, text}`), `team` (a seat result or
 channel post for a lead, D22), `run` (`{phase, run, host, model, session, usd, status, error}`). Groups:
 `persona/groups/<id>/GROUP.md` (`name`, `members`) and `thread.jsonl`. Readers are pure functions in
 `hud/src/data/agentThreads.ts`.

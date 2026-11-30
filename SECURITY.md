@@ -298,10 +298,12 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   user kept with Always. Any other call goes to the `approve` tool, which posts an approval card and waits for the user.
   A working folder is vault-relative and refused wherever a duty's write scope is (`lib/write-areas.js`: the runtime,
   schedules, workspaces, the Chief of Staff's guarded files and every instruction area), and anywhere in `persona/teams/`
-  (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`. An
-  agent's own `persona/<name>/` is allowed, but not the instruction files in it, which instruction-guard also denies a
-  headless turn. A Codex turn runs with `--approve-for-me` in a sandbox rooted at the chat folder, plus `--add-dir` per
-  working folder; Codex cannot route a prompt out, so a refusal ends the turn with a card that continues it in Code. The
+  (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`;
+  those three names are no agent's id (`aos agent new` refuses them), and no Always rule in `persona/teams/` or
+  `persona/groups/` is kept for any agent, one with such a name included. An agent's own `persona/<name>/` is allowed,
+  but not the instruction files in it, which instruction-guard also denies a headless turn. A Codex turn runs with
+  `--approve-for-me` in a sandbox rooted at the chat folder, plus `--add-dir` per working folder; Codex cannot route a
+  prompt out, so a refusal ends the turn with a card that continues it in Code. The
   Chief of Staff's turns get the duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty
   does: a working folder like `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell
   command only by heuristics, so an instruction or trust file the turn changed is put back and the run fails with a card.
@@ -323,11 +325,12 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the working folders
   (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode 0600, never read or
-  written through a link) and the allow list (`allow.json`). No turn can write there, so an agent can neither answer its
-  own card, nor widen its own scope, nor release another turn's lock. `decide` reads only the request file, never a
-  thread row, and the user's answer names what the card showed: an Always answer the rule (`--rule`), an instructions
-  card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is refused, with the card left open, unless it
-  is what the request holds.
+  written through a link; `aos agent stop` denies the stopped turn's open cards through that same once-only answer, and
+  a card's two files are removed a week after it was answered) and the allow list (`allow.json`). No turn can write
+  there, so an agent can neither answer its own card, nor widen its own scope, nor release another turn's lock. `decide`
+  reads only the request file, never a thread row, and the user's answer names what the card showed: an Always answer
+  the rule (`--rule`), an instructions card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is
+  refused, with the card left open, unless it is what the request holds.
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
   the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread; an
   `agent_instructions` card row in the caller's own thread (the agent file changes only when the user approves it,

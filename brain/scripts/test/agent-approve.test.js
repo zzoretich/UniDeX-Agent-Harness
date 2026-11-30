@@ -14,6 +14,7 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 const AA = require('../lib/agent-approve.js');
 const AR = require('../lib/agent-run.js');
 const AT = require('../lib/agent-threads.js');
+const T = require('../lib/teams.js');
 const { deepMerge, DEFAULTS } = require('../lib/config.js');
 const { main } = require('../agent.js');
 
@@ -426,6 +427,50 @@ test('decide refuses headless, an unknown card, an answered one and an expired o
   assert.match(r.err, /expired/);
   assert.match((await e.p).message, /expired/);
   assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((x) => [x.card, x.by]), [[a.card, 'user'], [e.card, 'expired']]);
+});
+
+test('a card id is c_ and 6 to 32 lowercase letters or digits, as the app surface takes it (B5)', async () => {
+  const w = world();
+  for (const bad of ['c_abcde', `c_${'a'.repeat(33)}`, 'c_ABCDEF', 'c_abc-def']) {
+    assert.throws(() => AA.decide(w.vault, 'assistant', bad, 'allow', { env: w.env }), (e) => e instanceof T.UsageError && /bad card id/.test(e.message), bad);
+    assert.equal((await cli(w, ['decide', 'assistant', bad, 'allow'])).code, 2, bad);
+  }
+  for (const ok of ['c_abcdef', `c_${'a'.repeat(32)}`, AR.newCardId()]) {
+    assert.throws(() => AA.decide(w.vault, 'assistant', ok, 'allow', { env: w.env }), /unknown card/, ok);
+  }
+  assert.match(AR.newCardId(), AA.CARD_RE);
+});
+
+test('a turn\'s start prunes cards older than 7 days whose answer is recorded: request and answer both (B1)', async () => {
+  const w = world();
+  const DAY = 24 * 60 * MIN;
+  const now = Date.now();
+  const dir = w.cards();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const card = (id, { started, answered, mtime, expiresAt = (started || now) + DAY }) => {
+    const file = path.join(dir, `${id}.request.json`);
+    const req = { schema: 1, card: id, run: 'r1', toolName: 'Bash', input: { command: 'ls' }, rule: null, from: 'user', expiresAt: new Date(expiresAt).toISOString() };
+    if (started !== undefined) req.started = new Date(started).toISOString();
+    fs.writeFileSync(file, JSON.stringify(req), { mode: 0o600 });
+    if (mtime) fs.utimesSync(file, new Date(mtime), new Date(mtime));
+    if (answered) fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ choice: 'deny', by: 'expired', at: new Date(expiresAt).toISOString() }), { mode: 0o600 });
+  };
+  card('c_oldanswered', { started: now - 8 * DAY, answered: true });
+  card('c_newanswered', { started: now - DAY, answered: true });
+  card('c_oldpending', { started: now - 8 * DAY, expiresAt: now + DAY }); // no answer yet: kept, however old
+  card('c_oldnostart', { mtime: now - 8 * DAY, answered: true }); // no start recorded: its file's age
+  fs.writeFileSync(path.join(dir, 'c_orphanonly.json'), '{}'); // an answer with no request: not a card to prune
+  fs.utimesSync(path.join(dir, 'c_orphanonly.json'), new Date(now - 9 * DAY), new Date(now - 9 * DAY));
+  assert.deepEqual(AA.pruneCards('assistant', { env: w.env, now }).sort(), ['c_oldanswered', 'c_oldnostart']);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['c_newanswered.json', 'c_newanswered.request.json', 'c_oldpending.request.json', 'c_orphanonly.json']);
+  assert.deepEqual(AA.pruneCards('assistant', { env: w.env, now }), [], 'nothing more to prune');
+
+  // when a turn starts: startTurn prunes under the state lock, after expired cards are answered
+  card('c_oldagain', { started: now - 10 * DAY, answered: true });
+  const spawn = () => ({ unref() {}, on() {} });
+  AR.startTurn(w.vault, 'assistant', { text: 'hello', from: 'routine:daily' }, { env: w.env, spawn, cfg: w.cfg, dirs: w.dirs });
+  assert.equal(fs.existsSync(path.join(dir, 'c_oldagain.request.json')) || fs.existsSync(path.join(dir, 'c_oldagain.json')), false);
+  assert.ok(fs.existsSync(path.join(dir, 'c_newanswered.request.json')));
 });
 
 test('card files never follow a symlink: a planted request is unknown, a planted answer denies', async () => {

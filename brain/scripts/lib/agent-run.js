@@ -31,8 +31,8 @@
  *     session is not held (D29). An input from an agent carries a chain and hops: `chain` and `hops` when given (an
  *     agent_ask, agent-ask.js, or a report-back), else the caller's AOS_AGENT_CHAIN and one more hop. `via` (turn |
  *     session, D31) and `status` (an answer's) go on the row. First, under the same lock, expired approval cards are
- *     answered (agent-approve.js expireCards) and a `user` input denies every open card (D28, moveOn: the user moved on),
- *     so its decision rows come before the new message.
+ *     answered (agent-approve.js expireCards), answered cards past a week are pruned (pruneCards), and a `user` input
+ *     denies every open card (D28, moveOn: the user moved on), so its decision rows come before the new message.
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
  *     Each turn: the daily cap (agents.perDayUsd over agent:* rows), the host (a disabled or missing one, or a saved
  *     session of the other host, is a `cap` card and no spawn), then the host with headlessEnv plus AOS_AGENT_ID,
@@ -63,7 +63,8 @@
  *     released. A failure the worker cannot put in a row (an answer it could not deliver, a crash at startup, an uncaught
  *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
  *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue (each
- *     dropped handoff answered `stopped`), marks the lock stopping, stops the running turn's host (SIGTERM, SIGKILL after
+ *     dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards (agent-approve.js
+ *     stopCards: `by: stopped`, a decision row each), stops the running turn's host (SIGTERM, SIGKILL after
  *     graceMs; never the worker, whose finally still runs the turn's guard check and closes the run), and reaps the lock
  *     if the worker is gone.
  *   reapIfDead(pathsFor(…), { now, notify })  →  the reaped lock record, or null. A lock whose pid is dead (or reused)
@@ -136,9 +137,10 @@ const RUNTIME_FOLDERS = {
   'persona/agents': 'every agent\'s chat, its own included (an agent writes its chat folder without a working folder)',
   'persona/groups': 'the group chats',
 };
-/** Agent ids `new` never makes (compared lowercased): the Chief of Staff's, and the names write-areas.js instructionKind
- *  reads as instructions under persona/agents/, where the agent's chat folder would be. */
-const RESERVED_IDS = ['persona', 'duties', 'routines', 'skills', 'identity.md', 'playbook.md'];
+/** Agent ids `new` never makes (compared lowercased): the Chief of Staff's, the names write-areas.js instructionKind
+ *  reads as instructions under persona/agents/, where the agent's chat folder would be, and the runtime's folders under
+ *  persona/ (RUNTIME_FOLDERS: teams, agents, groups), which no agent's own persona/<name>/ may be. */
+const RESERVED_IDS = ['persona', 'duties', 'routines', 'skills', 'identity.md', 'playbook.md', ...Object.keys(RUNTIME_FOLDERS).map((f) => f.split('/')[1])];
 const NAME_MAX = 60;
 const FROM_RE = /^(user|agent:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}|routine:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80})$/;
 const REF_RE = /^[A-Za-z0-9._:-]{1,80}$/;
@@ -552,6 +554,7 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
     reaped = reapIfDead(P, { notify: guardNotify });
     const AA = require('./agent-approve.js');
     AA.expireCards(vault, id, { env, cfg });
+    AA.pruneCards(id, { env });
     if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
     row = AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}), ...extra });
     s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ts: row.ts });
@@ -954,6 +957,9 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
     if (reaped && reaped.owed) owed.push(...reaped.owed);
     info = reaped ? null : AT.lockInfo(P.ctl);
     if (info && info.alive && info.run) patchLock(P.ctl, info.run, { stopping: true });
+    // The stopped turn's open cards are denied before its host is signalled, so a waiting call hears it was stopped.
+    const run = reaped ? reaped.run : info && info.alive ? info.run : null;
+    try { require('./agent-approve.js').stopCards(vault, id, run, { env }); } catch { /* a cards folder that is not one: they expire */ }
   });
   deliverAnswers(vault, id, owed, { env, deps });
   if (reaped) return { stopped: true, run: reaped.run || null, reaped: true, dropped };
@@ -1029,7 +1035,7 @@ function newAgent(vault, id, { name, host: wanted, env = process.env, cfg, dirs,
   if (!title || title.length > NAME_MAX || /[\0-\x1f\x7f-\x9f\u2028\u2029]/.test(String(name))) {
     throw new T.UsageError(`--name must be 1 to ${NAME_MAX} characters on one line, with no control character`);
   }
-  if (RESERVED_IDS.includes(id.toLowerCase())) throw new T.Refusal(`${id} is reserved: the Chief of Staff's id, or a name the vault reads as instructions under persona/agents/`);
+  if (RESERVED_IDS.includes(id.toLowerCase())) throw new T.Refusal(`${id} is reserved: the Chief of Staff's id, a name the vault reads as instructions under persona/agents/, or a runtime folder under persona/`);
   if (require('./skill-translate.js').codexName(id) !== id) throw new T.UsageError(`an agent id is lowercase letters, digits and hyphens (both hosts load an agent by its name): ${id}`);
   const A = require('./agent-translate.js');
   for (const h of H.HOSTS) if (A.RESERVED[h].includes(id)) throw new T.Refusal(`${id} is ${HOST_NAMES[h]}'s built-in agent: pick another name`);

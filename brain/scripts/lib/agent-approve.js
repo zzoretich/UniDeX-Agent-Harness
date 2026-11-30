@@ -15,8 +15,8 @@
  *                        instructions card's (requestInstructions) is { schema, card, type: 'instructions', run, target,
  *                        text, rule: null, from, started, expiresAt }. decide's only source of truth: a Codex agent can
  *                        rewrite its own thread.jsonl, so a thread row is never trusted.
- *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on, at }. Whoever creates it first
- *                        decides the card, so it is answered once; a waiting tool allows only `by: user` allow/always.
+ *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on|stopped, at }. Whoever creates it
+ *                        first decides the card, so it is answered once; a waiting tool allows only `by: user` allow/always.
  *
  *   requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env, now, pollMs, cfg })
  *     → Promise<{ behavior: 'allow', updatedInput } | { behavior: 'deny', message }>, Claude Code's prompt-tool answer.
@@ -54,6 +54,12 @@
  *     an answer `by: expired` (a waiting tool returns) and a decision row. startTurn and decide call it.
  *   moveOn(vault, id, { now, env })  →  the card ids it denied: D28, a new user message answers every open card `by:
  *     moved-on`. startTurn calls it for a `user` input.
+ *   stopCards(vault, id, run, { now, env })  →  the card ids it denied: every open card of turn `run` answered `by:
+ *     stopped`, with its decision row (agent-run stopAgent, for the turn the user stops). It answers through the same
+ *     create-once answer file as decide, so a stop and a decide racing on one card resolve it once.
+ *   pruneCards(id, { now, env })  →  the card ids it removed: a card whose answer is recorded (an answer or expiry) and
+ *     whose request is older than PRUNE_MS (its `started`, else the request file's mtime) loses both files, the request
+ *     first. startTurn calls it.
  *   ruleFor(toolName, input, vault)  →  the exact rule Always keeps (D11, Claude's allow-rule syntax), or null when none
  *     fits: Bash → Bash(<the command>), the exact command with no :* (commandRefusal must pass it); a file tool
  *     (FILE_TOOLS) → <Tool>(<path>), vault-relative inside the vault, //<absolute> outside it, never for a path holding
@@ -65,8 +71,8 @@
  *     them); and a file rule whose path is a glob (* ? [), a name with no folder (Claude reads it as gitignore does, so it
  *     matches at any depth), has a .., a ~ or a dot-segment, is, holds or sits in a guarded area (agent-run
  *     areaRefusal: write-areas refusal(), the guarded, executable and instruction areas; write-areas instructionKind;
- *     brain/memory/feedback), another agent's folder (its chat folder or persona/<name>/), a group chat, its own
- *     thread.jsonl, or outside the vault: the agenticos config, the approval state, duty-guard's snapshots, either host's
+ *     brain/memory/feedback), another agent's folder (its chat folder or persona/<name>/), a group chat, a team's folder
+ *     (persona/teams/, for every agent, one named teams included), its own thread.jsonl, or outside the vault: the agenticos config, the approval state, duty-guard's snapshots, either host's
  *     config folder, or a folder holding the vault. A bare MCP tool name is fine.
  *   commandRefusal(command)  →  why a Bash command may not become an exact rule, or null: longer than BASH_MAX; a shell
  *     operator, expansion or wildcard (; & | < > $ ` * ? or a newline: Claude reads * in a Bash rule as a pattern); the
@@ -89,10 +95,12 @@ const WA = require('./write-areas.js');
 const fsx = require('./fsx.js');
 
 const CHOICES = ['allow', 'always', 'deny'];
-/** agent-run's newCardId: c_<base36 ms><4 hex>. */
-const CARD_RE = /^c_[0-9a-z]{5,40}$/;
+/** agent-run's newCardId: c_<base36 ms><4 hex>; the app surface's CARD (app/src/shared/surfaces.ts) takes the same. */
+const CARD_RE = /^c_[0-9a-z]{6,32}$/;
 const USER_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TTL_MIN = 30;
+/** An answered card's files are pruned once the card is this old (pruneCards). */
+const PRUNE_MS = 7 * 24 * 60 * 60 * 1000;
 /** The longest call a card shows (shown()); a longer one is denied unreviewed. */
 const BODY_MAX = 2000;
 /** Where a card cuts the model's own description of a Bash call (`detail`). */
@@ -331,6 +339,7 @@ function relRefusal(raw, id) {
   if (ff[0] !== 'persona') return null;
   const me = WA.fold(id);
   if (ff[1] === 'groups') return 'a group chat, which only the runtime writes';
+  if (ff[1] === 'teams') return 'a team\'s board, channels or dispatch markers, which only the runtime writes';
   if (ff[1] === 'agents') {
     if (ff.length === 2) return 'it holds every agent\'s chat';
     if (ff[2] !== me) return 'another agent\'s folder';
@@ -456,6 +465,7 @@ function answerFor(a, req, input) {
     return deny(`The approval card for ${tool} expired after ${spell(ttl)} with no answer, so this call was denied. Do not retry it or work around it; say in your reply what you needed it for.`);
   }
   if (a.by === 'moved-on') return deny(`The user moved on: a new message arrived before they answered the card for ${tool}, so this call was denied. Wrap up briefly; their new message runs next.`);
+  if (a.by === 'stopped') return deny(`The user stopped this turn before they answered the card for ${tool}, so this call was denied.`);
   return deny(`The user denied this ${tool} call. Do not retry it or work around it; say in your reply what you needed it for.`);
 }
 
@@ -527,6 +537,39 @@ function moveOn(vault, id, { now, env = process.env } = {}) {
   const t = clock(now);
   const dir = cardsDir(id, env);
   return pending(id, env).filter((req) => closeCard(vault, id, dir, req, 'moved-on', t)).map((req) => req.card);
+}
+
+/** See the module comment. */
+function stopCards(vault, id, run, { now, env = process.env } = {}) {
+  checkId(id);
+  if (typeof run !== 'string' || !run) return [];
+  const t = clock(now);
+  const dir = cardsDir(id, env);
+  return pending(id, env).filter((req) => req.run === run && closeCard(vault, id, dir, req, 'stopped', t)).map((req) => req.card);
+}
+
+/** See the module comment. */
+function pruneCards(id, { now, env = process.env } = {}) {
+  const t = clock(now);
+  const dir = cardsDir(checkId(id), env);
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const m = /^(c_[0-9a-z]+)\.request\.json$/.exec(n);
+    if (!m || !CARD_RE.test(m[1]) || !taken(answerFile(dir, m[1]))) continue;
+    const file = requestFile(dir, m[1]);
+    let req = null;
+    try { req = readJson(file); } catch { /* a link or junk: its file's age decides */ }
+    let at = req ? toMs(req.started, NaN) : NaN;
+    if (!Number.isFinite(at)) { try { at = fs.lstatSync(file).mtimeMs; } catch { continue; } }
+    if (t - at < PRUNE_MS) continue;
+    // The request goes first: an answer left alone is never read as an open card, a request left alone would be.
+    try { fs.unlinkSync(file); } catch { continue; }
+    try { fs.unlinkSync(answerFile(dir, m[1])); } catch { /* gone already */ }
+    out.push(m[1]);
+  }
+  return out;
 }
 
 /** Why the card cannot be answered now: an answer is already there (expired or not). */
@@ -677,7 +720,7 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: sh
 }
 
 module.exports = {
-  requestApproval, decide, expireCards, moveOn, ruleFor, ruleRefusal, commandRefusal, readAllow, cardTtlMs, cardsDir, shown,
+  requestApproval, decide, expireCards, moveOn, stopCards, pruneCards, ruleFor, ruleRefusal, commandRefusal, readAllow, cardTtlMs, cardsDir, shown,
   requestInstructions, applyInstructions,
-  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, BODY_MAX, DETAIL_MAX, SELF_TOOLS, INSTRUCTIONS_MAX,
+  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, PRUNE_MS, BODY_MAX, DETAIL_MAX, SELF_TOOLS, INSTRUCTIONS_MAX,
 };

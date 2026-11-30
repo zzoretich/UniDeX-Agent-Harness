@@ -750,6 +750,49 @@ test('stop answers each queued handoff it drops, and the running one, `stopped`,
   assert.deepEqual(w.state().queue, []);
 });
 
+test('stop denies the stopped turn\'s open cards once, `stopped`: the waiting call hears it, decide is refused after, another run\'s card stays open (B1)', async () => {
+  const w = world();
+  const pidfile = path.join(w.root, 'fake.pid');
+  Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+  const h = harness(w);
+  const started = async (text) => {
+    if (fs.existsSync(pidfile)) fs.rmSync(pidfile);
+    h.send('assistant', text);
+    return waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the hanging host');
+  };
+  const lock = await started('a long job');
+  // the turn's host waits on a card, as its approve call does; an earlier run's card is still open
+  const ask = (run) => AA.requestApproval({ vault: w.vault, id: 'assistant', run, toolName: 'Bash', input: { command: 'npm test' }, from: 'user', env: w.env, cfg: w.cfg, pollMs: 5 });
+  const mine = ask(lock.run);
+  const earlier = ask('run_earlier');
+  const cards = await waitFor(() => { const c = w.rows().filter((r) => r.kind === 'card'); return c.length === 2 ? c : null; }, 'both cards');
+  const card = (run) => cards.find((c) => c.run === run).card;
+  const r = await AR.stopAgent(w.vault, 'assistant', { env: w.env, deps: h.deps });
+  assert.equal(r.stopped, true);
+  const out = await mine;
+  assert.equal(out.behavior, 'deny');
+  assert.match(out.message, /stopped/);
+  await h.settle();
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.choice, d.by]), [[card(lock.run), 'deny', 'stopped']]);
+  const late = await cli(w, ['decide', 'assistant', card(lock.run), 'allow']);
+  assert.deepEqual([late.code, /already answered/.test(late.err)], [1, true]);
+  assert.equal(AA.decide(w.vault, 'assistant', card('run_earlier'), 'deny', { env: w.env }).choice, 'deny', 'another run\'s card is still the user\'s to answer');
+  assert.equal((await earlier).behavior, 'deny');
+
+  // an instructions card the stopped turn drafted: stop denies it through the same once-only answer, so an Allow after
+  // it is refused and nothing is written
+  const lock2 = await started('draft your instructions');
+  const text = 'You are assistant. You keep the reading list.';
+  const drafted = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: { ...w.env, AOS_AGENT_RUN: lock2.run }, cfg: w.cfg, dirs: w.dirs });
+  const before = fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8');
+  await AR.stopAgent(w.vault, 'assistant', { env: w.env, deps: h.deps });
+  await h.settle();
+  const d = w.rows().filter((x) => x.kind === 'decision').pop();
+  assert.deepEqual([d.card, d.choice, d.by, d.type], [drafted.card, 'deny', 'stopped', 'instructions']);
+  assert.throws(() => AA.decide(w.vault, 'assistant', drafted.card, 'allow', { env: w.env, cfg: w.cfg, dirs: w.dirs, expect: sha(text) }), /already answered/);
+  assert.equal(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'), before);
+});
+
 test('a turn ended by a signal the user did not send is `killed`, and its handoff hears the turn ended (A5)', async () => {
   const ended = 'The agent\'s turn ended before it answered.';
   const pick = (rows) => rows.filter((x) => x.kind === 'answer').map((x) => [x.ref, x.status, x.text]);
@@ -946,6 +989,25 @@ test('new writes the agent file on the picked host, seats it in the Chief of Sta
   x = await cli(off, ['new', 'helper', '--name', 'Helper', '--host', 'codex']);
   assert.deepEqual([x.code, /not an enabled host/.test(x.err)], [1, true]);
   assert.equal(fs.existsSync(path.join(off.codexDir, 'agents', 'helper.toml')), false);
+});
+
+test('the runtime\'s folder names are reserved ids, and no agent keeps a rule in a team\'s or a group\'s folder, one with that name included (B6)', async () => {
+  // agents named teams and groups, made by hand (new refuses them): their own-folder check must not match the runtime's
+  const w = world({ agents: { assistant: 'claude', teams: 'claude', groups: 'claude' } });
+  for (const id of ['teams', 'groups', 'agents', 'Teams']) {
+    const x = await cli(w, ['new', id, '--name', 'Runtime']);
+    assert.deepEqual([x.code, /reserved/.test(x.err)], [1, true], id);
+  }
+  for (const id of ['teams', 'agents']) assert.ok(AR.RESERVED_IDS.includes(id), id);
+  const drop = ['Write(persona/teams/dev/board.jsonl)', 'Edit(persona/teams/dev/running/run_1.json)', 'Write(persona/teams/notes.md)', 'Write(persona/groups/crew/notes.md)'];
+  for (const id of ['assistant', 'teams', 'groups']) {
+    fs.mkdirSync(w.ctl(id), { recursive: true });
+    fs.writeFileSync(path.join(w.ctl(id), 'allow.json'), JSON.stringify([...drop, 'Write(notes/today.md)']));
+    const list = AR.allowedFor(w.vault, id, 'claude', { env: w.env, dirs: w.dirs });
+    for (const r of drop) assert.equal(list.includes(r), false, `${id} kept ${r}`);
+    assert.ok(list.includes('Write(notes/today.md)'), id);
+  }
+  assert.match(AA.ruleRefusal('Write(persona/teams/dev/board.jsonl)', { vault: w.vault, id: 'teams', env: w.env }), /only the runtime writes/);
 });
 
 test('set stores workdirs; a path with .. or outside the vault is refused', async () => {
