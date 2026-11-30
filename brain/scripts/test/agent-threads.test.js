@@ -47,6 +47,25 @@ test('a torn tail: the next append starts a fresh line and readRows skips the to
   assert.equal(r.torn, 1);
 });
 
+test('appendRow refuses a symlinked thread.jsonl and leaves its target alone; a non-file is refused too', () => {
+  const root = tmp();
+  const d = path.join(root, 't');
+  fs.mkdirSync(d, { recursive: true });
+  const target = path.join(root, 'elsewhere.txt');
+  fs.writeFileSync(target, 'precious\n');
+  fs.symlinkSync(target, path.join(d, 'thread.jsonl'));
+  assert.throws(() => T.appendRow(d, { kind: 'text', text: 'x' }), /symlink/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'precious\n');
+  // a dangling link is no way in either: nothing is created through it
+  fs.unlinkSync(path.join(d, 'thread.jsonl'));
+  fs.symlinkSync(path.join(root, 'new.txt'), path.join(d, 'thread.jsonl'));
+  assert.throws(() => T.appendRow(d, { kind: 'text', text: 'x' }), /symlink/);
+  assert.equal(fs.existsSync(path.join(root, 'new.txt')), false);
+  fs.unlinkSync(path.join(d, 'thread.jsonl'));
+  fs.mkdirSync(path.join(d, 'thread.jsonl'));
+  assert.throws(() => T.appendRow(d, { kind: 'text', text: 'x' }));
+});
+
 test('readRows last: 200 of 50,000 rows without reading them all into JSON', () => {
   const d = path.join(tmp(), 't');
   fs.mkdirSync(d, { recursive: true });

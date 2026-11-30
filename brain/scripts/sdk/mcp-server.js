@@ -21,7 +21,10 @@
  *   - graph_query     — notes matching a phrase and the link neighbourhood around them
  *   - graph_neighbors — one note's direct links
  *   - graph_path      — the shortest chain of links between two notes
- *   - wrap_session    — the ONLY tool that writes the vault: apply an in-session extraction (memories, SESSION.md, drafts)
+ *   - wrap_session    — the tool that writes the vault's memory: apply an in-session extraction (memories, SESSION.md, drafts);
+ *                       refused under AOS_HEADLESS=1
+ *   - approve         — the Agents chat's permission prompt for a background agent turn (agents-chat D11): the second
+ *                       vault writer and the only headless one, scoped to its own agent's thread (sdk/lib/agent-tools.js)
  *   - computer_open, computer_snapshot, computer_screenshot, computer_click, computer_type, computer_key, computer_scroll,
  *     computer_wait, computer_status, computer_tab, computer_nav, computer_hover, computer_console — the UniDeX app's browser, through its bridge socket (agent-computer D19); they never touch the vault
  */
@@ -420,6 +423,11 @@ const { registerComputerTools } = require('./computer-tools.js');
 const timeoutMs = Math.min(50000, Math.max(50, Number(process.env.AOS_COMPUTER_TIMEOUT_MS) || 50000));
 const computer = createComputerClient({ vault: brain.PATHS.VAULT, timeoutMs });
 registerComputerTools(server, z, computer);
+
+// The Agents chat's permission prompt (agents-chat D11, §4.3): approve appends a card row to its own agent's thread
+// (AOS_AGENT_ID) even under AOS_HEADLESS=1, the one headless vault write; sdk/lib/agent-tools.js says why that is safe.
+const { registerAgentTools } = require('./lib/agent-tools.js');
+registerAgentTools(server, z, { vault: brain.PATHS.VAULT, env: process.env });
 
 async function main() {
   computer.start();

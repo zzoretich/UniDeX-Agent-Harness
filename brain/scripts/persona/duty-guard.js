@@ -529,7 +529,7 @@ function main(argv, { stdout = (s) => process.stdout.write(s), stderr = (s) => p
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 module.exports = {
-  SCHEMA, EXIT_RESTORED, EXIT_NO_SNAPSHOT, DEFAULT_WRITES, FEEDBACK_DIR, DUTY_WRITES, GUARDED, LEDGER, EXECUTABLE, GIT_WRITE_OUT,
+  SCHEMA, EXIT_RESTORED, EXIT_NO_SNAPSHOT, DEFAULT_WRITES, FEEDBACK_DIR, DUTY_WRITES, GUARDED, LEDGER, EXECUTABLE, GIT_WRITE_OUT, DROP_BASH,
   splitTools, fold, refusal, dailyNoteDir, dutyWrites, writeScope, vaultForms, claudeTools, codexDirs, configHome, guardDir, listGuarded, listHostInstructions, hostInstructionRoots, snapshot,
   memoryLabel, indexFeedback, check, flagState, main,
 };

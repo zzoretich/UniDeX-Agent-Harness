@@ -30,10 +30,14 @@ const fs = require('fs');
 const args = process.argv.slice(2);
 const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i + 1]; };
 const e = process.env;
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS } }) + '\\n');
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT } }) + '\\n');
 const sid = at('--resume') || at('--session-id') || 'none';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 out({ type: 'system', subtype: 'init', session_id: sid });
+if (e.FAKE_MODE === 'symlink') { // the turn swaps its thread for a link to another file: the next row must not land there
+  const t = require('path').join(process.cwd(), 'persona', 'agents', e.AOS_AGENT_ID, 'thread.jsonl');
+  fs.unlinkSync(t); fs.symlinkSync(e.FAKE_TARGET, t);
+}
 if (e.FAKE_MODE === 'trap') process.on('SIGTERM', () => process.exit(0)); // a host that exits cleanly when stopped
 if (e.FAKE_MODE === 'hang' || e.FAKE_MODE === 'trap') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
 out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'notes.md' } }] } });
@@ -177,7 +181,8 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
   assert.equal(flag(one.args, '--disallowedTools'), 'Edit(persona/agents/assistant/thread.jsonl),Write(persona/agents/assistant/thread.jsonl)');
   assert.equal(one.cwd, fs.realpathSync(w.vault), 'claude runs from the vault so relative allow rules resolve');
-  assert.deepEqual(one.env, { headless: '1', id: 'assistant', run: rows[1].run, chain: 'assistant', hops: '0' });
+  // MCP_TOOL_TIMEOUT: a user-started turn's approval card may wait its full 24 h (agents-chat D28), plus five minutes
+  assert.deepEqual(one.env, { headless: '1', id: 'assistant', run: rows[1].run, chain: 'assistant', hops: '0', from: 'user', mcpTimeout: String(24 * 3600000 + 5 * 60000) });
 
   h.send('assistant', 'and again');
   await h.settle();
@@ -366,6 +371,48 @@ test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos too
   for (const t of ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Skill']) assert.ok(def.includes(t), t);
 });
 
+test('allow.json: a rule that would widen a turn past D24 is dropped (Task 5 review); exact rules and bare MCP names stay', () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
+  const out = path.join(w.root, 'elsewhere', 'out.txt');
+  const keep = ['Bash(git status:*)', 'Bash(npm test:*)', 'Bash(node build.js:*)', 'mcp__mail__search', 'mcp__mail', 'Write(notes/today.md)', 'Edit(persona/agents/assistant/notes.md)',
+    'Edit(persona/assistant/plan.md)', `Write(/${out})`, 'WebFetch'];
+  const drop = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Bash(*)', 'Bash(:*)', 'Bash( * )', 'Bash(git log:*)', 'Bash(git diff --stat:*)',
+    'Bash(python:*)', 'Bash(/bin/bash:*)', 'Bash(env:*)', 'Bash(python *)', 'Bash(* rm)', 'Write(~x/notes.md)',
+    'Write(**)', 'Edit(notes/**)', 'Write(*.md)', 'Write(todo.md)', 'Write(persona/IDENTITY.md)', 'Edit(persona/ledger.jsonl)', 'Write(persona/repos.json)', 'Edit(CLAUDE.md)',
+    'Write(Persona/Identity.md)', 'Write(persona/agents/researcher/MEMORY.md)', 'Write(persona/agents/researcher)', 'Write(persona/agents/assistant/thread.jsonl)',
+    'Write(persona/agents/assistant)', 'Write(persona/groups/crew/thread.jsonl)', 'Write(persona/assistant/IDENTITY.md)', 'Write(persona/assistant)', 'Write(persona/researcher/notes.md)', 'Write(brain/scripts/lib/x.js)',
+    'Write(brain/routines/x.md)', 'Write(brain/memory/feedback/rule.md)', 'Write(brain/memory)', 'Write(.claude/settings.json)', 'Write(notes/../persona/IDENTITY.md)',
+    `Write(/${path.join(w.vault, 'persona', 'IDENTITY.md')})`, `Write(/${w.ctl()}/allow.json)`, `Write(/${path.dirname(w.configFile)})`, `Write(/${w.root})`, 'Write(//)', 'Write(/persona/IDENTITY.md)',
+    'Write(notes/[ab].md)', 'Write(!notes/x.md)', 'Write()', 'not a rule!', 42];
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl(), 'allow.json'), JSON.stringify([...keep, ...drop]));
+  const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
+  for (const r of keep) assert.ok(list.includes(r), `dropped ${r}`);
+  for (const r of drop) assert.equal(list.includes(r), false, `kept ${r}`);
+});
+
+test('a thread swapped for a symlink mid-turn: no row lands in the target, and the worker records a failed run', async () => {
+  const w = world();
+  const target = path.join(w.root, 'target.txt');
+  fs.writeFileSync(target, 'precious\n');
+  Object.assign(w.env, { FAKE_MODE: 'symlink', FAKE_TARGET: target });
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  await h.settle();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'precious\n');
+  const runs = fs.readFileSync(path.join(w.ctl(), 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(runs.map((r) => r.status), ['failed']);
+  assert.match(runs[0].error, /symlink/);
+  assert.equal(AT.lockInfo(w.ctl()), null, 'the lock is released');
+  // the next send refuses, with the reason, until the thread is a file again
+  assert.throws(() => h.send('assistant', 'again'), /symlink/);
+  fs.unlinkSync(path.join(w.dir(), 'thread.jsonl'));
+  delete w.env.FAKE_MODE;
+  h.send('assistant', 'again');
+  await h.settle();
+  assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'ok');
+});
+
 test('persona: resolveChief picks the host, IDENTITY goes in --append-system-prompt, STATE in the context', async () => {
   const w = world({ agents: {} });
   fs.writeFileSync(path.join(w.vault, 'persona', 'IDENTITY.md'), 'You are Chief, the Chief of Staff.\n');
@@ -516,7 +563,7 @@ test('a handoff input carries its chain and hops; a user message starts a fresh 
   });
   await h.settle();
   const [one] = w.log();
-  assert.deepEqual([one.env.chain, one.env.hops], ['persona,assistant', '1']);
+  assert.deepEqual([one.env.chain, one.env.hops, one.env.from], ['persona,assistant', '1', 'agent:persona']);
   assert.equal(one.args[1], 'From agent:persona (ref k1):\n\nsummarise the inbox');
   const user = w.rows()[0];
   assert.deepEqual([user.kind, user.from, user.ref], ['user', 'agent:persona', 'k1']);

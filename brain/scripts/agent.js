@@ -7,18 +7,24 @@
  *
  *   send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
  *        append the input row and start the agent's background worker, or queue it behind the running turn
+ *   decide <id> <card> allow|always|deny
+ *        answer an approval card (the Agents tab's buttons): the waiting turn goes on or is denied; always also keeps
+ *        the card's rule in the agent's allow list (lib/agent-approve.js). Refused headless, so no agent answers its own
+ *        card
  *   stop <id>                     drop the queue and stop the running turn (its run row ends `killed`)
  *   list [--json]                 each agent: running, held, queued, workdirs, its session's host, last row
  *   note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
  *        a row that starts no turn: a routine's result, a seat run or channel post for a team lead (D22)
  *   --worker <id>                 the detached worker `send` starts (not for people)
  *
- * Exit 0 on success, 1 when the request is refused (no such agent, the Chief of Staff is off), 2 on a usage error.
+ * Exit 0 on success, 1 when the request is refused (no such agent, the Chief of Staff is off; a card that is unknown,
+ * answered or expired; decide headless), 2 on a usage error.
  */
 const T = require('./lib/teams.js');
 const AR = require('./lib/agent-run.js');
 
 const USAGE = `usage: aos agent send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
+       aos agent decide <id> <card> allow|always|deny
        aos agent stop <id>
        aos agent list [--json]
        aos agent note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
@@ -59,7 +65,7 @@ async function main(argv, {
   let parsed;
   try { parsed = parseArgs(argv); } catch (e) { err(`agent: ${e.message}\n${USAGE}`); return 2; }
   const { flags, positional, text } = parsed;
-  const [verb, id] = positional;
+  const [verb, id, card, choice] = positional;
   const say = (s) => out(`${s}\n`);
   const needId = () => { if (!id) throw new T.UsageError(`${verb} needs <id>`); return id; };
   const needText = () => { if (text === null || !text.trim()) throw new T.UsageError(`${verb} needs -- <text>`); return text; };
@@ -74,6 +80,16 @@ async function main(argv, {
         needId();
         const r = AR.startTurn(v, id, { kind: 'user', from: flags.from || 'user', ref: flags.ref, text: needText() }, { env, spawn, ...(cfg ? { cfg } : {}) });
         say(r.started ? `sent to ${id}` : r.held ? `queued: ${id}'s session is open in Code` : `queued behind ${id}'s current turn`);
+        return 0;
+      }
+      case 'decide': {
+        needId();
+        if (!card || !choice) throw new T.UsageError('decide needs <id> <card> allow|always|deny');
+        const r = require('./lib/agent-approve.js').decide(v, id, card, choice, { env, ...(cfg ? { cfg } : {}) });
+        if (choice === 'deny') say(`denied ${card}`);
+        else if (r.kept) say(`allowed ${card}; ${r.rule} is in ${id}'s allow list now`);
+        else say(`allowed ${card} once${choice === 'always' ? `; the rule was not kept: ${r.why}` : ''}`);
+        if (r.warning) err(`agent: ${r.warning}\n`);
         return 0;
       }
       case 'stop': {

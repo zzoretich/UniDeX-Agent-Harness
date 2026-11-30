@@ -19,17 +19,23 @@
  *     every writing tool (no tools: line → Read, Glob, Grep, WebSearch, WebFetch, Skill), Edit/Write on its chat folder and
  *     its agent.json workdirs (relative rules: a Claude turn runs from the vault), the agenticos tools, and the rules
  *     allow.json holds. The Chief of Staff's write rules are the duties' scope (duty-guard.js claudeTools), which never
- *     names a guarded file: instruction-guard denies those headless anyway. deniedFor(id) is the --disallowedTools list:
+ *     names a guarded file: instruction-guard denies those headless anyway. allow.json's rules each pass agent-approve.js
+ *     ruleRefusal first (a hand edit or an older writer never widens a turn). deniedFor(id) is the --disallowedTools list:
  *     the chat folder's thread.jsonl, which only the runtime writes.
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
  *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user' }. Under the state lock: reap a
  *     dead worker's lock, append the row, queue the input, and start a worker only when no live one holds the lock, none
  *     is starting (state.spawning, set here, cleared by the worker, ignored after STALE_LOCK_MS) and the session is not
- *     held (D29). An input from an agent carries the caller's AOS_AGENT_CHAIN and one more hop.
+ *     held (D29). An input from an agent carries the caller's AOS_AGENT_CHAIN and one more hop. First, under the same
+ *     lock, expired approval cards are answered (agent-approve.js expireCards) and a `user` input denies every open card
+ *     (D28, moveOn: the user moved on), so its decision rows come before the new message.
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
  *     Each turn: the daily cap (agents.perDayUsd over agent:* rows), the host (a disabled or missing one, or a saved
  *     session of the other host, is a `cap` card and no spawn), then the host with headlessEnv plus AOS_AGENT_ID,
- *     AOS_AGENT_RUN, AOS_AGENT_CHAIN and AOS_AGENT_HOPS. Rows: `run` start, `text`, `step` (a tool call or a Codex patch),
+ *     AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS and AOS_AGENT_FROM (the approve tool's card lifetime), and for Claude
+ *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h). A row that cannot be
+ *     written (a thread.jsonl swapped for a symlink) stops the host and fails the run; runs.jsonl, outside the vault,
+ *     still records it. Rows: `run` start, `text`, `step` (a tool call or a Codex patch),
  *     one `codex-blocked` card when Codex's automatic review declined an action (D12), `run` end; the ledger row
  *     agent:<id> from the host's cost; a runs.jsonl row. A Codex Chief of Staff turn, whose sandbox holds all of persona/,
  *     runs between duty-guard's snapshot and check as a duty does: a restored trust file fails the run with a `cap` card.
@@ -73,6 +79,8 @@ const REF_RE = /^[A-Za-z0-9._:-]{1,80}$/;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const STATUS_RE = /^[a-z][a-z-]{0,30}$/;
 const NOTE_KINDS = ['routine', 'team'];
+/** MCP_TOOL_TIMEOUT for a Claude turn: a user-started turn's approval card lives 24 h (D28), plus five minutes' slack. */
+const MCP_WAIT_MS = 24 * 60 * 60 * 1000 + 5 * 60 * 1000;
 
 const stamp = () => `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
 const newRunId = () => `run_${stamp()}`;
@@ -213,11 +221,11 @@ function agentTools(id, dirs) {
   return tools.map((t) => String(t).trim()).filter((t) => t && !WRITE_TOOLS.has(t.split('(')[0].trim()));
 }
 
-/** allow.json's rules (an array of strings; Always on a card adds one, Task 5); a bare writing tool is never honoured. */
-function allowRules(id, env) {
-  let list;
-  try { list = JSON.parse(fs.readFileSync(path.join(AT.approvalDir(id, env), 'allow.json'), 'utf8')); } catch { return []; }
-  return Array.isArray(list) ? list.filter((r) => typeof r === 'string').map((r) => r.trim()).filter((r) => r && !WRITE_TOOLS.has(r)) : [];
+/** allow.json's rules (an array of strings; Always on a card adds one): only those agent-approve.js ruleRefusal passes,
+ *  so no bare writing tool, unbounded Bash, wide or guarded path, or another agent's folder is ever honoured. */
+function allowRules(vault, id, env) {
+  const AA = require('./agent-approve.js');
+  return AA.readAllow(path.join(AT.approvalDir(id, env), 'allow.json')).map((r) => r.trim()).filter((r) => r && !AA.ruleRefusal(r, { vault, id, env }));
 }
 
 /** See the module comment. `host` is the turn's: only a Claude turn takes an allowlist (Codex's sandbox is its guard). */
@@ -239,7 +247,7 @@ function allowedFor(vault, id, host = 'claude', { env = process.env, dirs } = {}
     for (const rel of workdirsOf(vault, id, { env })) own(rel);
   }
   for (const t of AGENTICOS_TOOLS) add(t);
-  for (const r of allowRules(id, env)) add(r);
+  for (const r of allowRules(vault, id, env)) add(r);
   return host === 'codex' ? [] : out;
 }
 
@@ -294,16 +302,22 @@ function runRows(thread, run) {
   return { start: find('start'), end: find('end') };
 }
 
-/** A `run` end row and a runs.jsonl row for a turn nobody closed, unless the thread's tail already has its end. */
+/** A runs.jsonl row and a `run` end row for a turn nobody closed, unless the thread's tail already has its end. The
+ *  runs.jsonl row goes first: it is outside the vault, so a thread that cannot be written (appendRow throws) still has
+ *  its run recorded. */
 function closeRun(P, run, { status, error }) {
-  const { start, end } = runRows(P.thread, run);
+  let start = null;
+  let end = null;
+  try { ({ start, end } = runRows(P.thread, run)); } catch { /* an unreadable thread: close the run anyway */ }
   if (end) return false;
   const s = start || {};
   const agent = path.basename(P.thread);
-  const row = AT.appendRow(P.thread, {
-    kind: 'run', phase: 'end', from: s.from || agent, run, host: s.host || null, model: s.model || null, session: s.session || null, usd: null, status, error,
-  });
-  T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts: row.ts, run, agent, host: row.host, model: row.model, session: row.session, usd: null, status, error, ms: null });
+  const ts = new Date().toISOString();
+  const host = s.host || null;
+  const model = s.model || null;
+  const session = s.session || null;
+  T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts, run, agent, host, model, session, usd: null, status, error, ms: null });
+  AT.appendRow(P.thread, { kind: 'run', phase: 'end', ts, from: s.from || agent, run, host, model, session, usd: null, status, error });
   return true;
 }
 
@@ -314,7 +328,9 @@ function reapIfDead(P, { now = Date.now() } = {}) {
   if (!info || info.alive) return null;
   if (info.unreadable && !(Number.isFinite(info.mtimeMs) && now - info.mtimeMs > STALE_LOCK_MS)) return null;
   if (sameProcess(info.child, info.childStart)) signal(info.child, 'SIGTERM'); // a host that outlived its worker
-  if (info.run) closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' });
+  if (info.run) {
+    try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }); } catch { /* the thread cannot be written: runs.jsonl has it */ }
+  }
   AT.releaseLock(P.ctl);
   return info;
 }
@@ -375,6 +391,9 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   // worker that is still starting (a fork takes a moment to take the lock) is the spawn marker: no second one starts.
   AT.updateState(P.ctl, (s) => {
     reapIfDead(P);
+    const AA = require('./agent-approve.js');
+    AA.expireCards(vault, id, { env, cfg });
+    if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
     row = AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}) });
     s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ts: row.ts });
     held = !!s.held;
@@ -503,7 +522,8 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
   const chain = [...String(input.chain || '').split(',').map((s) => s.trim()).filter(Boolean), id].join(',');
   const childEnv = {
     ...H.headlessEnv(env, { codexHome: who.home }),
-    AOS_AGENT_ID: id, AOS_AGENT_RUN: run, AOS_AGENT_CHAIN: chain, AOS_AGENT_HOPS: String(Number(input.hops) || 0),
+    AOS_AGENT_ID: id, AOS_AGENT_RUN: run, AOS_AGENT_CHAIN: chain, AOS_AGENT_HOPS: String(Number(input.hops) || 0), AOS_AGENT_FROM: input.from || 'user',
+    ...(claude ? { MCP_TOOL_TIMEOUT: String(MCP_WAIT_MS) } : {}),
   };
   const { createParser } = require('./session-events.js');
   const parser = createParser(who.host, { model: who.model });
@@ -527,17 +547,28 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
       else if (e.kind === 'done') seen.done = e;
     }
   };
+  // A row that cannot be written (appendRow throws: a thread.jsonl swapped for a symlink) must not escape the stream
+  // handler, which would end the worker outside its finally: it stops the host and fails the turn below.
+  let broken = null;
+  const onStdout = (chunk) => {
+    if (broken) return;
+    try { handle(parser.push(chunk)); } catch (e) {
+      broken = e;
+      if (ctl.child) { try { ctl.child.kill('SIGTERM'); } catch { /* gone */ } }
+    }
+  };
   let res;
   try {
     res = await runHost(who.bin, built.argv, {
-      cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl,
-      onStdout: (chunk) => handle(parser.push(chunk)),
+      cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl, onStdout,
       onSpawn: (pid) => { const childStart = T.processStart(pid); underStateLock(P.ctl, () => patchLock(P.ctl, run, { child: pid, childStart })); },
     });
+    if (broken) throw broken;
   } catch (e) {
     if (guard) guard.check(); // the trust files come back even when the worker breaks
     throw e;
   }
+  if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)
   const stopped = res.signal || ctl.stopping || (lockOf(P.ctl, run) || {}).stopping; // a host may exit cleanly on SIGTERM
   handle(parser.end());
 
@@ -604,11 +635,19 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
     try {
       await runTurn(vault, id, P, run, input, { env, deps: { ...deps, ctl } });
     } catch (e) {
-      // The worker broke inside a turn (the disk, a bug): close it so it never reads as working, or say it never started.
+      // The worker broke inside a turn (the disk, a bug, a thread it may not write): close it so it never reads as
+      // working, or say it never started. runs.jsonl records the failure even when the thread cannot take a row.
+      const error = `the worker failed: ${e.message}`;
+      let started = false;
+      try { started = !!runRows(P.thread, run).start; } catch { /* unreadable: record it below */ }
       try {
-        if (runRows(P.thread, run).start) closeRun(P, run, { status: 'failed', error: `the worker failed: ${e.message}` });
+        if (started) closeRun(P, run, { status: 'failed', error });
         else { const c = newCardId(); AT.appendRow(P.thread, { kind: 'card', type: 'cap', id: c, card: c, from: id, title: `${id} could not start this turn`, body: e.message }); }
-      } catch { /* the disk is gone: a later reaper closes the run */ }
+      } catch {
+        if (!started) {
+          try { T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts: new Date().toISOString(), run, agent: id, host: null, model: null, session: null, usd: null, status: 'failed', error, ms: null }); } catch { /* the disk is gone */ }
+        }
+      }
     } finally {
       underStateLock(P.ctl, () => AT.releaseLock(P.ctl, { run }));
     }
@@ -684,5 +723,6 @@ function listThreads(vault, { env = process.env } = {}) {
 
 module.exports = {
   resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, startTurn, runWorker, stopAgent, reapIfDead, noteRow, listThreads,
-  pathsFor, spawnWorker, promptFor, dirsFor, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS,
+  pathsFor, spawnWorker, promptFor, dirsFor, newCardId, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS,
+  MCP_WAIT_MS,
 };

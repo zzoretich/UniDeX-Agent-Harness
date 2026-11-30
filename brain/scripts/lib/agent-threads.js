@@ -45,14 +45,27 @@ function approvalDir(id, env = process.env) {
 
 function newRowId() { return `r_${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`; }
 
-/** Append one row to the thread; a torn last line (no newline) is ended first. Returns the stamped row. */
+/** 'a+' that never follows a symlink where the OS has O_NOFOLLOW (macOS, Linux); appendRow's lstat covers the rest. */
+const APPEND_NOFOLLOW = fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW || 0);
+const notAFile = (file) => new Error(`${file} is a symlink or not a regular file: the runtime never appends through it`);
+
+/** Append one row to the thread; a torn last line (no newline) is ended first. Returns the stamped row. Throws when
+ *  thread.jsonl is a symlink or not a regular file: a Codex turn can rewrite its own chat folder, and a thread swapped for
+ *  a link would send the runtime's appends into any file the user can write. */
 function appendRow(dir, row) {
   if (!row || !ROW_KINDS.includes(row.kind)) throw new Error(`bad row kind: ${row && row.kind}`);
   const stamped = { ...row, schema: 1, id: row.id || newRowId(), ts: row.ts || new Date().toISOString() };
   fs.mkdirSync(dir, { recursive: true });
-  const fd = fs.openSync(path.join(dir, THREAD), 'a+');
+  const file = path.join(dir, THREAD);
+  let st = null;
+  try { st = fs.lstatSync(file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+  if (st && !st.isFile()) throw notAFile(file);
+  let fd;
+  try { fd = fs.openSync(file, APPEND_NOFOLLOW, 0o666); } catch (e) { throw e && e.code === 'ELOOP' ? notAFile(file) : e; }
   try {
-    const size = fs.fstatSync(fd).size;
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile()) throw notAFile(file); // a FIFO or device put there after the lstat (a link fails the open)
+    const size = opened.size;
     let prefix = '';
     if (size > 0) {
       const b = Buffer.alloc(1);

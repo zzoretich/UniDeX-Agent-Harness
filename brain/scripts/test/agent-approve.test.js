@@ -1,0 +1,342 @@
+'use strict';
+// lib/agent-approve.js, the approve MCP tool and `aos agent decide` (spec 2026-11-29-agents-chat §4.3, D11, D21, D28): a
+// Claude agent turn's permission prompt becomes a card in the agent's chat, and only the user's answer (decide, refused
+// headless) lets the call through. The tool runs through the SDK client against the real server, as Claude Code calls it;
+// the rest calls the library with an injected clock.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+
+const AA = require('../lib/agent-approve.js');
+const AR = require('../lib/agent-run.js');
+const AT = require('../lib/agent-threads.js');
+const { deepMerge, DEFAULTS } = require('../lib/config.js');
+const { main } = require('../agent.js');
+
+const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
+const MIN = 60 * 1000;
+const claudeAgent = (id) => `---\nname: ${id}\ndescription: ${id} helps\ntools: Read, Grep\n---\n\nYou are ${id}.\n`;
+
+/** A vault with two Claude agents, a config home outside it, and what loadConfig() would return for it. */
+function world(extra = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-approve-'));
+  const vault = path.join(root, 'vault');
+  const claudeDir = path.join(root, 'claude');
+  const codexDir = path.join(root, 'codex');
+  for (const d of [path.join(vault, 'brain', '_index'), path.join(vault, 'persona'), path.join(claudeDir, 'agents'), path.join(codexDir, 'agents')]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(vault, 'brain', 'config.json'), JSON.stringify({ provider: 'none' }));
+  for (const id of ['assistant', 'researcher']) fs.writeFileSync(path.join(claudeDir, 'agents', `${id}.md`), claudeAgent(id));
+  const user = { vault, hosts: { claude: { enabled: true, bin: path.join(root, 'no-claude') }, codex: { enabled: false } }, ...extra };
+  const configFile = path.join(root, 'cfghome', 'agenticos.json');
+  fs.mkdirSync(path.dirname(configFile), { recursive: true });
+  fs.writeFileSync(configFile, JSON.stringify(user));
+  const env = { ...process.env, AOS_VAULT: vault, AOS_CONFIG: configFile, CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: codexDir };
+  delete env.AOS_HEADLESS;
+  for (const k of ['AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_FROM']) delete env[k];
+  const cfg = deepMerge(DEFAULTS, user);
+  const dirs = { claudeDir, codexDir };
+  const rows = (id = 'assistant') => AT.readRows(AT.threadDir(vault, id)).rows;
+  const ctl = (id = 'assistant') => AT.approvalDir(id, env);
+  const cards = (id = 'assistant') => path.join(ctl(id), 'cards');
+  return { root, vault, env, cfg, dirs, rows, ctl, cards, configFile };
+}
+
+async function waitFor(fn, what, ms = 10000) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const mode = (file) => fs.statSync(file).mode & 0o777;
+const inside = (file, dir) => !path.relative(dir, file).startsWith('..');
+
+/** requestApproval from the agent's side; resolves once its card row is in the thread. `settled` tracks the answer. */
+async function ask(w, toolName, input, opts = {}) {
+  const before = w.rows(opts.id).length;
+  const state = { settled: false, value: null };
+  const p = AA.requestApproval({ vault: w.vault, id: 'assistant', run: 'r1', toolName, input, from: 'user', env: w.env, cfg: w.cfg, pollMs: 5, ...opts })
+    .then((v) => { state.settled = true; state.value = v; return v; });
+  const row = await waitFor(() => w.rows(opts.id).slice(before).find((r) => r.kind === 'card'), 'the card row');
+  return { p, row, card: row.card, state };
+}
+
+function cli(w, argv, env = w.env) {
+  const out = [];
+  const err = [];
+  return Promise.resolve(main(argv, { out: (s) => out.push(s), err: (s) => err.push(s), env, vault: w.vault, cfg: w.cfg }))
+    .then((code) => ({ code, out: out.join(''), err: err.join('') }));
+}
+
+async function withClient(w, extraEnv, fn) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    // test/setup.js is preloaded in the child too and deletes an inherited AOS_HEADLESS: the child sets it itself.
+    args: ['-e', `process.env.AOS_HEADLESS='1'; require(${JSON.stringify(SERVER)})`],
+    env: { ...w.env, ...extraEnv },
+  });
+  const client = new Client({ name: 'agent-approve-test', version: '0.0.0' });
+  await client.connect(transport);
+  try { return await fn(client); } finally { await client.close(); }
+}
+
+test('approve writes a card and waits; decide allow returns allow with the input', async () => {
+  const w = world();
+  const input = { command: 'git status --short', description: 'Show the working tree' };
+  await withClient(w, { AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'r1', AOS_AGENT_FROM: 'user' }, async (client) => {
+    let settled = false;
+    const call = client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input, tool_use_id: 'tu1' } }).then((r) => { settled = true; return r; });
+    const row = await waitFor(() => w.rows().find((r) => r.kind === 'card'), 'the card row');
+    assert.deepEqual([row.type, row.title, row.run, row.from, row.id], ['approval', 'assistant wants to use Bash', 'r1', 'assistant', row.card]);
+    assert.match(row.card, /^c_[0-9a-z]+$/);
+    assert.match(row.body, /git status --short/);
+    assert.ok(row.body.length <= 520, 'the body is a short summary');
+    assert.deepEqual(row.actions, ['allow', 'always', 'deny']);
+    assert.equal(row.rule, 'Bash(git status:*)');
+    assert.ok(Date.parse(row.expiresAt) - Date.now() > 23 * 60 * MIN, 'a user-started turn\'s card lives 24 h');
+    // the request is decide's source of truth: outside the vault, 0600
+    const req = path.join(w.cards(), `${row.card}.request.json`);
+    assert.equal(inside(req, w.vault), false);
+    assert.equal(mode(req), 0o600);
+    const saved = JSON.parse(fs.readFileSync(req, 'utf8'));
+    assert.deepEqual([saved.card, saved.run, saved.toolName, saved.rule, saved.from], [row.card, 'r1', 'Bash', 'Bash(git status:*)', 'user']);
+    assert.deepEqual(saved.input, input);
+    await sleep(300);
+    assert.equal(settled, false, 'the tool waits for the answer');
+    const r = AA.decide(w.vault, 'assistant', row.card, 'allow', { env: w.env });
+    assert.deepEqual([r.choice, r.kept], ['allow', false]);
+    const res = await call;
+    assert.deepEqual(JSON.parse(res.content[0].text), { behavior: 'allow', updatedInput: input });
+    const answer = path.join(w.cards(), `${row.card}.json`);
+    assert.equal(mode(answer), 0o600);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(answer, 'utf8'))).sort(), ['at', 'by', 'choice']);
+  });
+  const decisions = w.rows().filter((r) => r.kind === 'decision');
+  assert.equal(decisions.length, 1);
+  assert.deepEqual([decisions[0].choice, decisions[0].by, decisions[0].card], ['allow', 'user', w.rows().find((r) => r.kind === 'card').card]);
+  assert.deepEqual(fs.readdirSync(AT.threadDir(w.vault, 'assistant')), ['thread.jsonl'], 'nothing but the thread in the vault');
+});
+
+test('approve refuses without AOS_AGENT_ID', async () => {
+  const w = world();
+  await withClient(w, {}, async (client) => {
+    const res = await client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls' } } });
+    const out = JSON.parse(res.content[0].text);
+    assert.equal(out.behavior, 'deny');
+    assert.match(out.message, /not an agent turn/);
+  });
+  // a bad id is no agent turn either, and nothing is written anywhere
+  await withClient(w, { AOS_AGENT_ID: '../x', AOS_AGENT_RUN: 'r1' }, async (client) => {
+    const out = JSON.parse((await client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls' } } })).content[0].text);
+    assert.equal(out.behavior, 'deny');
+  });
+  assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'agents')), false);
+});
+
+test('always adds the exact rule to allow.json outside the vault', async () => {
+  const w = world();
+  const allowFile = path.join(w.ctl(), 'allow.json');
+  const always = async (toolName, input) => {
+    const a = await ask(w, toolName, input);
+    const r = AA.decide(w.vault, 'assistant', a.card, 'always', { env: w.env });
+    assert.deepEqual(await a.p, { behavior: 'allow', updatedInput: input });
+    return { ...r, row: a.row };
+  };
+  const one = await always('Bash', { command: 'git status --short' });
+  assert.deepEqual([one.rule, one.kept], ['Bash(git status:*)', true]);
+  assert.equal(inside(allowFile, w.vault), false);
+  assert.equal(mode(allowFile), 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(allowFile, 'utf8')), ['Bash(git status:*)']);
+  await always('Write', { file_path: path.join(w.vault, 'notes', 'today.md'), content: 'x' });
+  await always('Bash', { command: 'ls -la' });
+  await always('mcp__mail__search', { q: 'invoice' });
+  await always('Bash', { command: 'git status' }); // the same rule twice is kept once
+  assert.deepEqual(JSON.parse(fs.readFileSync(allowFile, 'utf8')), ['Bash(git status:*)', 'Write(notes/today.md)', 'Bash(ls:*)', 'mcp__mail__search']);
+  const allowed = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
+  for (const r of ['Bash(git status:*)', 'Write(notes/today.md)', 'Bash(ls:*)', 'mcp__mail__search']) assert.ok(allowed.includes(r), r);
+
+  // a rule the writer refuses: the card offers no Always, and Always still lets this one call through, once
+  for (const [toolName, input, why] of [
+    ['Write', { file_path: path.join(w.vault, 'persona', 'IDENTITY.md'), content: 'x' }, /guarded/],
+    ['Edit', { file_path: path.join(w.vault, 'persona', 'agents', 'researcher', 'MEMORY.md'), old_string: 'a', new_string: 'b' }, /another agent/],
+    ['Bash', { command: 'git log -p' }, /git log/],
+    ['Bash', { command: 'python -c "import os"' }, /every command/],
+    ['Write', { file_path: path.join(w.vault, 'todo.md'), content: 'x' }, /vault root/],
+  ]) {
+    const r = await always(toolName, input);
+    assert.equal(r.kept, false, `${toolName} ${JSON.stringify(input)}`);
+    assert.match(r.why, why);
+    assert.deepEqual(r.row.actions, ['allow', 'deny'], 'no Always on the card');
+    const d = w.rows().filter((x) => x.kind === 'decision').pop();
+    assert.deepEqual([d.card, d.choice, d.by, d.kept], [r.row.card, 'always', 'user', false]);
+    assert.match(d.note, /not kept/);
+  }
+  assert.equal(JSON.parse(fs.readFileSync(allowFile, 'utf8')).length, 4, 'allow.json unchanged by a refused rule');
+});
+
+test('ruleFor: Bash by its command prefix, file tools by their path, any other tool by its name', () => {
+  const w = world();
+  const v = w.vault;
+  assert.equal(AA.ruleFor('Bash', { command: 'git status --short' }, v), 'Bash(git status:*)');
+  assert.equal(AA.ruleFor('Bash', { command: '  npm   test  ' }, v), 'Bash(npm test:*)');
+  assert.equal(AA.ruleFor('Bash', { command: 'ls -la' }, v), 'Bash(ls:*)');
+  assert.equal(AA.ruleFor('Bash', { command: 'echo "a b"' }, v), 'Bash(echo:*)', 'a quoted word is no subcommand');
+  assert.equal(AA.ruleFor('Bash', { command: '$(curl x) y' }, v), null, 'no rule for a command that does not start with a plain word');
+  assert.equal(AA.ruleFor('Bash', {}, v), null);
+  assert.equal(AA.ruleFor('Write', { file_path: path.join(v, 'notes', 'a.md') }, v), 'Write(notes/a.md)');
+  assert.equal(AA.ruleFor('Edit', { file_path: 'notes/b.md' }, v), 'Edit(notes/b.md)', 'a relative path is the vault\'s (the turn runs from it)');
+  assert.equal(AA.ruleFor('NotebookEdit', { notebook_path: path.join(v, 'lab', 'x.ipynb') }, v), 'NotebookEdit(lab/x.ipynb)');
+  const out = path.join(w.root, 'elsewhere', 'out.txt');
+  assert.equal(AA.ruleFor('MultiEdit', { file_path: out }, v), `MultiEdit(/${out})`, 'outside the vault: Claude\'s //absolute form');
+  assert.equal(AA.ruleFor('Write', {}, v), null);
+  assert.equal(AA.ruleFor('mcp__mail__search', { q: 1 }, v), 'mcp__mail__search');
+  assert.equal(AA.ruleFor('Bad(tool)', {}, v), null);
+});
+
+test('deny returns deny with a message the agent can read', async () => {
+  const w = world();
+  const a = await ask(w, 'Bash', { command: 'rm -rf build' });
+  AA.decide(w.vault, 'assistant', a.card, 'deny', { env: w.env });
+  const r = await a.p;
+  assert.equal(r.behavior, 'deny');
+  assert.match(r.message, /denied/);
+  assert.match(r.message, /Bash/);
+  const d = w.rows().filter((x) => x.kind === 'decision');
+  assert.deepEqual(d.map((x) => [x.card, x.choice, x.by]), [[a.card, 'deny', 'user']]);
+  assert.equal(fs.existsSync(path.join(w.ctl(), 'allow.json')), false);
+});
+
+test('an unattended card expires as a deny after cardTtlMin; a user-started card lives 24 h', async () => {
+  const w = world();
+  let t = Date.parse('2026-11-29T10:00:00.000Z');
+  const now = () => t;
+  const reqOf = (card) => JSON.parse(fs.readFileSync(path.join(w.cards(), `${card}.request.json`), 'utf8'));
+
+  const a = await ask(w, 'Bash', { command: 'npm test' }, { from: 'routine:daily-brief', now });
+  assert.equal(Date.parse(reqOf(a.card).expiresAt) - t, 30 * MIN, 'agents.cardTtlMin (30) for a routine turn');
+  assert.equal(Date.parse(a.row.expiresAt) - t, 30 * MIN);
+  t += 31 * MIN;
+  const r = await a.p;
+  assert.equal(r.behavior, 'deny');
+  assert.match(r.message, /expired/);
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((x) => [x.card, x.choice, x.by]), [[a.card, 'deny', 'expired']]);
+
+  const h = await ask(w, 'Bash', { command: 'npm test' }, { from: 'agent:persona', now });
+  assert.equal(Date.parse(reqOf(h.card).expiresAt) - t, 30 * MIN, 'a handoff turn is unattended too');
+  AA.decide(w.vault, 'assistant', h.card, 'deny', { env: w.env, now });
+  await h.p;
+
+  const b = await ask(w, 'Bash', { command: 'npm test' }, { from: 'user', now });
+  assert.equal(Date.parse(reqOf(b.card).expiresAt) - t, 24 * 60 * MIN);
+  t += 31 * MIN;
+  await sleep(60);
+  assert.equal(b.state.settled, false, 'a user-started card is still open after 31 minutes');
+  t += 24 * 60 * MIN;
+  assert.match((await b.p).message, /expired/);
+
+  // agents.cardTtlMin is read from the config
+  const c = world({ agents: { cardTtlMin: 5 } });
+  const k = await ask(c, 'Bash', { command: 'npm test' }, { from: 'routine:x', now });
+  assert.equal(Date.parse(JSON.parse(fs.readFileSync(path.join(c.cards(), `${k.card}.request.json`), 'utf8')).expiresAt) - t, 5 * MIN);
+  t += 6 * MIN;
+  await k.p;
+});
+
+test('expireCards answers an expired card, so the waiting tool returns, with one decision row', async () => {
+  const w = world();
+  const past = Date.now() - 2 * 60 * MIN; // the tool's clock stands still in the past: only the sweep can expire it
+  const a = await ask(w, 'Bash', { command: 'npm test' }, { from: 'routine:x', now: () => past });
+  assert.deepEqual(AA.expireCards(w.vault, 'assistant', { env: w.env, now: past + 10 * MIN }), [], 'not yet');
+  assert.deepEqual(AA.expireCards(w.vault, 'assistant', { env: w.env }), [a.card]);
+  assert.match((await a.p).message, /expired/);
+  assert.deepEqual(AA.expireCards(w.vault, 'assistant', { env: w.env }), [], 'an answered card is never swept again');
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((x) => [x.card, x.by]), [[a.card, 'expired']]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(w.cards(), `${a.card}.json`), 'utf8')).by, 'expired');
+});
+
+test('a new user message denies the open card (D28); a routine or handoff input does not', async () => {
+  const w = world();
+  const spawn = () => ({ unref() {}, on() {} });
+  const send = (text, from = 'user') => AR.startTurn(w.vault, 'assistant', { text, from }, { env: w.env, spawn, cfg: w.cfg, dirs: w.dirs });
+
+  const a = await ask(w, 'Bash', { command: 'npm test' });
+  send('the brief is ready', 'routine:daily-brief');
+  send('one more thing', 'agent:persona');
+  await sleep(40);
+  assert.equal(a.state.settled, false, 'only the user moves on');
+  const r = send('never mind, do the other thing');
+  assert.equal(r.row.kind, 'user');
+  const out = await a.p;
+  assert.equal(out.behavior, 'deny');
+  assert.match(out.message, /moved on/);
+  const rows = w.rows();
+  const d = rows.findIndex((x) => x.kind === 'decision');
+  assert.deepEqual([rows[d].card, rows[d].choice, rows[d].by], [a.card, 'deny', 'moved-on']);
+  assert.equal(rows[d + 1].text, 'never mind, do the other thing', 'the card is closed before the new message');
+  const res = await cli(w, ['decide', 'assistant', a.card, 'allow']);
+  assert.equal(res.code, 1);
+  assert.match(res.err, /already answered/);
+});
+
+test('decide refuses headless, an unknown card, an answered one and an expired one', async () => {
+  const w = world();
+  const a = await ask(w, 'Bash', { command: 'npm test' });
+  let r = await cli(w, ['decide', 'assistant', a.card, 'allow'], { ...w.env, AOS_HEADLESS: '1' });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /headless/);
+  assert.equal(a.state.settled, false);
+  r = await cli(w, ['decide', 'assistant', 'c_zzzzzz0000', 'allow']);
+  assert.deepEqual([r.code, /unknown card/.test(r.err)], [1, true]);
+  r = await cli(w, ['decide', 'assistant', a.card, 'maybe']);
+  assert.equal(r.code, 2, 'allow, always or deny');
+  r = await cli(w, ['decide', 'assistant', '../../x', 'allow']);
+  assert.equal(r.code, 2, 'a malformed card id');
+  r = await cli(w, ['decide', 'assistant', a.card, 'allow']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /allowed/);
+  assert.equal((await a.p).behavior, 'allow');
+  r = await cli(w, ['decide', 'assistant', a.card, 'deny']);
+  assert.deepEqual([r.code, /already answered/.test(r.err)], [1, true]);
+
+  // expired: the tool's clock is two hours behind, so decide's own sweep is what finds it
+  const past = Date.now() - 2 * 60 * MIN;
+  const e = await ask(w, 'Bash', { command: 'npm test' }, { from: 'routine:x', now: () => past });
+  r = await cli(w, ['decide', 'assistant', e.card, 'allow']);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /expired/);
+  assert.match((await e.p).message, /expired/);
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((x) => [x.card, x.by]), [[a.card, 'user'], [e.card, 'expired']]);
+});
+
+test('card files never follow a symlink: a planted request is unknown, a planted answer denies', async () => {
+  const w = world();
+  // a request file swapped for a symlink to a forged request
+  const a = await ask(w, 'Bash', { command: 'npm test' });
+  const req = path.join(w.cards(), `${a.card}.request.json`);
+  const forged = path.join(w.root, 'forged.json');
+  fs.writeFileSync(forged, fs.readFileSync(req));
+  fs.unlinkSync(req);
+  fs.symlinkSync(forged, req);
+  const r = await cli(w, ['decide', 'assistant', a.card, 'allow']);
+  assert.equal(r.code, 1);
+  assert.equal(fs.existsSync(path.join(w.cards(), `${a.card}.json`)), false, 'no answer written');
+  fs.unlinkSync(req);
+  fs.writeFileSync(path.join(w.cards(), `${a.card}.json`), JSON.stringify({ choice: 'deny', by: 'user', at: new Date().toISOString() }), { mode: 0o600 });
+  await a.p;
+  // an answer planted as a symlink to an allow is never read as one
+  const b = await ask(w, 'Bash', { command: 'npm test' });
+  const yes = path.join(w.root, 'yes.json');
+  fs.writeFileSync(yes, JSON.stringify({ choice: 'allow', by: 'user', at: new Date().toISOString() }));
+  fs.symlinkSync(yes, path.join(w.cards(), `${b.card}.json`));
+  const out = await b.p;
+  assert.equal(out.behavior, 'deny');
+  const d = await cli(w, ['decide', 'assistant', b.card, 'allow']);
+  assert.equal(d.code, 1, 'the answer slot is taken: decide never writes through it');
+});

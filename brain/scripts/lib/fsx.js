@@ -29,12 +29,13 @@ function tempFor(file) {
   return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }
 
-/** Write `data` to `file` through a temp file no other writer can share, then rename over it. Throws on failure. */
-function writeAtomic(file, data) {
+/** Write `data` to `file` through a temp file no other writer can share, then rename over it (a symlink at `file` is
+ *  replaced, never followed). `mode` sets the new file's permissions (e.g. 0o600). Throws on failure. */
+function writeAtomic(file, data, { mode } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = tempFor(file);
   try {
-    fs.writeFileSync(tmp, data, { flag: 'wx' });
+    fs.writeFileSync(tmp, data, { flag: 'wx', ...(mode === undefined ? {} : { mode }) });
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* never created, or already renamed */ }
