@@ -55,14 +55,16 @@ function recordSpend({ feature, provider, model, usd, inputTokens, outputTokens,
   return row;
 }
 
-/** The metered families that never count against the hook cap: four carry their own daily cap, agent teams (`team:`)
+/** The metered families that never count against the hook cap: four carry their own daily cap, `agent:` rows (the Agents
+ *  chat's background turns) are capped by `agents.perDayUsd` (spec 2026-11-29-agents-chat D10), agent teams (`team:`)
  *  are capped per board item instead (spec 2026-09-28-agent-teams D8), and `session:` rows are the retired Sessions tab's
  *  turns (remove-sessions D12), which a ledger may still hold. */
-const HOOK_EXCLUDE = /^(duty|reason|routine|graph|cross-review|team|session):/;
+const HOOK_EXCLUDE = /^(duty|reason|routine|graph|cross-review|agent|team|session):/;
 const REASON_ROWS = /^reason:/;
 const ROUTINE_ROWS = /^routine:/;
 const GRAPH_ROWS = /^graph:/;
 const CROSS_REVIEW_ROWS = /^cross-review:/;
+const AGENT_ROWS = /^agent:/;
 const TEAM_ROWS = /^team:/;
 
 /**
@@ -111,4 +113,9 @@ function crossReviewSpendToday(now = new Date()) {
   return spendToday(now, { include: CROSS_REVIEW_ROWS, exclude: null });
 }
 
-module.exports = { ProviderUnavailable, recordSpend, spendToday, reasonSpendToday, routineSpendToday, graphSpendToday, crossReviewSpendToday, SPEND_PATH, HOOK_EXCLUDE, REASON_ROWS, ROUTINE_ROWS, GRAPH_ROWS, CROSS_REVIEW_ROWS, TEAM_ROWS };
+/** Today's Agents-chat spend: the rows `agents.perDayUsd` governs (spec 2026-11-29-agents-chat D10). */
+function agentSpendToday(now = new Date()) {
+  return spendToday(now, { include: AGENT_ROWS, exclude: null });
+}
+
+module.exports = { ProviderUnavailable, recordSpend, spendToday, reasonSpendToday, routineSpendToday, graphSpendToday, crossReviewSpendToday, agentSpendToday, SPEND_PATH, HOOK_EXCLUDE, REASON_ROWS, ROUTINE_ROWS, GRAPH_ROWS, CROSS_REVIEW_ROWS, AGENT_ROWS, TEAM_ROWS };

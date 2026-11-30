@@ -8,7 +8,7 @@ const path = require('path');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-'));
 fs.mkdirSync(path.join(TMP, 'brain', '_index'), { recursive: true });
 process.env.BRAIN_VAULT = TMP;
-const { ProviderUnavailable, recordSpend, spendToday, reasonSpendToday, routineSpendToday, graphSpendToday, crossReviewSpendToday, SPEND_PATH } = require('../sdk/lib/spend-ledger.js');
+const { ProviderUnavailable, recordSpend, spendToday, reasonSpendToday, routineSpendToday, graphSpendToday, crossReviewSpendToday, agentSpendToday, SPEND_PATH } = require('../sdk/lib/spend-ledger.js');
 
 beforeEach(() => { try { fs.unlinkSync(SPEND_PATH); } catch {} });
 
@@ -119,4 +119,21 @@ test('cross-review:* rows are the cross-review cap\'s and never the hook cap\'s;
   assert.equal(spendToday(), 0.01, 'the hook cap sees none of the five metered families');
   assert.equal(crossReviewSpendToday(), 1.5, 'today\'s cross-review:* rows only');
   assert.equal(graphSpendToday(), 0.25, 'graph rows unaffected');
+});
+
+test('an agent: row is not hook spend (agents-chat D10)', () => {
+  fs.writeFileSync(SPEND_PATH, JSON.stringify({ ts: new Date().toISOString(), feature: 'agent:assistant', provider: 'claude', model: 'haiku', usd: 0.7 }) + '\n');
+  assert.equal(spendToday(), 0, 'the hook cap sees no agent: rows');
+});
+
+test('agentSpendToday sums today\'s agent: rows only (agents-chat D10)', () => {
+  const now = new Date().toISOString();
+  const yesterday = new Date(Date.now() - 36 * 3600 * 1000).toISOString();
+  fs.writeFileSync(SPEND_PATH,
+    JSON.stringify({ ts: now, feature: 'agent:assistant', provider: 'claude', model: 'haiku', usd: 0.5 }) + '\n' +
+    JSON.stringify({ ts: now, feature: 'agent:researcher', provider: 'codex', model: 'gpt-6-astra', usd: 0.25 }) + '\n' +
+    JSON.stringify({ ts: yesterday, feature: 'agent:assistant', provider: 'claude', model: 'haiku', usd: 3 }) + '\n' +
+    JSON.stringify({ ts: now, feature: 'routine:x', provider: 'claude', model: 'haiku', usd: 0.2 }) + '\n');
+  assert.equal(agentSpendToday(), 0.75, 'today\'s agent: rows only');
+  assert.equal(routineSpendToday(), 0.2, 'routine rows unaffected');
 });

@@ -627,7 +627,8 @@ async function doctor() {
 // (Plan 5's record-spend.js; gated by persona.perDayUsd), rows starting with `reason:` belong to the
 // reasoner role (gated by reasoner.perDayUsd), rows starting with `routine:` belong to prompt routines
 // (gated by routines.perDayUsd), `graph:` to the vault graph's semantic pass (graph.semantic.perDayUsd) and
-// `cross-review:` to cross-review and handoff calls (crossReview.perDayUsd), `team:` to agent-team seats (no daily cap:
+// `cross-review:` to cross-review and handoff calls (crossReview.perDayUsd), `agent:` to the Agents chat's background turns
+// (agents.perDayUsd, spec 2026-11-29-agents-chat D10), `team:` to agent-team seats (no daily cap:
 // each board item's phase budget caps them, spec 2026-09-28-agent-teams D8); every other row is a background hook
 // call (gated by claude.perDayUsd — spendToday in spend-ledger.js excludes the same families). One line per cap.
 const DUTY_FEATURE = /^duty:/;
@@ -635,6 +636,7 @@ const REASON_FEATURE = /^reason:/;
 const ROUTINE_FEATURE = /^routine:/;
 const GRAPH_FEATURE = /^graph:/;
 const CROSS_REVIEW_FEATURE = /^cross-review:/;
+const AGENT_FEATURE = /^agent:/;
 const TEAM_FEATURE = /^team:/;
 // The retired Sessions tab's turns (remove-sessions D12): a ledger may still hold them, and they stay off the hook cap.
 const SESSION_FEATURE = /^session:/;
@@ -643,8 +645,9 @@ const isReasonFeature = (feature) => REASON_FEATURE.test(feature);
 const isRoutineFeature = (feature) => ROUTINE_FEATURE.test(feature);
 const isGraphFeature = (feature) => GRAPH_FEATURE.test(feature);
 const isCrossReviewFeature = (feature) => CROSS_REVIEW_FEATURE.test(feature);
+const isAgentFeature = (feature) => AGENT_FEATURE.test(feature);
 const isTeamFeature = (feature) => TEAM_FEATURE.test(feature);
-const isHookFeature = (feature) => ![DUTY_FEATURE, REASON_FEATURE, ROUTINE_FEATURE, GRAPH_FEATURE, CROSS_REVIEW_FEATURE, TEAM_FEATURE, SESSION_FEATURE].some((re) => re.test(feature));
+const isHookFeature = (feature) => ![DUTY_FEATURE, REASON_FEATURE, ROUTINE_FEATURE, GRAPH_FEATURE, CROSS_REVIEW_FEATURE, AGENT_FEATURE, TEAM_FEATURE, SESSION_FEATURE].some((re) => re.test(feature));
 /** Today's provider-spend.jsonl rows (local calendar day) that carry a numeric usd; [] when the ledger is absent. */
 function spendRowsToday(file) {
   let raw = '';
@@ -669,7 +672,7 @@ function spendByFamily(vault) {
   return {
     hooks: r6(sumUsd(rows, isHookFeature)), duties: r6(sumUsd(rows, isDutyFeature)), reasoner: r6(sumUsd(rows, isReasonFeature)),
     routines: r6(sumUsd(rows, isRoutineFeature)), graph: r6(sumUsd(rows, isGraphFeature)), crossReview: r6(sumUsd(rows, isCrossReviewFeature)),
-    teams: r6(sumUsd(rows, isTeamFeature)),
+    agents: r6(sumUsd(rows, isAgentFeature)), teams: r6(sumUsd(rows, isTeamFeature)),
   };
 }
 /** Sessions auto-wrap spooled for later (brain/_index/auto-wrap-pending.jsonl, one row each; local-first A3). */
@@ -694,6 +697,7 @@ function status() {
   const semOf = (c) => (c && c.graph && c.graph.semantic) || null;
   const graphCap = num(semOf(cfg), 'perDayUsd') ?? num(semOf(vaultCfg), 'perDayUsd') ?? 1;
   const crossReviewCap = num(cfg.crossReview, 'perDayUsd') ?? num(vaultCfg.crossReview, 'perDayUsd') ?? 10;
+  const agentsCap = num(cfg.agents, 'perDayUsd') ?? num(vaultCfg.agents, 'perDayUsd') ?? 10;
   const str = (obj, key) => (obj && typeof obj[key] === 'string' && obj[key].trim() ? obj[key].trim() : undefined);
   // The reasoner role (sdk/lib/models.js): BRAIN_REASONER, then reasoner.model by config precedence, then the default.
   const reasonerModel = (process.env.BRAIN_REASONER || '').trim() || str(cfg.reasoner, 'model') || str(vaultCfg.reasoner, 'model') || 'claude-opus-5';
@@ -727,6 +731,7 @@ function status() {
   out.log(`spend      today (routines) $${sumUsd(spend, isRoutineFeature).toFixed(4)} / cap $${routineCap}`);
   out.log(`spend      today (graph) $${sumUsd(spend, isGraphFeature).toFixed(4)} / cap $${graphCap}`);
   out.log(`spend      today (cross-review) $${sumUsd(spend, isCrossReviewFeature).toFixed(4)} / cap $${crossReviewCap}`);
+  out.log(`spend      today (agents) $${sumUsd(spend, isAgentFeature).toFixed(4)} / cap $${agentsCap}`);
   out.log(`spend      today (teams) $${sumUsd(spend, isTeamFeature).toFixed(4)} (no daily cap: each board item has a phase budget)`);
   // Ledger shape (lib/pipeline-report.js): { version: 1, pipelines: { <name>: { lastRun: {…} | null, history: [] } } }.
   const ledger = readJson(path.join(idx, 'pipelines.json'), {}) || {};
