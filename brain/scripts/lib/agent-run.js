@@ -49,13 +49,20 @@
  *     state.json `asks`, checked and cleared under the asker's state lock), the answer row instead becomes the input of a
  *     report-back turn for the asker (D25): startTurn with kind `answer`, the chain going on and one more hop, so the
  *     Chief of Staff tells the user; with the asker unable to take a turn (off), the row lands in its thread alone.
- *     deps.workerSpawn is that startTurn's spawn.
- *   stopAgent(vault, id, { env, graceMs })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue, marks the lock
- *     stopping, stops the running turn's host (SIGTERM, SIGKILL after graceMs), and reaps the lock if the worker is gone.
+ *     deps.workerSpawn is that startTurn's spawn. A handoff is answered exactly once, whatever becomes of it: the lock
+ *     records the input its run serves, so a reaped run answers `killed` ("The turn ended before it answered.") unless
+ *     its thread already has that answer; a turn `stop` ends answers `stopped`, and so does every queued handoff `stop`
+ *     drops ("The user stopped this agent before it answered."). The receiver's row goes in under its state lock; the
+ *     asker's, and any report-back, after it is released.
+ *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue (each
+ *     dropped handoff answered `stopped`), marks the lock stopping, stops the running turn's host (SIGTERM, SIGKILL after
+ *     graceMs), and reaps the lock if the worker is gone.
  *   reapIfDead({ thread, ctl }, { now })  →  the reaped lock record, or null. A lock whose pid is dead (or reused) goes
  *     now; one that cannot be read goes once it is STALE_LOCK_MS old. Its run gets a `run` end row `status: killed` unless
  *     it has one, a host that outlived its worker is stopped, and stray running.*.tmp files are swept. No process is ever
- *     signalled unless the lock recorded its start time and that time still matches.
+ *     signalled unless the lock recorded its start time and that time still matches. When the run served a handoff, its
+ *     `killed` answer goes in the thread and the record's `owed` lists it, for deliverAnswers once the state lock is
+ *     released.
  *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22).
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
@@ -96,6 +103,9 @@ const NOTE_KINDS = ['routine', 'team'];
 const VIAS = ['turn', 'session'];
 /** MCP_TOOL_TIMEOUT for a Claude turn: a user-started turn's approval card lives 24 h (D28), plus five minutes' slack. */
 const MCP_WAIT_MS = 24 * 60 * 60 * 1000 + 5 * 60 * 1000;
+/** The answer a handoff gets when its turn never finished: the worker died, or the user stopped the agent. */
+const REAPED = { status: 'killed', text: 'The turn ended before it answered.' };
+const STOPPED = { status: 'stopped', text: 'The user stopped this agent before it answered.' };
 
 const stamp = () => `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
 const newRunId = () => `run_${stamp()}`;
@@ -347,6 +357,14 @@ function reapIfDead(P, { now = Date.now() } = {}) {
   if (info.run) {
     try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }); } catch { /* the thread cannot be written: runs.jsonl has it */ }
   }
+  // The handoff this run served is answered once: here, unless the worker wrote its answer before it died.
+  const input = info.input && typeof info.input === 'object' ? info.input : null;
+  if (owesAnswer(input)) {
+    const id = path.basename(P.thread);
+    try {
+      if (!answered(P.thread, input.ref)) info.owed = [{ input, row: AT.appendRow(P.thread, answerRow(id, input, REAPED)) }];
+    } catch { /* the thread cannot take the row: agent_ask times out */ }
+  }
   AT.releaseLock(P.ctl);
   return info;
 }
@@ -408,11 +426,12 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   let row = null;
   let held = false;
   let started = false;
+  let reaped = null;
   // One critical section with the worker's pop: either this input is queued before the worker looks, or the worker has
   // released the lock and this starts the next one. The row goes in under it too, so rows and queue keep one order. A
   // worker that is still starting (a fork takes a moment to take the lock) is the spawn marker: no second one starts.
   AT.updateState(P.ctl, (s) => {
-    reapIfDead(P);
+    reaped = reapIfDead(P);
     const AA = require('./agent-approve.js');
     AA.expireCards(vault, id, { env, cfg });
     if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
@@ -423,6 +442,7 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
     started = !held && !starting && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: Date.now() };
   });
+  if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps: { workerSpawn: spawn, cfg, dirs } });
   if (started) {
     try { spawnWorker(vault, id, { env, spawn }); } catch (e) { AT.updateState(P.ctl, (s) => { delete s.spawning; }); throw e; }
   }
@@ -451,19 +471,42 @@ function promptFor(input) {
   return `From ${input.from}${ref}:\n\n${text}`;
 }
 
-/** Whether a turn's input is a handoff that owes its asker an answer: from an agent, with a ref, and not itself an
- *  answer (a report-back answers nobody). */
+/** Whether a turn's input (a queue entry, or the lock's record of one) is a handoff that owes its asker an answer: from
+ *  an agent, with a ref, and not itself an answer (a report-back answers nobody). */
 function owesAnswer(input) {
   return !!input && !!input.ref && typeof input.from === 'string' && input.from.startsWith('agent:') && input.kind !== 'answer';
 }
 
+/** Whether the thread's tail already holds the answer to `ref`. */
+function answered(thread, ref) {
+  return AT.readRows(thread, { last: REAP_SCAN_ROWS }).rows.some((r) => r.kind === 'answer' && r.ref === ref);
+}
+
+/** The `answer` row agent `id` owes `input`, from an outcome { status, text }. */
+function answerRow(id, input, outcome) {
+  const text = String(outcome.text || '').trim() ? String(outcome.text) : '(the turn ended with no reply)';
+  return { kind: 'answer', from: `agent:${id}`, ref: input.ref, text, status: outcome.status, ...(input.via ? { via: input.via } : {}) };
+}
+
 /** See the module comment (D8, D25). `outcome` is runTurn's { status, text }. */
 function answerHandoff(vault, id, input, outcome, { env, deps }) {
+  const row = AT.appendRow(AT.threadDir(vault, id), answerRow(id, input, outcome));
+  deliverAnswer(vault, id, input, row, { env, deps });
+}
+
+/** Each owed answer ({ input, row }, already in the receiver's thread) delivered to its asker; one that cannot be is
+ *  skipped (its ask times out). Called with no state lock held. */
+function deliverAnswers(vault, id, owed, opts) {
+  for (const o of owed || []) {
+    try { deliverAnswer(vault, id, o.input, o.row, opts); } catch { /* the asker's thread or state cannot take it */ }
+  }
+}
+
+/** The asker's half of an answer: its thread, or the report-back turn when agent_ask stopped waiting (D25). */
+function deliverAnswer(vault, id, input, stamped, { env, deps = {} }) {
   const asker = input.from.slice('agent:'.length);
-  const text = String(outcome.text || '').trim() ? String(outcome.text) : '(the turn ended with no reply)';
-  const row = { kind: 'answer', from: `agent:${id}`, ref: input.ref, text, status: outcome.status, ...(input.via ? { via: input.via } : {}) };
-  AT.appendRow(AT.threadDir(vault, id), row);
   if (asker === id || !T.AGENT_RE.test(asker)) return;
+  const { schema: _s, id: _i, ts: _t, ...row } = stamped; // the asker's copy gets its own row id
   const A = pathsFor(vault, asker, env);
   let late = false;
   // Under the asker's state lock: agent_ask marks a ref late under it only when no answer is in either thread yet.
@@ -640,7 +683,8 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
     throw e;
   }
   if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)
-  const stopped = res.signal || ctl.stopping || (lockOf(P.ctl, run) || {}).stopping; // a host may exit cleanly on SIGTERM
+  const stopRequested = !!(ctl.stopping || (lockOf(P.ctl, run) || {}).stopping);
+  const stopped = res.signal || stopRequested; // a host may exit cleanly on SIGTERM
   handle(parser.end());
 
   const ms = Date.now() - t0;
@@ -683,6 +727,7 @@ async function runTurn(vault, id, P, run, input, { env, deps }) {
     schema: 1, ts: new Date().toISOString(), run, agent: id, host: who.host, model: who.model, session: seen.session, usd, status, error, ms,
     startedAt, from: input.from || 'user', input: input.row || null,
   });
+  if (stopRequested) return STOPPED; // `stop` (or a shutdown) ended it: a handoff hears it was stopped
   const declined = seen.declined.length ? `Codex's automatic review declined: ${seen.declined.join('; ')}` : null;
   return { status, text: status === 'ok' ? seen.text : error || declined || seen.text || status };
 }
@@ -697,13 +742,18 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
     if (ctl.stopping) return;
     const run = newRunId();
     let input = null;
+    let reaped = null;
     AT.updateState(P.ctl, (s) => {
       delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
-      reapIfDead(P);
+      reaped = reapIfDead(P);
       if (s.held || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
-      if (!AT.takeLock(P.ctl, { run, agent: id })) return; // another worker has it and drains the queue
+      // The lock records which input this run serves (never its text), so a reaper can answer a handoff it ends.
+      const q = s.queue[0];
+      const served = { row: q.row || null, kind: q.kind, from: q.from, ref: q.ref || null, via: q.via || null, chain: q.chain || '', hops: Number(q.hops) || 0 };
+      if (!AT.takeLock(P.ctl, { run, agent: id, input: served })) return; // another worker has it and drains the queue
       input = s.queue.shift();
     });
+    if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
     if (!input) return;
     try {
       let outcome;
@@ -738,20 +788,28 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
 // ── stop, note, list ──
 
 /** See the module comment. */
-async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS, pollMs = 100 } = {}) {
+async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS, pollMs = 100, deps = {} } = {}) {
   const P = pathsFor(vault, id, env);
   if (!fs.existsSync(P.ctl)) return { stopped: false, run: null, reaped: false, dropped: 0 };
   let dropped = 0;
   let reaped = null;
   let info = null;
-  // One critical section: drop the queue, reap a dead lock, or mark a live one stopping before anything is signalled.
+  const owed = [];
+  // One critical section: answer and drop the queue, reap a dead lock, or mark a live one stopping before anything is
+  // signalled. A dropped handoff never runs, so its `stopped` answer is its only one.
   AT.updateState(P.ctl, (s) => {
     dropped = s.queue.length;
+    for (const q of s.queue) {
+      if (!owesAnswer(q)) continue;
+      try { owed.push({ input: q, row: AT.appendRow(P.thread, answerRow(id, q, STOPPED)) }); } catch { /* the thread cannot take it */ }
+    }
     s.queue = [];
     reaped = reapIfDead(P);
+    if (reaped && reaped.owed) owed.push(...reaped.owed);
     info = reaped ? null : AT.lockInfo(P.ctl);
     if (info && info.alive && info.run) patchLock(P.ctl, info.run, { stopping: true });
   });
+  deliverAnswers(vault, id, owed, { env, deps });
   if (reaped) return { stopped: true, run: reaped.run || null, reaped: true, dropped };
   if (!info || !info.alive) return { stopped: false, run: null, reaped: false, dropped };
   const run = info.run;
@@ -767,6 +825,7 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   }
   await wait(Math.min(graceMs, 2000));
   AT.updateState(P.ctl, () => { reaped = reapIfDead(P); });
+  if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
   return { stopped: gone(), run, reaped: !!reaped, dropped };
 }
 

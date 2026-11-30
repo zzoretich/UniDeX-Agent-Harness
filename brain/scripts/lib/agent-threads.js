@@ -9,7 +9,7 @@
  * can rewrite it (agent-run.js pathsFor):
  *
  *   state.json     sessions, queue, held
- *   running.json   the one-turn lock: the runner's pid, its start time and the run id
+ *   running.json   the one-turn lock: the runner's pid, its start time, the run id and the input it serves (no text)
  *   agent.json     workdirs the agent may write (D24)
  *   allow.json, cards/   the approval state, so an agent cannot answer its own card
  *

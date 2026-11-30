@@ -531,6 +531,64 @@ test('a late answer becomes a report-back turn for the asker: its answer row is 
   assert.equal(off.log().some((l) => l.env.id === 'persona'), false);
 });
 
+test('a worker killed mid-turn answers its handoff once, `killed`, and a late mark becomes a report-back (Task 6 fix R-I2)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  fs.writeFileSync(path.join(w.vault, 'persona', 'IDENTITY.md'), 'You are Chief, the Chief of Staff.\n');
+  AT.updateState(w.ctl('persona'), (s) => { s.asks = { h_dead: { to: 'assistant', late: true, at: new Date().toISOString() } }; });
+  const pidfile = path.join(w.root, 'fake.pid');
+  // a real detached worker (aos agent send) whose host hangs
+  const sent = await cli(w, ['send', 'assistant', '--from', 'agent:persona', '--ref', 'h_dead', '--', 'a long job'], { env: { ...w.env, FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile } });
+  assert.equal(sent.code, 0, sent.err);
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the worker and its hanging host');
+  assert.deepEqual([lock.input.from, lock.input.ref, lock.input.kind, lock.input.text], ['agent:persona', 'h_dead', 'user', undefined], 'the lock records the input its run serves, never its text');
+  process.kill(lock.pid, 'SIGKILL');
+  process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL');
+  await waitFor(() => !alive(lock.pid), 'the worker to die');
+  const h = harness(w);
+  h.send('assistant', 'are you there?');
+  await h.settle();
+  const rows = w.rows();
+  assert.equal(rows.find((r) => r.kind === 'run' && r.phase === 'end' && r.run === lock.run).status, 'killed');
+  const answers = rows.filter((r) => r.kind === 'answer');
+  assert.deepEqual(answers.map((r) => [r.ref, r.status, r.text, r.from]), [['h_dead', 'killed', 'The turn ended before it answered.', 'agent:assistant']]);
+  assert.ok(rows.indexOf(answers[0]) < rows.findIndex((r) => r.text === 'are you there?'), 'the answer comes before the next message');
+  // agent_ask had stopped waiting: the answer is the Chief of Staff's report-back turn
+  const mine = w.rows('persona');
+  assert.deepEqual(mine.map((r) => r.kind), ['answer', 'run', 'step', 'text', 'run']);
+  assert.deepEqual([mine[0].ref, mine[0].status, mine[2 + 2].status], ['h_dead', 'killed', 'ok']);
+  assert.equal(w.state('persona').asks.h_dead, undefined, 'the late mark is cleared');
+  assert.match(w.log().filter((l) => l.env.id === 'persona').pop().args[1], /assistant's turn on your handoff \(ref h_dead\) ended killed after agent_ask stopped waiting/);
+  // a worker that wrote its answer and died before it let go of the lock: the reaper adds no second one
+  AT.appendRow(w.dir(), { kind: 'answer', from: 'agent:assistant', ref: 'h_once', text: 'done', status: 'ok' });
+  fs.writeFileSync(path.join(w.ctl(), 'running.json'), JSON.stringify({ pid: 999999, start: 1, run: 'run_once', input: { kind: 'asked', from: 'agent:persona', ref: 'h_once' } }));
+  const info = AR.reapIfDead(AR.pathsFor(w.vault, 'assistant', w.env));
+  assert.equal(info.run, 'run_once');
+  assert.equal(info.owed, undefined);
+  assert.equal(w.rows().filter((r) => r.kind === 'answer' && r.ref === 'h_once').length, 1);
+});
+
+test('stop answers each queued handoff it drops, and the running one, `stopped`, once each (Task 6 fix R-I2)', async () => {
+  const w = world();
+  const pidfile = path.join(w.root, 'fake.pid');
+  Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+  const h = harness(w);
+  const ask = (text, ref) => h.send('assistant', text, { kind: 'asked', from: 'agent:persona', ref, chain: 'persona', hops: 1, via: 'turn' });
+  ask('a long job', 'h_run');
+  ask('queued behind it', 'h_q1');
+  h.send('assistant', 'a plain message');
+  ask('and another', 'h_q2');
+  await waitFor(() => fs.existsSync(pidfile) && (AT.lockInfo(w.ctl()) || {}).child, 'the fake to start');
+  const r = await AR.stopAgent(w.vault, 'assistant', { env: w.env, deps: h.deps });
+  assert.deepEqual([r.stopped, r.dropped], [true, 3]);
+  await h.settle();
+  const stopped = 'The user stopped this agent before it answered.';
+  const pick = (rows) => rows.filter((x) => x.kind === 'answer').map((x) => [x.ref, x.status, x.text]);
+  assert.deepEqual(pick(w.rows()), [['h_q1', 'stopped', stopped], ['h_q2', 'stopped', stopped], ['h_run', 'stopped', stopped]], 'the dropped ones first, then the running one as its turn ends');
+  assert.deepEqual(pick(w.rows('persona')), pick(w.rows()), 'each reaches the asker');
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'run' && x.phase === 'end').map((x) => x.status), ['killed'], 'the run row still says killed');
+  assert.deepEqual(w.state().queue, []);
+});
+
 test('note writes a routine or team row and starts no worker', async () => {
   const w = world();
   const h = harness(w);
