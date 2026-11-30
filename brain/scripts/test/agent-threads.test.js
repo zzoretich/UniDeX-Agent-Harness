@@ -65,11 +65,35 @@ test('state: default, update (mutate or return), corrupt reads as default', () =
   const d = path.join(tmp(), 't');
   assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null });
   T.updateState(d, (s) => { s.queue.push('a'); });
-  const s2 = T.updateState(d, (s) => ({ ...s, held: 'x' }));
+  const s2 = T.updateState(d, (s) => ({ ...s, held: { by: 'terminal' } }));
   assert.deepEqual(s2.queue, ['a']);
-  assert.equal(T.readState(d).held, 'x');
+  assert.deepEqual(T.readState(d).held, { by: 'terminal' });
   fs.writeFileSync(path.join(d, 'state.json'), '{nope');
   assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null });
+});
+
+test('readState coerces each field to its type, so the worker never meets a null queue or an array of sessions', () => {
+  const d = path.join(tmp(), 't');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'state.json'), JSON.stringify({ sessions: [], queue: null, held: 'x', note: 'kept' }));
+  assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null, note: 'kept' });
+  fs.writeFileSync(path.join(d, 'state.json'), JSON.stringify({ sessions: 'no', queue: { a: 1 }, held: [1] }));
+  assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null });
+  fs.writeFileSync(path.join(d, 'state.json'), JSON.stringify({ sessions: { direct: { host: 'claude', id: 's' } }, queue: [{ row: 'r' }], held: { by: 'terminal' } }));
+  assert.deepEqual(T.readState(d), { schema: 1, sessions: { direct: { host: 'claude', id: 's' } }, queue: [{ row: 'r' }], held: { by: 'terminal' } });
+});
+
+test('releaseLock with a run releases only that run\'s lock; without one it releases whatever is there', () => {
+  const d = path.join(tmp(), 't');
+  assert.equal(T.takeLock(d, { run: 'r1' }), true);
+  assert.equal(T.releaseLock(d, { run: 'r2' }), false);
+  assert.equal(T.lockInfo(d).run, 'r1');
+  assert.equal(T.releaseLock(d, { run: 'r1' }), true);
+  assert.equal(T.lockInfo(d), null);
+  assert.equal(T.releaseLock(d, { run: 'r1' }), false, 'nothing to release');
+  fs.writeFileSync(path.join(d, 'running.json'), JSON.stringify({ pid: 999999, start: 1, run: 'dead' }));
+  assert.equal(T.releaseLock(d), true, 'the reaper releases unconditionally');
+  assert.equal(T.lockInfo(d), null);
 });
 
 test('readAgentConfig keeps string workdirs only', () => {

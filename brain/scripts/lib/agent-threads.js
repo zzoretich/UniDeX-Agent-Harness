@@ -102,14 +102,20 @@ function readRows(dir, { last } = {}) {
 
 const defaultState = () => ({ schema: 1, sessions: {}, queue: [], held: null });
 const stateFile = (dir) => path.join(dir, 'state.json');
+const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** state.json, or the default state when it is missing or corrupt. */
+/** state.json, or the default state when it is missing or corrupt; each known field has its type (a hand edit or an
+ *  older writer cannot hand the worker a null queue or an array of sessions). */
 function readState(dir) {
-  try {
-    const s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8'));
-    if (s && typeof s === 'object' && !Array.isArray(s)) return { ...defaultState(), ...s };
-  } catch { /* missing or corrupt */ }
-  return defaultState();
+  let s = null;
+  try { s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8')); } catch { /* missing or corrupt */ }
+  if (!plainObject(s)) return defaultState();
+  return {
+    ...defaultState(), ...s,
+    sessions: plainObject(s.sessions) ? s.sessions : {},
+    queue: Array.isArray(s.queue) ? s.queue : [],
+    held: plainObject(s.held) ? s.held : null,
+  };
 }
 
 /** Read, change (fn mutates or returns a new state) and write state.json under its lock. Returns the written state. */
@@ -173,7 +179,16 @@ function lockInfo(dir) {
   return { ...rec, alive };
 }
 
-function releaseLock(dir) { try { fs.unlinkSync(lockFile(dir)); } catch { /* already gone */ } }
+/** Release the lock. With `run`, only that run's (a worker never drops a lock another turn took since); without it,
+ *  whatever is there (the reaper, which has just found it dead). → whether a lock file was removed. */
+function releaseLock(dir, { run } = {}) {
+  if (run !== undefined && run !== null) {
+    let rec = null;
+    try { rec = JSON.parse(fs.readFileSync(lockFile(dir), 'utf8')); } catch { return false; }
+    if (!rec || rec.run !== run) return false;
+  }
+  try { fs.unlinkSync(lockFile(dir)); return true; } catch { return false; }
+}
 
 module.exports = {
   PERSONA_ID, ROW_KINDS, threadDir, approvalDir, appendRow, readRows, readState, updateState, readAgentConfig,
