@@ -299,8 +299,11 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   it answers only a Claude Code turn (the worker names the turn's host, `AOS_AGENT_HOST`) and denies anything else.
   A working folder is vault-relative and refused wherever a duty's write scope is (`lib/write-areas.js`: the runtime,
   schedules, workspaces, the Chief of Staff's guarded files and every instruction area), and anywhere in `persona/teams/`
-  (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`;
-  those three names are no agent's id (`aos agent new` refuses them), and no Always rule in `persona/teams/` or
+  (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`,
+  and in what feeds every session though a duty may write it: `brain/_index/` (the session bootstrap and the runtime's
+  caches, `agents.json`'s commands among them, which the Agents tab's ❯_ runs) and `brain/memory/`. The tab's
+  working-folder picker offers only what the runtime takes, held to the runtime's own rule by a test; those three names are
+  no agent's id (`aos agent new` refuses them), and no Always rule in `persona/teams/` or
   `persona/groups/` is kept for any agent, one with such a name included. An agent's own `persona/<name>/` is allowed,
   but not the instruction files in it, which instruction-guard also denies a headless turn. A Codex turn runs with
   `--approve-for-me` in a sandbox rooted at the chat folder, plus `--add-dir` per working folder; Codex cannot route a
@@ -394,6 +397,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   requested: an agent that rewrites its card row gets that answer refused. A handoff's answer counts only from its
   receiver (`from: agent:<id>`), so an answer row with the ref from anyone else is not taken as it. A routine's result
   row is read back the same way, only as the record of that routine's run (its status and text), never as a permission.
+  The side panel's spend figure is the run log's (`runs.jsonl` in the control folder, its last 7 days, through `aos agent
+  list --json`), never the `usd` a thread row carries.
 - **Codex forwards the agent's identity, and fails closed.** The agenticos MCP server learns whose turn calls it from the
   worker's `AOS_AGENT_*` variables. Codex starts the server with only the variables its config names, so the plugin's
   `.mcp.json` and the direct-mode registration forward exactly those and say so with `AOS_MCP_IDENTITY=1`. The

@@ -100,7 +100,7 @@ interface Calls {
   renders: number;
 }
 
-type Over = Partial<Omit<PanelCtx, "data">> & { data?: Partial<PanelData>; agents?: AgentsCache; model?: ListModel; presets?: Presets | null; teamBusy?: (k: string) => boolean; teamError?: (k: string) => string | null };
+type Over = Partial<Omit<PanelCtx, "data">> & { data?: Partial<PanelData>; agents?: AgentsCache; model?: ListModel; presets?: Presets | null; teamBusy?: (k: string) => boolean; teamError?: (k: string) => string | null; runOk?: boolean };
 
 /** The ctx the tab hands renderPanel for the agents fixture's row `key` (an agent id, `plugin:<id>`), recording what the
  *  panel asks of it. */
@@ -129,12 +129,13 @@ async function harness(key: string, o: Over = {}) {
     openFile: (p) => { calls.files.push(p); },
   });
   const data: PanelData = { ...readPanel(hostFs, VAULT, id, agent, NOW), ...o.data };
+  const runOk = o.runOk ?? true;
   const ctx: PanelCtx = {
     id, row, agent, agents, teams, hosts: ["claude", "codex"], live: null, workdirs: [], personaOff: model.hero.off, rows: readThread(VAULT, id).rows,
-    folders: [], now: NOW, ui: { workdirPick: new Map() }, openWhy: null,
+    folders: [], now: NOW, ui: { workdirPick: new Map(), workdirHold: new Map() }, openWhy: null, spend: null, liveSeen: 0, liveMark: () => 0,
     name: (a) => (a === PERSONA_ID ? model.hero.name : findRow(model, a)?.name ?? a),
     ctxFor, busy: () => false, error: () => null,
-    run: async (key, args) => { calls.runs.push({ key, args }); return true; },
+    run: async (key, args, ro) => { calls.runs.push({ key, args }); ro?.onDone?.(runOk); return runOk; },
     fail: (key, text) => { calls.fails.push({ key, text }); },
     share: (r, on) => { calls.shares.push([r.id, on]); },
     start: (cmd, host) => { calls.starts.push([cmd, host]); },
@@ -209,7 +210,7 @@ test("working folders: a picker of vault folders runs set", async () => {
   // Each folder it has, with Remove; the picker offers only the folders the runtime takes and it does not have yet.
   assert.deepEqual(w.find("aos-ag-workdir").map((e) => e.one("aos-ag-workdirname").text), ["notes"]);
   const sel = w.select();
-  assert.deepEqual(sel.kids.map((k) => k.text), ["pick a folder", "brain/memory", "notes/reading list", "persona/assistant"]);
+  assert.deepEqual(sel.kids.map((k) => k.text), ["pick a folder", "notes/reading list", "persona/assistant"], "never brain/memory or brain/_index (F2)");
   const add = w.button("Add");
   assert.equal(add.disabled, true, "nothing picked");
   sel.value = "notes/reading list";
@@ -230,8 +231,9 @@ test("working folders: a picker of vault folders runs set", async () => {
   const busy = sec(draw({ ...ctx, busy: (k) => k === "workdirs:assistant" }), "workdirs");
   assert.equal(busy.button("Saving…").disabled, true);
   assert.equal(busy.select().disabled, true);
-  // Before aos agent list has answered, its folders are not known: nothing can be set over them yet.
-  const unknown = sec(draw({ ...ctx, workdirs: null }), "workdirs");
+  // Before aos agent list has answered (a panel with no set of its own held), its folders are not known: nothing can be
+  // set over them yet.
+  const unknown = sec(draw({ ...ctx, workdirs: null, ui: { workdirPick: new Map(), workdirHold: new Map() } }), "workdirs");
   assert.match(unknown.text, /Reading its working folders/);
   assert.equal(unknown.button("Add").disabled, true);
   // None to offer: it says why.
@@ -240,6 +242,55 @@ test("working folders: a picker of vault folders runs set", async () => {
   const chief = sec(draw((await harness(PERSONA_ID, { folders })).ctx), "workdirs");
   assert.match(chief.text, /duties' scope/);
   assert.equal(chief.all().filter((e) => e.tag === "select").length, 0);
+});
+
+test("working folders: a set's list stands until a live read after it; Add then Add keeps both, Remove then Remove never brings one back (F1)", async () => {
+  const folders = ["notes", "notes/a", "notes/b", "persona/assistant"];
+  // aos agent list last said ["notes"]; no live read happens during this test (liveSeen stays 0, liveMark 0).
+  const { ctx, calls } = await harness("assistant", { workdirs: ["notes"], folders });
+  const pick = (root: El, f: string) => { const s = sec(root, "workdirs").select(); s.value = f; s.fire("change"); };
+  const names = (root: El) => sec(root, "workdirs").find("aos-ag-workdir").map((e) => e.one("aos-ag-workdirname").text);
+  // (a) After Add A resolves, the next draw shows A, though aos agent list has not said so yet.
+  let root = draw(ctx);
+  pick(root, "notes/a");
+  sec(root, "workdirs").press("Add");
+  await settled();
+  root = draw(ctx);
+  assert.deepEqual(names(root), ["notes", "notes/a"]);
+  // (b) Add B with no live read between: the list sent holds both.
+  pick(root, "notes/b");
+  sec(root, "workdirs").press("Add");
+  await settled();
+  assert.deepEqual(calls.runs.map((r) => r.args.at(-1)), ["notes,notes/a", "notes,notes/a,notes/b"]);
+  // (c) Remove A, then Remove B: the second list never holds A again.
+  root = draw(ctx);
+  sec(root, "workdirs").find("aos-ag-workdir").find((e) => e.one("aos-ag-workdirname").text === "notes/a")!.press("Remove");
+  await settled();
+  root = draw(ctx);
+  assert.deepEqual(names(root), ["notes", "notes/b"]);
+  sec(root, "workdirs").find("aos-ag-workdir").find((e) => e.one("aos-ag-workdirname").text === "notes/b")!.press("Remove");
+  await settled();
+  assert.deepEqual(calls.runs.map((r) => r.args.at(-1)), ["notes,notes/a", "notes,notes/a,notes/b", "notes,notes/b", "notes"]);
+  assert.ok(!calls.runs.at(-1)!.args.at(-1)!.split(",").includes("notes/a"));
+  // A live read that started after the last set has finished: its list is the truth again, whatever it says.
+  assert.deepEqual(names(draw({ ...ctx, workdirs: ["notes", "persona/assistant"], liveSeen: 1 })), ["notes", "persona/assistant"]);
+  assert.equal(ctx.ui.workdirHold.has("assistant"), false, "the held list is dropped once a later read is in");
+  // A live read that started before the set finished does not count (liveSeen not past the mark the set took).
+  const marked = await harness("assistant", { workdirs: ["notes"], folders, liveSeen: 4, liveMark: () => 4 });
+  const m = draw(marked.ctx);
+  pick(m, "notes/a");
+  sec(m, "workdirs").press("Add");
+  await settled();
+  assert.deepEqual(names(draw(marked.ctx)), ["notes", "notes/a"]);
+  // A failed set holds nothing: the list stays as aos agent list said.
+  const failed = await harness("assistant", { workdirs: ["notes"], folders, runOk: false });
+  const f = draw(failed.ctx);
+  pick(f, "notes/a");
+  sec(f, "workdirs").press("Add");
+  await settled();
+  assert.deepEqual(names(draw(failed.ctx)), ["notes"]);
+  assert.equal(failed.ctx.ui.workdirHold.has("assistant"), false);
+  assert.equal(failed.ctx.ui.workdirPick.get("assistant"), "notes/a", "a failed set keeps the pick");
 });
 
 test("routines with agent: this id and the last runs with spend", async () => {
@@ -251,7 +302,7 @@ test("routines with agent: this id and the last runs with spend", async () => {
     { id: "s2", ts: "2026-11-27T19:00:01.000Z", kind: "run", from: "assistant", phase: "start", run: "run_2", host: "claude", input: "u2" },
     { id: "e2", ts: "2026-11-27T19:00:30.000Z", kind: "run", from: "assistant", phase: "end", run: "run_2", host: "claude", usd: 0.04, status: "failed", error: "the host exited 1" },
   ].map((r) => JSON.stringify({ schema: 1, ...r })).join("\n")).rows;
-  const { ctx, calls } = await harness("assistant", { rows: turns });
+  const { ctx, calls } = await harness("assistant", { rows: turns, spend: { usd: 1.5, runs: 3 } });
   const r = sec(draw(ctx), "routines");
   assert.equal(r.one("aos-ag-pshead").text, "Routines & runs");
   // The routines that run as it: name, cadence, and its last run's time and spend (routines.json).
@@ -261,9 +312,15 @@ test("routines with agent: this id and the last runs with spend", async () => {
   assert.match(rows[0].one("aos-ag-routinelast").text, /\$0\.12/);
   r.press("Routines →");
   assert.deepEqual(calls.tabs, ["routines"]);
-  // Its last turns, newest first, each with what started it, how it ended, its host and its spend.
-  assert.deepEqual(r.find("aos-aw-runtext").map((e) => e.text), ["You · failed: the host exited 1 · claude · $0.04", "Routine inbox-sweep · ok · claude · $0.12"]);
-  assert.equal(r.one("aos-ag-turnusd").text, "$0.16 over its last 2 turns");
+  // Its last turns, newest first, each with what started it, how it ended and its host; the spend is the runtime's
+  // (aos agent list's last 7 days of runs.jsonl, F3), never the usd a thread row carries.
+  assert.deepEqual(r.find("aos-aw-runtext").map((e) => e.text), ["You · failed: the host exited 1 · claude", "Routine inbox-sweep · ok · claude"]);
+  assert.equal(r.one("aos-ag-turnusd").text, "$1.50 this week");
+  assert.match(r.one("aos-ag-turnusd").attrs.get("title") ?? "", /3 turns in the last 7 days/);
+  assert.doesNotMatch(r.text, /\$0\.04|\$0\.16/);
+  // Before aos agent list has answered, no figure; one with no runs says $0.
+  assert.equal(sec(draw({ ...ctx, spend: null }), "routines").find("aos-ag-turnusd").length, 0);
+  assert.equal(sec(draw({ ...ctx, spend: { usd: 0, runs: 0 } }), "routines").one("aos-ag-turnusd").text, "$0 this week");
   r.press("Runs →");
   assert.deepEqual(calls.tabs, ["routines", "runs"]);
   // None: how one comes (D13); an agent whose routine is off says so; the Chief of Staff's are its duties.
@@ -632,7 +689,7 @@ function profile(agent: AgentRow | null, teams: Team[], o: {
     const root = new El("aside");
     renderPanel(html(root), {
       id, row, agent, agents, teams, hosts: o.hosts ?? ["claude"], live: null, workdirs: [], personaOff: false, rows: [], data: EMPTY, folders: [], now: TNOW,
-      ui: { workdirPick: new Map() }, openWhy: null, name: (a) => a, ctxFor, busy: () => false, error: () => null,
+      ui: { workdirPick: new Map(), workdirHold: new Map() }, openWhy: null, spend: null, liveSeen: 0, liveMark: () => 0, name: (a) => a, ctxFor, busy: () => false, error: () => null,
       run: async () => true, fail: () => {}, share: (r, on) => { shares.push([r.id, on]); }, start: (cmd, h) => { starts.push([cmd, h]); },
       openCode: () => {}, openFile: () => {}, openPath: async () => "", openTab: (t) => { tabs.push(t); }, render: () => {},
     });

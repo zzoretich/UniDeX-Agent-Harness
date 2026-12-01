@@ -113,8 +113,11 @@
  *     loses its invisible characters first (invisible.js; line breaks and tabs stay), as every row an agent writes for
  *     the user does.
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
- *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
- *     never reads the config home.
+ *   listThreads(vault, { env, now })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last,
+ *     weekUsd, weekRuns }, so the HUD never reads the config home. weekUsd and weekRuns are weekSpend's: its last 7 days of
+ *     turns from runs.jsonl (the Agents panel's spend, which no turn can write).
+ *   weekSpend(ctl, now)  →  { usd, runs }: the end rows of a control folder's runs.jsonl from the last 7 days, counted, and
+ *     their usd summed (rounded to 6 places); a missing file, a worker-error row, or a torn or foreign line counts nothing.
  *   nativeHosts(files)  →  the hosts whose agent file is the agent's own, not an `aos agents sync` mirror.
  *   workerFailed(id, error, { env, since })  →  a worker that broke outside a turn (agent.js): its worker-error row, and
  *     the spawn marker cleared when it predates the worker.
@@ -160,6 +163,10 @@ const RUNTIME_FOLDERS = {
   'persona/agents': 'every agent\'s chat, its own included (an agent writes its chat folder without a working folder)',
   'persona/groups': 'the group chats',
 };
+/** What no working folder may be or sit in though a duty may write there: what feeds every session, in write-areas.js
+ *  LOCAL_DENY's words (the session bootstrap and the runtime's caches, agents.json's commands among them; the memories).
+ *  Kept apart from RUNTIME_FOLDERS, whose names are reserved agent ids. */
+const SESSION_FEEDS = ['brain/_index', 'brain/memory'];
 /** Agent ids `new` never makes (compared lowercased): the Chief of Staff's, the names write-areas.js instructionKind
  *  reads as instructions under persona/agents/, where the agent's chat folder would be, and the runtime's folders under
  *  persona/ (RUNTIME_FOLDERS: teams, agents, groups), which no agent's own persona/<name>/ may be. */
@@ -310,13 +317,18 @@ function areaRefusal(rel) {
 }
 
 /** Why a vault-relative folder may not be an agent's working folder (agent.json workdirs, D24), or null: one equal to or
- *  under a RUNTIME_FOLDERS entry (compared folded), else areaRefusal. persona/<name>/ is allowed: the IDENTITY.md,
- *  PLAYBOOK.md, duties/, routines/ and skills/ in it stay refused as workdirs, instruction-guard denies a headless turn's
- *  writes to them, and duty-guard restores them after a Codex turn. */
+ *  under a RUNTIME_FOLDERS or SESSION_FEEDS entry (compared folded), else areaRefusal. persona/<name>/ is allowed: the
+ *  IDENTITY.md, PLAYBOOK.md, duties/, routines/ and skills/ in it stay refused as workdirs, instruction-guard denies a
+ *  headless turn's writes to them, and duty-guard restores them after a Codex turn. */
 function workdirRefusal(rel) {
-  const f = require('./write-areas.js').fold(rel);
-  const area = Object.keys(RUNTIME_FOLDERS).find((g) => f === g || f.startsWith(`${g}/`));
-  return area ? `the runtime's (${area}/: ${RUNTIME_FOLDERS[area]})` : areaRefusal(rel);
+  const WA = require('./write-areas.js');
+  const f = WA.fold(rel);
+  const under = (g) => f === g || f.startsWith(`${g}/`);
+  const area = Object.keys(RUNTIME_FOLDERS).find(under);
+  if (area) return `the runtime's (${area}/: ${RUNTIME_FOLDERS[area]})`;
+  const feed = SESSION_FEEDS.find(under);
+  if (feed) return `it feeds every session (${feed}/: ${WA.LOCAL_DENY.find((d) => d.label === `${feed}/`).why})`;
+  return areaRefusal(rel);
 }
 
 /** The agent's working folders from its agent.json (in the control folder, never the vault), vault-relative, each
@@ -1224,7 +1236,24 @@ function noteRow(vault, id, { kind, slug, status, text } = {}) {
 }
 
 /** See the module comment: every agent with a chat folder or a control folder. */
-function listThreads(vault, { env = process.env } = {}) {
+/** The window weekSpend sums over. */
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** See the module comment. */
+function weekSpend(ctl, now = Date.now()) {
+  let usd = 0;
+  let runs = 0;
+  for (const r of T.readJsonl(path.join(ctl, 'runs.jsonl'))) {
+    if (r.kind !== undefined || typeof r.status !== 'string') continue; // a worker-error row, or not a turn's end
+    const at = Date.parse(r.ts);
+    if (!Number.isFinite(at) || at < now - WEEK_MS || at > now + 60 * 1000) continue;
+    runs++;
+    if (typeof r.usd === 'number' && Number.isFinite(r.usd)) usd += r.usd;
+  }
+  return { usd: Math.round(usd * 1e6) / 1e6, runs };
+}
+
+function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
   const ids = new Set();
   const scan = (root) => {
     try { for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && T.AGENT_RE.test(e.name)) ids.add(e.name); } catch { /* none yet */ }
@@ -1238,15 +1267,17 @@ function listThreads(vault, { env = process.env } = {}) {
     const last = AT.readRows(P.thread, { last: 1 }).rows[0] || null;
     const live = !!(lock && lock.alive);
     const saved = st.sessions[DIRECT];
+    const week = weekSpend(P.ctl, now);
     return {
       id, running: live, run: live ? lock.run || null : null, held: liveHold(st), queued: st.queue.length, workdirs: workdirsOf(vault, id, { env }),
       sessionHost: saved && H.HOSTS.includes(saved.host) ? saved.host : null, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null,
+      weekUsd: week.usd, weekRuns: week.runs,
     };
   });
 }
 
 module.exports = {
-  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, routineIn, noteRow, listThreads,
+  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, routineIn, noteRow, listThreads, weekSpend,
   nativeHosts, workerFailed,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,

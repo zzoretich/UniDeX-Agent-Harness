@@ -134,11 +134,15 @@ test("statusOf: needs over working over error over idle; a reaped or failed run 
 
 test("parseLive: aos agent list --json by id; anything else is no live state", () => {
   const live = parseLive({ schema: 1, agents: [
-    { id: "assistant", running: true, run: "run_a1", held: false, queued: 2, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" } },
-    { id: "constructor", running: false, held: { pid: 1 }, queued: "x", sessionHost: "cursor" }, { running: true }, null,
+    { id: "assistant", running: true, run: "run_a1", held: false, queued: 2, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" }, weekUsd: 0.75, weekRuns: 2 },
+    { id: "constructor", running: false, held: { pid: 1 }, queued: "x", sessionHost: "cursor", weekUsd: -1, weekRuns: 1.5 }, { running: true }, null,
   ] });
-  assert.deepEqual(live.get("assistant"), { id: "assistant", running: true, run: "run_a1", held: false, queued: 2, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" } });
-  assert.deepEqual(live.get("constructor"), { id: "constructor", running: false, run: null, held: false, queued: 0, workdirs: [], sessionHost: null, last: null });
+  assert.deepEqual(live.get("assistant"), {
+    id: "assistant", running: true, run: "run_a1", held: false, queued: 2, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
+    weekUsd: 0.75, weekRuns: 2,
+  });
+  // A week's spend that is not a sum and a count (negative, fractional, missing) reads as none (Task 13 F3).
+  assert.deepEqual(live.get("constructor"), { id: "constructor", running: false, run: null, held: false, queued: 0, workdirs: [], sessionHost: null, last: null, weekUsd: 0, weekRuns: 0 });
   assert.equal(live.size, 2);
   for (const bad of [null, "nope", { schema: 2, agents: [] }, { schema: 1 }]) assert.equal(parseLive(bad).size, 0);
 });

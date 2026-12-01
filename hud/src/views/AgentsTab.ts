@@ -96,6 +96,10 @@ export class AgentsTab {
   private liveBusy = false;
   private liveAgain = false;
   private liveTimer: number | null = null;
+  /** `aos agent list --json` reads counted as they start, and the number of the newest one whose answer is in: a working
+   *  folder list the panel just set stands until a read that started after it is in (Task 13 F1). */
+  private liveStarts = 0;
+  private liveSeen = 0;
   private readGen = 0;
   /** The row whose chat is shown, by its list key: the Chief of Staff's, home (D7), until another is picked. */
   private selected: string = PERSONA_ID;
@@ -119,7 +123,7 @@ export class AgentsTab {
   /** The side panel shown (D3: foldable), its place between redraws, and its reads for the agent shown: read again after
    *  each full read (panelGen), never on a redraw a chat row causes. */
   private panelOpen = true;
-  private panelUi: PanelUi = { workdirPick: new Map() };
+  private panelUi: PanelUi = { workdirPick: new Map(), workdirHold: new Map() };
   private panelGen = 0;
   private panelRead: { id: string; gen: number; data: PanelData } | null = null;
   private folders: { root: string; at: number; list: string[] } | null = null;
@@ -277,9 +281,10 @@ export class AgentsTab {
     if (!this.wb.isTabActive(TAB)) return;
     this.liveBusy = true;
     this.liveAt = Date.now();
+    const seq = ++this.liveStarts;
     try {
       const r = await this.agentCli().json<unknown>(AGENT_LIST_ARGS);
-      if (r.json) { this.live = parseLive(r.json); this.liveNote = null; }
+      if (r.json) { this.live = parseLive(r.json); this.liveSeen = Math.max(this.liveSeen, seq); this.liveNote = null; }
       else this.liveNote = /Cannot find module/.test(r.stderr) ? "This vault's runtime has no aos agent yet: run aos upgrade" : `aos agent list failed: ${failureText(r)}`;
     } finally { this.liveBusy = false; }
     if (this.liveAgain) { this.liveAgain = false; this.wantLive(); }
@@ -485,8 +490,11 @@ export class AgentsTab {
     const term = (cmd: string, host?: SessionHost) => this.term(cmd, host);
     return {
       id, row: r, agent, agents: this.agents, teams: this.teams, hosts: this.hosts, live,
-      // `aos agent list --json` lists every agent with a chat or control folder: one it does not list has no folders yet.
+      // `aos agent list --json` lists every agent with a chat or control folder: one it does not list has no folders yet,
+      // and nothing spent.
       workdirs: this.live ? live?.workdirs ?? [] : null,
+      liveSeen: this.liveSeen, liveMark: () => this.liveStarts,
+      spend: this.live ? { usd: live?.weekUsd ?? 0, runs: live?.weekRuns ?? 0 } : null,
       // A plugin agent's panel is its Settings only: nothing else is read for it.
       personaOff: m.hero.off, rows: this.wb.agentChats.rows(id), data: r.readOnly ? NO_PANEL : this.panelData(id, agent),
       folders: r.readOnly || r.noAgent || id === PERSONA_ID ? [] : this.vaultFolderList(), now: new Date(), ui: this.panelUi,

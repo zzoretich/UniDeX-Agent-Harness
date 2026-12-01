@@ -3,11 +3,11 @@
 // this imports as it is), a bounded walk of the vault's folders, its agent file's tools and the connectors they name, its
 // open to-dos (TODO.md lines tagged #agent/<id>, which todo_add writes), its pages (notifications from its sender slug,
 // as notify_post posts them), the routines that run as it (`agent: <id>`; the Chief of Staff's duties are its own, D13),
-// and its turns' ends from its thread with their spend. Every file is read through the HudHost; only readPanel and the
+// and its turns' ends from its thread (their spend is `aos agent list --json`'s, never the thread's). Every file is read through the HudHost; only readPanel and the
 // read* helpers touch it. File text (a to-do, a title, a server's name) is data the view draws as text.
 import * as path from "path";
 import type { HostFs } from "../host";
-import { fold, instructionKind, refusal } from "../../../brain/scripts/lib/write-areas";
+import { LOCAL_DENY, fold, instructionKind, refusal } from "../../../brain/scripts/lib/write-areas";
 import type { AgentHost, AgentRow } from "./agents";
 import { WORKDIR_RE } from "./agentWriter";
 import { AGENTS_DIR, PERSONA_ID, ThreadRow } from "./agentThreads";
@@ -20,19 +20,25 @@ import { Todo, TODO_PATH, parseTodos } from "./todos";
 
 /** What no working folder may be or sit in: the runtime's own folders (lib/agent-run.js RUNTIME_FOLDERS). */
 export const WORKDIR_RUNTIME: readonly string[] = ["persona/teams", "persona/agents", "persona/groups"];
+/** What no working folder may be or sit in though a duty may write there: what feeds every session (lib/agent-run.js
+ *  SESSION_FEEDS, in write-areas.js LOCAL_DENY's words). */
+export const WORKDIR_FEEDS: readonly string[] = ["brain/_index", "brain/memory"];
 /** persona/ folders that are no agent's own folder, though write-areas.js reads persona/<name>/ as one. */
 const NOT_AGENT_FOLDERS = ["agents", "groups", "teams"];
 
 /**
  * Why a vault-relative folder may not be an agent's working folder, or null: the runtime's rule (lib/agent-run.js
- * workdirRefusal, which `aos agent set` applies). One equal to or under a runtime folder; else what write-areas.js refuses
- * (the vault, a dot path, the guarded persona files, the executable areas, every instruction area), except an agent's own
- * persona/<name>/.
+ * workdirRefusal, which `aos agent set` applies). One equal to or under a runtime folder, or what feeds every session
+ * (brain/_index/, brain/memory/); else what write-areas.js refuses (the vault, a dot path, the guarded persona files, the
+ * executable areas, every instruction area), except an agent's own persona/<name>/.
  */
 export function workdirRefusal(rel: string): string | null {
   const f = fold(rel);
-  const area = WORKDIR_RUNTIME.find((g) => f === g || f.startsWith(`${g}/`));
+  const under = (g: string) => f === g || f.startsWith(`${g}/`);
+  const area = WORKDIR_RUNTIME.find(under);
   if (area) return `the runtime's (${area}/)`;
+  const feed = WORKDIR_FEEDS.find(under);
+  if (feed) return `it feeds every session (${feed}/: ${LOCAL_DENY.find((d) => d.label === `${feed}/`)?.why ?? "it feeds every session"})`;
   const why = refusal(rel);
   const p = f.split("/");
   const agentFolder = p.length === 2 && p[0] === "persona" && !NOT_AGENT_FOLDERS.includes(p[1]) && instructionKind(rel) === "agent";
@@ -49,9 +55,10 @@ export function workdirChoices(folders: readonly string[], current: readonly str
 const SKIPPED = new Set(["graphify-out", "node_modules"]);
 
 /** Whether the picker's walk goes into a folder: not one the runtime refuses with everything under it (its own folders,
- *  a guarded or executable area); a folder that only holds a guarded path (the vault's brain/, persona/) is walked. */
+ *  what feeds every session, a guarded or executable area); a folder that only holds a guarded path (the vault's brain/,
+ *  persona/) is walked. */
 export function walkable(rel: string): boolean {
-  return !/^(guarded \(|the runtime's \()/.test(workdirRefusal(rel) ?? "");
+  return !/^(guarded \(|the runtime's \(|it feeds every session \()/.test(workdirRefusal(rel) ?? "");
 }
 
 /** The vault's folders, vault-relative and sorted, breadth first to `depth` levels and at most `max` of them; dot-folders
@@ -217,7 +224,9 @@ export function agentRoutines(routines: readonly Routine[], state: RoutinesState
 
 /** What started a turn: you, a routine, another agent (a handoff, or a message it sent), or nothing the tail still holds. */
 export type TurnBy = { kind: "user" } | { kind: "routine"; id: string } | { kind: "agent"; id: string } | { kind: "unknown" };
-export interface TurnRun { ts: string; run: string | null; host: string | null; status: string; usd: number | null; error: string | null; by: TurnBy }
+/** A turn's end as its thread says: never its spend, which on Codex the agent could write (the panel's spend is `aos agent
+ *  list --json`'s, from runs.jsonl, Task 13 F3). */
+export interface TurnRun { ts: string; run: string | null; host: string | null; status: string; error: string | null; by: TurnBy }
 
 /** Who sent an input row. */
 function byOf(r: ThreadRow | undefined): TurnBy {
@@ -229,7 +238,7 @@ function byOf(r: ThreadRow | undefined): TurnBy {
   return { kind: "unknown" };
 }
 
-/** Each turn's end in `rows`, newest first: its spend, host and status, and what started it (its start row's input). */
+/** Each turn's end in `rows`, newest first: its host and status, and what started it (its start row's input). */
 export function turnRuns(rows: readonly ThreadRow[]): TurnRun[] {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const starts = new Map<string, ThreadRow>();
@@ -239,7 +248,7 @@ export function turnRuns(rows: readonly ThreadRow[]): TurnRun[] {
     if (r.kind !== "run" || r.phase !== "end") continue;
     const start = r.run ? starts.get(r.run) : undefined;
     out.push({
-      ts: r.ts, run: r.run ?? null, host: r.host ?? null, status: r.status ?? "?", usd: typeof r.usd === "number" ? r.usd : null, error: r.error ?? null,
+      ts: r.ts, run: r.run ?? null, host: r.host ?? null, status: r.status ?? "?", error: r.error ?? null,
       by: byOf(start?.input ? byId.get(start.input) : undefined),
     });
   }

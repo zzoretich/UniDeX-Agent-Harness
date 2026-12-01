@@ -1333,6 +1333,28 @@ test('send refuses a missing agent (exit 1) and a malformed call (exit 2); list 
   ]);
 });
 
+// Task 13 F3: the panel's spend is the runtime's, from runs.jsonl (outside the vault, where no turn writes), never the
+// thread an agent on Codex can write: list --json carries each agent's last 7 days, end rows only; no file reads 0 / 0.
+test('list --json carries each agent\'s last 7 days from its runs.jsonl: the end rows\' usd summed and counted', async () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
+  fs.mkdirSync(w.ctl('assistant'), { recursive: true });
+  fs.mkdirSync(w.ctl('researcher'), { recursive: true });
+  const ago = (days) => new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+  const row = (o) => JSON.stringify({ schema: 1, run: 'run_x', agent: 'assistant', host: 'claude', model: null, session: null, error: null, ms: 1000, ...o });
+  fs.writeFileSync(path.join(w.ctl('assistant'), 'runs.jsonl'), [
+    row({ ts: ago(1), usd: 0.25, status: 'ok' }),
+    row({ ts: ago(6.5), usd: 0.5, status: 'failed', error: 'the host exited 1' }),
+    row({ ts: ago(8), usd: 9, status: 'ok' }),
+    JSON.stringify({ schema: 1, ts: ago(1), kind: 'worker-error', agent: 'assistant', run: null, error: 'boom' }),
+    '{"schema":1,"ts":"torn',
+  ].join('\n'));
+  const listed = JSON.parse((await cli(w, ['list', '--json'])).out).agents;
+  const pick = (id) => { const a = listed.find((x) => x.id === id); return [a.weekUsd, a.weekRuns]; };
+  assert.deepEqual(pick('assistant'), [0.75, 2], 'the two end rows inside 7 days; not the older one, the worker error or the torn line');
+  assert.deepEqual(pick('researcher'), [0, 0], 'no runs.jsonl: nothing spent');
+  assert.deepEqual(AR.weekSpend(w.ctl('assistant'), Date.now() + 2 * 24 * 3600 * 1000), { usd: 0.25, runs: 1 }, 'the window moves with the clock');
+});
+
 test('new writes the agent file on the picked host, seats it in the Chief of Staff\'s team, refuses headless and a taken id', async () => {
   const w = world({ agents: { assistant: 'claude' } });
   chiefTeam(w);
@@ -1435,7 +1457,9 @@ test('set stores workdirs; a path with .. or outside the vault is refused', asyn
     'brain/memory/feedback', 'persona/assistant/duties', 'persona/assistant/IDENTITY.md', 'persona/teams/dev', 'persona/teams', 'CLAUDE.md',
     // the runtime's own: a team's dispatch markers, every agent's chat (its own included), the group chats (fix round 1, R1)
     'persona/teams/dev/running', 'Persona/Teams/dev/running', 'persona/agents', 'persona/agents/persona', 'persona/agents/researcher', 'persona/agents/assistant',
-    'persona/agents/assistant/notes', 'persona/groups', 'persona/groups/g']) {
+    'persona/agents/assistant/notes', 'persona/groups', 'persona/groups/g',
+    // what feeds every session: the bootstrap and the runtime's caches (agents.json's commands), the memories (Task 13 F2)
+    'brain/_index', 'brain/_index/x', 'brain/memory', 'brain/memory/user', 'Brain/_Index']) {
     r = await cli(w, ['set', 'assistant', '--workdirs', `notes/ok,${bad}`]);
     assert.equal(r.code, 1, bad);
     assert.ok(r.err.includes(bad), `${bad}: the refusal names it (${r.err})`);

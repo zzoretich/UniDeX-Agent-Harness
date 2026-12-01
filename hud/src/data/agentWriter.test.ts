@@ -116,12 +116,20 @@ test("the runner drives the real agent.js: list --json reads into the list's liv
   fs.mkdirSync(ctl, { recursive: true });
   fs.writeFileSync(path.join(ctl, "state.json"), JSON.stringify({ schema: 1, sessions: { direct: { host: "claude", id: "s_a1" } }, queue: [{ kind: "user", from: "user", row: "r_a9" }], held: null }));
   fs.writeFileSync(path.join(ctl, "agent.json"), JSON.stringify({ schema: 1, workdirs: ["notes"] }));
+  // Its last 7 days of turns come from runs.jsonl, beside agent.json (Task 13 F3): one end row today, one long ago.
+  fs.writeFileSync(path.join(ctl, "runs.jsonl"), [
+    JSON.stringify({ schema: 1, ts: new Date().toISOString(), run: "run_1", agent: "assistant", host: "claude", usd: 0.3, status: "ok" }),
+    JSON.stringify({ schema: 1, ts: "2020-01-01T00:00:00.000Z", run: "run_0", agent: "assistant", host: "claude", usd: 5, status: "ok" }),
+  ].join("\n") + "\n");
   const runner = agentRunner({ node: process.execPath, vault, configDir, cli: path.join(REPO, AGENT_CLI), env: { CLAUDE_CONFIG_DIR: path.join(base, "claude"), CODEX_HOME: path.join(base, "codex") } });
   const r = await runner.json<unknown>(LIST_ARGS);
   assert.equal(r.code, 0, r.stderr);
   const live = parseLive(r.json);
   assert.deepEqual([...live.keys()], ["assistant", "dev-lead", "gone", "persona", "researcher"]);
-  assert.deepEqual(live.get("assistant"), { id: "assistant", running: false, run: null, held: false, queued: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" } });
+  assert.deepEqual(live.get("assistant"), {
+    id: "assistant", running: false, run: null, held: false, queued: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
+    weekUsd: 0.3, weekRuns: 1,
+  });
   assert.deepEqual(live.get("dev-lead")?.last, { id: "r_d1", kind: "team", ts: "2026-11-27T14:30:00.000Z" });
   assert.equal(live.get("gone")?.sessionHost, null);
 });

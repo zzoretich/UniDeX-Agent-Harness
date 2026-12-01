@@ -33,8 +33,10 @@ const CAN_SHARE = new Set(["universal", "pending", "excluded"]);
 const RUNS_SHOWN = 10;
 const PICK: PickClasses = { pick: "aos-aw-pick", label: "aos-aw-picklabel", note: "aos-aw-picknote" };
 
-/** The panel's place the tab keeps between redraws: the folder picked in Working folders, per agent, until it is set. */
-export interface PanelUi { workdirPick: Map<string, string> }
+/** The panel's place the tab keeps between redraws, per agent: the folder picked in Working folders until it is set, and
+ *  the list a set just wrote, held (Task 13 F1) until a live read that started after it is in: every later set builds on
+ *  it, never on an older `aos agent list --json`. `mark` is the tab's count of live reads started when the set finished. */
+export interface PanelUi { workdirPick: Map<string, string>; workdirHold: Map<string, { list: string[]; mark: number }> }
 
 /** What the tab hands the panel: the agent, what is known of it, and how to ask for a change. */
 export interface PanelCtx {
@@ -51,6 +53,12 @@ export interface PanelCtx {
   live: AgentLive | null;
   /** Its working folders as `aos agent list --json` reports them; null until it has answered. */
   workdirs: string[] | null;
+  /** Of the live reads (`aos agent list --json`), the number of the newest one in, counted as they start; and the count
+   *  started so far, asked when a set finishes. A held list stands while `liveSeen` is not past its mark (F1). */
+  liveSeen: number;
+  liveMark(): number;
+  /** Its last 7 days of turns from runs.jsonl (`aos agent list --json` weekUsd, weekRuns); null until it has answered. */
+  spend: { usd: number; runs: number } | null;
   personaOff: boolean;
   /** Its thread's rows as ChatTails last read them (its turns' ends and their spend). */
   rows: readonly ThreadRow[];
@@ -131,6 +139,8 @@ function button(parent: HTMLElement, text: string, cls: string, title: string, g
 }
 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** A spend as the chat's figures show one: $0, else dollars and cents. */
+const usdCents = (n: number): string => (Math.round(n * 100) === 0 ? "$0" : `$${(Math.round(n * 100) / 100).toFixed(2)}`);
 
 // ── Settings (D15: today's profile) ──
 
@@ -583,11 +593,18 @@ function workdirs(host: HTMLElement, ctx: PanelCtx): void {
   });
   const key = `workdirs:${ctx.id}`;
   const busy = ctx.busy(key);
-  const cur = ctx.workdirs;
-  const set = (list: readonly string[]): Promise<boolean> => {
+  // The list a set just wrote stands until a live read that started after it is in (F1): a second Add or Remove in
+  // between builds on it, never on the older list, so it cannot drop a folder just added or bring back one removed.
+  const held = ctx.ui.workdirHold.get(ctx.id);
+  if (held && ctx.liveSeen > held.mark) ctx.ui.workdirHold.delete(ctx.id);
+  const cur = ctx.ui.workdirHold.get(ctx.id)?.list ?? ctx.workdirs;
+  /** One `aos agent set`; on success (heard before the tab draws again) its list is held, and `after` runs. */
+  const set = (list: readonly string[], after?: () => void): void => {
     let args: string[];
-    try { args = setWorkdirsArgs(ctx.id, list); } catch (e) { ctx.fail(key, e instanceof Error ? e.message : String(e)); return Promise.resolve(false); }
-    return ctx.run(key, args);
+    try { args = setWorkdirsArgs(ctx.id, list); } catch (e) { ctx.fail(key, e instanceof Error ? e.message : String(e)); return; }
+    const value = args[args.length - 1];
+    const sent = value ? value.split(",") : [];
+    void ctx.run(key, args, { onDone: (ok) => { if (!ok) return; ctx.ui.workdirHold.set(ctx.id, { list: sent, mark: ctx.liveMark() }); after?.(); } });
   };
   if (cur === null) sec.createDiv({ cls: "aos-ag-pempty", text: "Reading its working folders…" });
   else if (!cur.length) sec.createDiv({ cls: "aos-ag-pempty", text: "None yet: it writes only its chat folder." });
@@ -595,7 +612,7 @@ function workdirs(host: HTMLElement, ctx: PanelCtx): void {
     for (const f of cur) {
       const row = sec.createDiv({ cls: "aos-ag-workdir" });
       row.createEl("code", { cls: "aos-ag-workdirname", text: f });
-      const rm = button(row, "Remove", "aos-ag-workdirrm", `Its turns stop writing ${f}`, () => void set(cur.filter((x) => x !== f)));
+      const rm = button(row, "Remove", "aos-ag-workdirrm", `Its turns stop writing ${f}`, () => set(cur.filter((x) => x !== f)));
       rm.setAttr("data-focus", `workdirs:${ctx.id}:rm:${f}`);
       rm.disabled = busy;
     }
@@ -620,7 +637,7 @@ function workdirs(host: HTMLElement, ctx: PanelCtx): void {
     add.addEventListener("click", () => {
       const f = sel.value;
       if (!f || cur === null || add.disabled) return;
-      void set([...cur, f]).then((ok) => { if (ok) ctx.ui.workdirPick.delete(ctx.id); });
+      set([...cur, f], () => ctx.ui.workdirPick.delete(ctx.id));
     });
   }
   errorLine(sec, ctx.error(key));
@@ -655,22 +672,30 @@ function routines(host: HTMLElement, ctx: PanelCtx): void {
   runsBlock(sec, ctx);
 }
 
-/** A turn's line: what started it, how it ended, its host and its spend. */
+/** A turn's line: what started it, how it ended, its host. Never its spend: a thread row's usd is the agent's to write on
+ *  Codex, so the spend is the runtime's week figure above the list (F3). */
 function turnText(ctx: PanelCtx, t: TurnRun): string {
   const by = t.by.kind === "user" ? "You" : t.by.kind === "routine" ? `Routine ${t.by.id}` : t.by.kind === "agent" ? `${ctx.name(t.by.id)} asked` : "A turn";
   const stopped = t.status === "killed" && /^stopped\b/.test(t.error ?? "");
   const how = t.status === "failed" ? `failed${t.error ? `: ${t.error}` : ""}` : stopped ? "stopped" : t.status === "killed" ? "cut short" : t.status;
-  return [by, how, t.host ?? "", t.usd != null ? usd(t.usd) : ""].filter(Boolean).join(" · ");
+  return [by, how, t.host ?? ""].filter(Boolean).join(" · ");
 }
 
-/** RUNS: its last turns (its thread's run ends) and its seats' team runs, newest first, with their spend, and a link to Runs. */
+/** RUNS: its spend this week (its runs.jsonl, as `aos agent list --json` reports it, F3) and its seats' this week; its last
+ *  turns (its thread's run ends) and its seats' team runs, newest first; and a link to Runs. */
 function runsBlock(root: HTMLElement, ctx: PanelCtx): void {
   const sec = block(root, "runs", "RUNS");
   const turns = turnRuns(ctx.rows);
   const seated = seatsOf(ctx.teams, ctx.id).length > 0;
   const team = seated ? agentRuns(ctx.teams, ctx.id, ctx.now) : { runs: [], weekUsd: 0 };
   const line = sec.createDiv({ cls: "aos-aw-runsline" });
-  if (turns.length) line.createSpan({ cls: "aos-ag-turnusd", text: `${usd(turns.reduce((n, t) => n + (t.usd ?? 0), 0))} over its last ${plural(turns.length, "turn")}` });
+  const sp = ctx.spend;
+  if (sp) {
+    line.createSpan({
+      cls: "aos-ag-turnusd", text: `${usdCents(sp.usd)} this week`,
+      attr: { title: `${plural(sp.runs, "turn")} in the last 7 days, from its run log (runs.jsonl), routines' turns included` },
+    });
+  }
   if (seated) line.createSpan({ cls: "aos-aw-weekusd", text: `${usd(team.weekUsd)} this week in teams` });
   link(line, "Runs →", "Open the Runs tab", () => ctx.openTab("runs"), "aos-aw-runslink");
   const rows = [

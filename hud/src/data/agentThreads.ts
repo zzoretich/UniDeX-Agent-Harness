@@ -233,10 +233,12 @@ export function statusOf(tail: readonly ThreadRow[], running: boolean, cards: nu
 // ── aos agent list --json ──
 
 /** One agent's live state (lib/agent-run.js listThreads): its turn running, its session held in Code (D29), inputs
- *  queued, its working folders, its session's host and its last row. */
+ *  queued, its working folders, its session's host, its last row, and its last 7 days of turns from runs.jsonl (weekSpend:
+ *  their usd summed and their count), which no turn can write. */
 export interface AgentLive {
   id: string; running: boolean; run: string | null; held: boolean; queued: number; workdirs: string[];
   sessionHost: AgentHost | null; last: { id: string; kind: string; ts: string } | null;
+  weekUsd: number; weekRuns: number;
 }
 
 /** `aos agent list --json` by agent id; anything else is no live state. */
@@ -255,6 +257,8 @@ export function parseLive(raw: unknown): Map<string, AgentLive> {
       workdirs: Array.isArray(a.workdirs) ? a.workdirs.filter((w): w is string => typeof w === "string") : [],
       sessionHost: a.sessionHost === "claude" || a.sessionHost === "codex" ? a.sessionHost : null,
       last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
+      weekUsd: typeof a.weekUsd === "number" && Number.isFinite(a.weekUsd) && a.weekUsd >= 0 ? a.weekUsd : 0,
+      weekRuns: typeof a.weekRuns === "number" && Number.isInteger(a.weekRuns) && a.weekRuns > 0 ? a.weekRuns : 0,
     });
   }
   return out;
