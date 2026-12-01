@@ -176,3 +176,14 @@ test("duty-guard's snapshot dir is unchanged", () => {
   const G = require('../persona/duty-guard.js');
   assert.equal(G.guardDir('x', G.configHome(env(cfg))), path.join(path.resolve(cfg), 'agenticos-duty-guard', 'x'));
 });
+
+test('readRows last: a torn last line does not use up one of the rows asked for', () => {
+  const d = path.join(tmp(), 't');
+  fs.mkdirSync(d, { recursive: true });
+  const good = [1, 2, 3, 4].map((n) => JSON.stringify({ schema: 1, id: `r_${n}`, kind: 'text', n }));
+  fs.writeFileSync(path.join(d, 'thread.jsonl'), good.join('\n') + '\n{"kind":"text"');
+  const one = T.readRows(d, { last: 1 });
+  assert.deepEqual(one.rows.map((r) => r.n), [4]);
+  assert.equal(one.torn, 1);
+  assert.deepEqual(T.readRows(d, { last: 3 }).rows.map((r) => r.n), [2, 3, 4]);
+});
