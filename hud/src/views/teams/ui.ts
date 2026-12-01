@@ -1,4 +1,4 @@
-// ui.ts — what the team panes share (teams/BoardPane, teams/InteractPane, workspace/*): the context the tab hands each
+// ui.ts — what the team panes share (teams/BoardPane, teams/InteractPane, agents/Panel): the context the tab hands each
 // pane, and small render helpers. Kept apart from the tab (AgentsTab.ts) so the panes never import it (a cycle esbuild
 // would resolve at runtime, by luck).
 import type { App } from "obsidian";

@@ -77,8 +77,8 @@ function who(ctx: ChatCtx, from: string): string {
   return ctx.name(agentOf(from));
 }
 
-/** Why Open in Code cannot run now, or null. */
-function openWhy(ctx: ChatCtx): string | null {
+/** Why Open in Code cannot run now, or null (the side panel's Open in Code asks the same). */
+export function openWhy(ctx: Pick<ChatCtx, "id" | "live" | "hosts" | "personaOff">): string | null {
   const l = ctx.live;
   if (ctx.id === PERSONA_ID && ctx.personaOff) return "The Chief of Staff is off";
   if (!l?.sessionHost) return "Open in Code needs its session: send it a message first";

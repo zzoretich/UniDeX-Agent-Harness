@@ -456,6 +456,30 @@ test("the composer runs send; with the agent's host off it is disabled and says 
   assert.match(capped.one("aos-ag-composenote").text, /conversation is on Claude Code/);
 });
 
+test("the composer keeps keyboard focus after a send: busy, the box is read-only (never disabled), and Send's click focuses it", async () => {
+  // The tab puts the caret back on a redraw only into a box that is not disabled (AgentsTab render): while the send runs
+  // the box stays enabled and read-only, so the redraws during and after it keep the keyboard there.
+  const { ctx, calls } = await harness("assistant", { draft: "Archive the rest too" });
+  const busy = draw({ ...ctx, busy: (k) => k === "send:assistant" });
+  const box = busy.one("aos-ag-msgbox") as El & { readOnly?: boolean };
+  assert.equal(box.disabled, false);
+  assert.equal(box.readOnly, true);
+  assert.equal(busy.one("aos-ag-send").text, "Sending…");
+  assert.equal(busy.one("aos-ag-send").disabled, true);
+  // A send started from the Send button leaves the keyboard in the box, where the next message is typed.
+  const main = draw(ctx);
+  const b = main.one("aos-ag-msgbox");
+  assert.equal(b.focused, false);
+  main.all().find((e) => e.tag === "form")!.fire("submit");
+  await calls.next;
+  assert.equal(b.focused, true);
+  assert.deepEqual(calls.runs.map((r) => r.args), [["send", "assistant", "--", "Archive the rest too"]]);
+  // Off, the box is disabled as before (it takes nothing).
+  assert.equal(draw({ ...ctx, hosts: [] }).one("aos-ag-msgbox").disabled, true);
+  const src = fs.readFileSync(path.join(__dirname, "..", "AgentsTab.ts"), "utf8");
+  assert.match(src, /if \(box && !box\.disabled\) \{ box\.focus\(/, "the tab restores the caret into an enabled box");
+});
+
 test("Open in Code runs attach through runInTerm", async () => {
   const live = (o: Record<string, unknown>) => parseLive({ schema: 1, agents: [{ id: "assistant", running: false, held: false, queued: 0, workdirs: [], sessionHost: "claude", last: null, ...o }] }).get("assistant")!;
   const { ctx, calls } = await harness("assistant", { live: live({}), hostEnv: { claude: "CLAUDE_CONFIG_DIR='/tmp/cfg' ", codex: "" } });

@@ -1,4 +1,4 @@
-import { Component, MarkdownRenderer, Notice } from "obsidian";
+import { Component, MarkdownRenderer, Notice, TFile } from "obsidian";
 import type { TAbstractFile } from "obsidian";
 import * as path from "path";
 import type AgenticOSPlugin from "../../main";
@@ -7,16 +7,23 @@ import { ConfirmModal } from "../ui/ConfirmModal";
 import { NewTeamModal } from "../ui/NewTeamModal";
 import { PERSONA_IDENTITY_PATH, readAgenticosJson, sessionHosts, SessionHost, claudeConfigDir as envClaudeConfigDir } from "../data/aosConfig";
 import { AgentsCache, AGENTS_PATH, emptyAgents, readAgents, agentsStale } from "../data/agents";
+import type { AgentRow } from "../data/agents";
 import { AOS_CLI, failureText } from "../data/aosRun";
 import { Team, TEAMS_DIR, readTeams, diskAdapter, touchesTeams, teamCommand, envPrefix } from "../data/teams";
 import { TeamRunner, teamRunner, teamFailure, presetsOf, Presets, ListJson, LIST_ARGS as TEAM_LIST_ARGS } from "../data/teamWriter";
 import { AgentRunner, agentRunner, agentFailure, LIST_ARGS as AGENT_LIST_ARGS } from "../data/agentWriter";
 import { AgentLive, ListModel, ListRow, PERSONA_ID, PersonaState, gatesFor, listModel, parseLive, readPersona } from "../data/agentThreads";
+import { PanelData, readPanel, vaultFolders, walkable } from "../data/agentPanel";
 import { agentsBadge } from "../data/badges";
-import { env } from "../host";
+import { ROUTINES_DIR, ROUTINES_STATE_PATH } from "../data/routines";
+import { TODO_PATH } from "../data/todos";
+import { NOTIFICATIONS_DIR } from "../data/notifications";
+import { env, fs as hostFs, shell } from "../host";
 import { TeamsCtx, TeamsUiState, Confirm } from "./teams/ui";
 import { AgentsCtx, ListFilter, findRow, linkTarget, renderList, teamFold } from "./agents/List";
-import { ChatCtx, renderChat } from "./agents/Chat";
+import { ChatCtx, openWhy, renderChat } from "./agents/Chat";
+import { openInCode } from "./agents/Cards";
+import { PanelCtx, PanelUi, renderPanel } from "./agents/Panel";
 
 /** While the tab is showing it re-reads every TICK_MS (ages move on) and asks `aos team list` to sweep killed runs once
  *  SWEEP_EVERY_MS has passed: a dispatcher that died silently is recorded within a minute. */
@@ -36,12 +43,22 @@ const NEW_KEY = "new";
 const PERSONA_DISABLED = "persona/DISABLED";
 /** How near its end the chat counts as read to the end, where a new row keeps it there. */
 const AT_END_PX = 48;
+/** What a plugin agent's panel is handed: it draws its Settings only. */
+const NO_PANEL: PanelData = { routines: [], todos: [], pages: [], file: null, memory: { path: "", exists: false } };
+/** The vault's folders (the side panel's working-folder picker) are walked again at most this often. */
+const FOLDERS_EVERY_MS = 60_000;
+/** Files the side panel shows (agents-chat D13, §4.7): the to-dos, the routines and their state, the notifications. A
+ *  chat folder's own files (MEMORY.md) are the view's to hear (ChatTails), and the panel checks those when it draws. */
+const touchesPanel = (p: string): boolean => p === TODO_PATH || p === ROUTINES_STATE_PATH || p === ROUTINES_DIR || p.startsWith(`${ROUTINES_DIR}/`)
+  || p === NOTIFICATIONS_DIR || p.startsWith(`${NOTIFICATIONS_DIR}/`);
 
 /**
  * AGENTS (spec 2026-11-29-agents-chat D1-D5, D16, D17, §4.7) — a chat panel for your agents, the Chief of Staff on top, in
  * place of the Agent Workspace console. Left, the list (agents/List.ts over data/agentThreads.ts listModel): the hero card,
  * the chips, AGENTS, GROUPS, the other teams folded, the plugin agents; beside it the selected agent's chat
- * (agents/Chat.ts: its rows, cards, the gates drawn in it and the composer). It reads the teams, brain/_index/agents.json
+ * (agents/Chat.ts: its rows, cards, the gates drawn in it and the composer), and on the right its side panel (agents/
+ * Panel.ts, foldable, D3, D15: settings, a lead's team, working folders, routines and runs, memory, connectors, open work
+ * and pages, read for the agent shown, agentPanel.ts readPanel). It reads the teams, brain/_index/agents.json
  * and the persona's files itself; every chat's tail comes from WorkbenchView's one ChatTails, which the view reads when a
  * chat file changes and this tab only listens to (a hidden tab draws nothing). It asks `aos agent list --json` who is
  * running and writes only through the runtime (`aos agent`, `aos team`), whose file events re-render it; a periodic
@@ -97,7 +114,15 @@ export class AgentsTab {
   /** The gate cards' place (teams/ui TeamsUiState): the budget picked on each. */
   private ui: TeamsUiState = {
     team: null, view: "items", gateUsd: new Map(), budgetUsd: new Map(), openItem: null, showDone: new Set(), channelItem: null, drafts: new Map(), addPick: new Map(),
+    seatPick: new Map(),
   };
+  /** The side panel shown (D3: foldable), its place between redraws, and its reads for the agent shown: read again after
+   *  each full read (panelGen), never on a redraw a chat row causes. */
+  private panelOpen = true;
+  private panelUi: PanelUi = { workdirPick: new Map() };
+  private panelGen = 0;
+  private panelRead: { id: string; gen: number; data: PanelData } | null = null;
+  private folders: { root: string; at: number; list: string[] } | null = null;
   /** The model the last render drew, for the links a card or a gate follows. */
   private model: ListModel | null = null;
   /** The Markdown renderer's lifetime for agents' replies. */
@@ -110,7 +135,7 @@ export class AgentsTab {
     if (!this.listenersRegistered) {
       this.listenersRegistered = true;
       // A chat's file is the view's to read (WorkbenchView.agentChats): this tab hears it through onChats.
-      const hit = (p: string) => touchesTeams(p) || p === AGENTS_PATH || p === PERSONA_IDENTITY_PATH || p === PERSONA_DISABLED;
+      const hit = (p: string) => touchesTeams(p) || p === AGENTS_PATH || p === PERSONA_IDENTITY_PATH || p === PERSONA_DISABLED || touchesPanel(p);
       // A hidden tab reads nothing: WorkbenchView recounts the badge for these files, and setTab reads it when shown.
       const watch = (f: TAbstractFile, oldPath?: string) => {
         if (!this.wb.isTabActive(TAB)) return;
@@ -181,6 +206,7 @@ export class AgentsTab {
     this.agents = readAgents(vault);
     this.hosts = sessionHosts(readAgenticosJson(this.plugin.claudeConfigDir()));
     this.persona = readPersona(vault);
+    this.panelGen++;
     // The chats as they are now: one stat each for those already read (ChatTails), nothing for the rows already in.
     this.quiet = true;
     try { this.wb.agentChats.read(); } finally { this.quiet = false; }
@@ -206,6 +232,13 @@ export class AgentsTab {
   }
   private teamCli(): TeamRunner { return teamRunner(this.runEnv()); }
   private agentCli(): AgentRunner { return agentRunner(this.runEnv()); }
+
+  /** `aos agents <args>` (sync, and the panel's share / unshare) against this tab's vault and config folder. */
+  private agentsCli(args: string[]): void {
+    this.plugin.runBrainScript(AOS_CLI, ["agents", ...args], () => this.schedule(), {
+      env: { AOS_VAULT: this.plugin.vaultRoot(), AOS_CONFIG: path.join(this.plugin.claudeConfigDir(), "agenticos.json"), CLAUDE_CONFIG_DIR: this.plugin.claudeConfigDir() },
+    });
+  }
 
   /** `aos agents sync` against this tab's vault and config folder. */
   private syncAgents(): void {
@@ -318,6 +351,37 @@ export class AgentsTab {
     if (!this.wb.runInTerm(cmd, { host: host ?? "shell", origin: "Agents" })) this.noTerminal(cmd);
   }
 
+  /** A vault-relative file of the tab's vault: in Obsidian when that is the open vault, else with the system's app. */
+  private openFile(p: string): void {
+    const base = (this.plugin.app.vault.adapter as unknown as { getBasePath?: () => string }).getBasePath?.();
+    const f = base && path.resolve(base) === path.resolve(this.plugin.vaultRoot()) ? this.plugin.app.vault.getAbstractFileByPath(p) : null;
+    if (f instanceof TFile) { void this.plugin.app.workspace.getLeaf("tab").openFile(f); return; }
+    const abs = path.join(this.plugin.vaultRoot(), p);
+    try {
+      void shell.openPath(abs).then((err: string) => { if (err) new Notice(`Cannot open ${abs}: ${err}`); });
+    } catch { new Notice(`Cannot open ${abs}`); }
+  }
+
+  /** The vault's folders for the panel's picker, walked again at most every FOLDERS_EVERY_MS (or for another vault). */
+  private vaultFolderList(): string[] {
+    const root = this.plugin.vaultRoot();
+    const f = this.folders;
+    if (f && f.root === root && Date.now() - f.at < FOLDERS_EVERY_MS) return f.list;
+    const list = vaultFolders(hostFs, root, { descend: walkable });
+    this.folders = { root, at: Date.now(), list };
+    return list;
+  }
+
+  /** The panel's reads for agent `id`, once per full read (a chat row's redraw reuses them); whether its MEMORY.md is there
+   *  (a file of its chat folder, which the view hears) is looked at on every draw, one stat. */
+  private panelData(id: string, agent: AgentRow | null): PanelData {
+    const p = this.panelRead;
+    const data = p && p.id === id && p.gen === this.panelGen ? p.data : readPanel(hostFs, this.plugin.vaultRoot(), id, agent, new Date());
+    this.panelRead = { id, gen: this.panelGen, data };
+    const mem = data.memory.path;
+    return { ...data, memory: { path: mem, exists: hostFs.existsSync(path.join(this.plugin.vaultRoot(), mem)) } };
+  }
+
   /** + New team (agent-workspace D14), one `aos team new` through act: the new team shows open under its name. */
   private newTeam(): void {
     new NewTeamModal(this.plugin.app, {
@@ -367,9 +431,15 @@ export class AgentsTab {
       act: (k, args, confirm) => this.act(k, args, confirm),
       term: (cmd, host) => this.term(cmd, host),
       render: () => this.render(),
-      // A gate card's item id: the team's lead, whose panel holds its items (D16).
-      select: (id) => { const m = this.model; const t = m ? linkTarget(m, { node: `team:${id}`, pane: null }) : null; if (t?.key) { for (const f of t.open) this.open.add(f); this.select(t.key); } },
-      openFile: () => { /* the gate card opens no file */ },
+      // A team's link (a gate card's item id, a seat's team, an item's posts): the team's lead, whose panel holds its items
+      // and channel (D16), with the item named open there.
+      select: (id, _view, item) => {
+        if (item !== undefined) this.ui.openItem = item;
+        const m = this.model;
+        const t = m ? linkTarget(m, { node: `team:${id}`, pane: null }) : null;
+        if (t?.key) { for (const f of t.open) this.open.add(f); this.panelOpen = true; this.select(t.key); } else this.render();
+      },
+      openFile: (p) => this.openFile(p),
     };
   }
 
@@ -406,6 +476,39 @@ export class AgentsTab {
     };
   }
 
+  /** What the side panel of row `r` is handed. */
+  private panelCtx(m: ListModel, r: ListRow): PanelCtx {
+    const id = r.id;
+    const agent = this.agents.agents.find((a) => a.id === id) ?? null;
+    const live = this.live?.get(id) ?? null;
+    const hostEnv = this.hostEnv();
+    const term = (cmd: string, host?: SessionHost) => this.term(cmd, host);
+    return {
+      id, row: r, agent, agents: this.agents, teams: this.teams, hosts: this.hosts, live,
+      // `aos agent list --json` lists every agent with a chat or control folder: one it does not list has no folders yet.
+      workdirs: this.live ? live?.workdirs ?? [] : null,
+      // A plugin agent's panel is its Settings only: nothing else is read for it.
+      personaOff: m.hero.off, rows: this.wb.agentChats.rows(id), data: r.readOnly ? NO_PANEL : this.panelData(id, agent),
+      folders: r.readOnly || r.noAgent || id === PERSONA_ID ? [] : this.vaultFolderList(), now: new Date(), ui: this.panelUi,
+      openWhy: openWhy({ id, live, hosts: this.hosts, personaOff: m.hero.off }),
+      name: (a) => (a === PERSONA_ID ? m.hero.name : findRow(m, a)?.name ?? a),
+      ctxFor: (t) => this.teamsCtx(t),
+      busy: (k) => this.busyKeys.has(k), error: (k) => this.errors.get(k) ?? null,
+      run: (k, args, o) => this.agentAct(k, args, o),
+      fail: (k, text) => { this.errors.set(k, text); this.render(); },
+      share: (a, on) => this.agentsCli([on ? "include" : "exclude", a.id]),
+      start: (cmd, host) => term(`${hostEnv[host]}${cmd}`, host),
+      openCode: () => {
+        const h = live?.sessionHost;
+        if (h) openInCode({ id, vault: this.plugin.vaultRoot(), node: this.plugin.nodeBin(), hostEnv, term, fail: (k, text) => { this.errors.set(k, text); this.render(); } }, h, `attach:${id}`);
+      },
+      openFile: (p) => this.openFile(p),
+      openPath: (p) => shell.openPath(p),
+      openTab: (tab) => this.wb.setTab(tab),
+      render: () => this.render(),
+    };
+  }
+
   // ── render ──
 
   private render(): void {
@@ -426,6 +529,15 @@ export class AgentsTab {
     const chatWas = oldMain && oldLog ? { key: oldMain.getAttribute("data-key"), top: oldLog.scrollTop, atEnd: oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < AT_END_PX } : null;
     const typing = oldMain && active instanceof HTMLTextAreaElement && active.classList.contains("aos-ag-msgbox") && oldMain.contains(active)
       ? { start: active.selectionStart, end: active.selectionEnd } : null;
+    // The side panel keeps where it was scrolled to and the control that had the keyboard (by its data-focus), for the
+    // same agent; the channel's box keeps its caret.
+    const oldPanel = host.querySelector<HTMLElement>(".aos-ag-panelbody");
+    const toggleFocused = active instanceof HTMLElement && active.classList.contains("aos-ag-paneltoggle") && host.contains(active);
+    const panelWas = oldPanel ? {
+      key: oldPanel.getAttribute("data-key"), top: oldPanel.scrollTop,
+      focus: active instanceof HTMLElement && oldPanel.contains(active) ? active.closest("[data-focus]")?.getAttribute("data-focus") ?? null : null,
+      box: active instanceof HTMLTextAreaElement && oldPanel.contains(active) ? { team: active.closest("[data-team]")?.getAttribute("data-team") ?? null, start: active.selectionStart, end: active.selectionEnd } : null,
+    } : null;
     host.empty();
     this.listHost = null;
 
@@ -442,6 +554,7 @@ export class AgentsTab {
     renderList(list, this.ctx(m));
     const main = body.createEl("section", { cls: "aos-ag-main", attr: { "data-key": this.selected } });
     this.renderMain(main, m);
+    const panel = this.renderSide(body, m);
 
     list.scrollTop = top;
     if (focus?.key) Array.from(list.querySelectorAll<HTMLElement>("[data-walk]")).find((e) => e.getAttribute("data-key") === focus.key)?.focus({ preventScroll: true });
@@ -459,6 +572,39 @@ export class AgentsTab {
       const box = main.querySelector<HTMLTextAreaElement>("textarea.aos-ag-msgbox");
       if (box && !box.disabled) { box.focus({ preventScroll: true }); box.setSelectionRange(typing.start, typing.end); }
     }
+    if (toggleFocused) host.querySelector<HTMLElement>(".aos-ag-paneltoggle")?.focus({ preventScroll: true });
+    if (panel && panelWas && panelWas.key === this.selected) {
+      panel.scrollTop = panelWas.top;
+      // A control is matched by comparing attributes, never put in a selector: a data-focus can hold a folder's name.
+      const f = panelWas.focus;
+      const b = panelWas.box;
+      const el = f ? Array.from(panel.querySelectorAll<HTMLElement>("[data-focus]")).find((e) => e.getAttribute("data-focus") === f) : null;
+      if (el && !(el as HTMLButtonElement).disabled) el.focus({ preventScroll: true });
+      else if (b) {
+        const box = Array.from(panel.querySelectorAll<HTMLTextAreaElement>("textarea")).find((e) => e.closest("[data-team]")?.getAttribute("data-team") === b.team);
+        if (box && !box.disabled) { box.focus({ preventScroll: true }); box.setSelectionRange(b.start, b.end); }
+      }
+    }
+  }
+
+  /** The side panel (D3, D15), foldable: an agent's or a plugin agent's, none for a group (PR 4). Returns its body. */
+  private renderSide(body: HTMLElement, m: ListModel): HTMLElement | null {
+    const r = findRow(m, this.selected);
+    if (!r || m.groups.includes(r)) return null;
+    const side = body.createEl("aside", {
+      cls: `aos-ag-panel${this.panelOpen ? "" : " is-folded"}`,
+      attr: { "aria-label": `${r.name}: settings, work and pages`, "data-tour": "agents-panel" },
+    });
+    const head = side.createDiv({ cls: "aos-ag-panelhead" });
+    const tog = head.createEl("button", {
+      cls: "aos-ag-btn aos-ag-paneltoggle", text: this.panelOpen ? "Hide panel" : "Panel",
+      attr: { type: "button", "aria-expanded": String(this.panelOpen), title: this.panelOpen ? "Fold the side panel away" : `Show ${r.name}'s settings, routines, memory and work` },
+    });
+    tog.addEventListener("click", () => { this.panelOpen = !this.panelOpen; this.render(); });
+    if (!this.panelOpen) return null;
+    const inner = side.createDiv({ cls: "aos-ag-panelbody", attr: { "data-key": this.selected } });
+    renderPanel(inner, this.panelCtx(m, r));
+    return inner;
   }
 
   /** What is wrong, above the panes: a team folder that could not be read, the runtime's refusals, Codex subagents off. */

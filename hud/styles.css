@@ -1817,7 +1817,8 @@ body {
 .aos-st-value { font-family: var(--aos-mono); font-size: 12px; color: var(--aos-dim); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── A team's gate cards, board, item detail and channel (spec 2026-09-28-agent-teams-design §4.4) ───────────────
-   Drawn by teams/BoardPane.ts and teams/InteractPane.ts inside the Agent Workspace (agent-workspace D5, D8, D9).
+   Drawn by teams/BoardPane.ts and teams/InteractPane.ts in the Agents tab: a gate card in a chat, a team's item detail
+   and channel in its lead's side panel (agents-chat D16; agent-workspace D5, D8, D9).
    Cyan is live work and the current selection, amber is waiting on the user, rose is blocked or failed, green is done. */
 .aos-at-hint { font-size: 11px; margin: 4px 0 8px; }
 .aos-at-error { color: var(--aos-rose); font-size: 11px; margin-top: 6px; }
@@ -5596,3 +5597,68 @@ textarea.aos-ag-msgbox {
 }
 textarea.aos-ag-msgbox:disabled { opacity: 0.6; }
 .aos-ag-composehint { color: var(--udx-text-3); font-size: 11.5px; }
+
+/* ── The side panel (spec 2026-11-29-agents-chat D3, D15, D16): the selected agent's settings, a lead's team, working
+   folders, routines and runs, memory, connectors, open work and pages, on the right; it folds to its toggle. The blocks it
+   took over from the Agent Workspace keep their .aos-aw-* look above; its own pieces are here. ─────────────────────── */
+.aos-ag-panel {
+  flex: 0 0 360px; max-width: 360px; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box;
+  border-left: 1px solid var(--udx-line); background: var(--udx-surface); container-type: inline-size;
+}
+.aos-ag-panel.is-folded { flex: 0 0 auto; max-width: none; }
+.aos-ag-panelhead { flex: none; display: flex; justify-content: flex-end; padding: 8px 10px 0; }
+.aos-ag-panel.is-folded .aos-ag-panelhead { padding: 8px 8px 0; }
+.aos-ag-panelbody { flex: 1; min-height: 0; overflow-y: auto; padding: 0 14px 18px; }
+.aos-ag-psec { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--udx-line); }
+.aos-ag-psec:last-child { border-bottom: none; }
+.aos-ag-pshead { margin: 0 0 2px; color: var(--udx-text); font-size: 12.5px; font-weight: 650; }
+.aos-ag-psub { margin-top: 4px; color: var(--udx-text-3); font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; }
+.aos-ag-pnote, .aos-ag-convo, .aos-ag-ptext { color: var(--udx-text-2); font-size: 12px; }
+.aos-ag-pempty { color: var(--udx-text-3); font-size: 12px; }
+.aos-ag-plabel { color: var(--udx-text-3); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+a.aos-ag-plink { align-self: flex-start; font-size: 12px; }
+.aos-ag-prow { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.aos-ag-panel .aos-aw-sec { margin-top: 8px; }
+.aos-ag-panel .aos-aw-agenthead { gap: 6px 8px; }
+.aos-ag-panel .aos-aw-agentacts { margin-left: 0; }
+.aos-ag-panel .aos-aw-runrow { grid-template-columns: 30px 7px minmax(0, 1fr); gap: 8px; }
+.aos-ag-panel .aos-aw-runsline { flex-wrap: wrap; gap: 4px 12px; }
+/* A lead's team: its line, running or paused, Add a member. */
+.aos-ag-teamline { color: var(--udx-text-2); font-size: 12px; }
+.aos-ag-teamstate { color: var(--udx-text-3); font-size: 11.5px; }
+.aos-ag-runstate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
+.aos-ag-runstate.is-paused { padding: 6px 8px; border: 1px solid var(--udx-warn-dot); border-radius: 6px; background: var(--udx-warn-bg); color: var(--udx-warn); }
+.aos-ag-runstate .aos-ag-btn { margin-left: auto; }
+.aos-ag-addmember, .aos-ag-workdiradd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.aos-ag-addmember select, .aos-ag-workdiradd select { flex: 1 1 160px; min-width: 0; max-width: 100%; font-size: 12px; }
+.aos-ag-leftout { font-size: 11.5px; }
+.aos-ag-panel .aos-at-compose textarea { width: 100%; box-sizing: border-box; }
+/* Working folders: each folder with Remove. */
+.aos-ag-workdir { display: flex; align-items: center; gap: 8px; }
+.aos-ag-workdirname { flex: 1; min-width: 0; overflow: hidden; font-family: var(--udx-mono); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+/* Routines: name, cadence, state, last run. */
+.aos-ag-routine { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 4px 0; font-size: 12px; }
+.aos-ag-routinename { font-weight: 600; }
+.aos-ag-routinewhen, .aos-ag-routinelast { color: var(--udx-text-3); }
+.aos-ag-routinestate { color: var(--udx-warn); font-size: 11px; }
+.aos-ag-routine.is-failed .aos-ag-routinestate, .aos-ag-routine.is-invalid .aos-ag-routinestate { color: var(--udx-danger); }
+.aos-ag-routine.is-off .aos-ag-routinestate { color: var(--udx-off); }
+.aos-ag-turnusd { font-family: var(--udx-mono); font-size: 12px; }
+/* Connectors: one chip each. */
+.aos-ag-connectors { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.aos-ag-connector { padding: 0 7px; border: 1px solid var(--udx-line-2); border-radius: 8px; color: var(--udx-text-2); font-family: var(--udx-mono); font-size: 11px; }
+/* Open work and pages. */
+.aos-ag-todo { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 12.5px; }
+.aos-ag-tododue { color: var(--udx-text-3); font-size: 11px; }
+button.aos-ag-page:not(.clickable-icon) {
+  display: flex; align-items: baseline; gap: 6px; width: 100%; height: auto; padding: 4px 6px; border: none; border-radius: 4px;
+  background: none; box-shadow: none; color: var(--udx-text); font-size: 12.5px; text-align: left; cursor: pointer;
+}
+button.aos-ag-page:not(.clickable-icon):hover { background: var(--udx-raised); }
+.aos-ag-pagetitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aos-ag-pagelevel { flex: none; color: var(--udx-gate); font-size: 10.5px; font-weight: 600; text-transform: uppercase; }
+.aos-ag-page.is-breaking .aos-ag-pagelevel { color: var(--udx-danger); }
+/* A narrow window: the panel goes under the chat's width and folds first. */
+@media (max-width: 1100px) { .aos-ag-panel { flex-basis: 300px; max-width: 300px; } }
+/* While a message is sent the box stays enabled (it keeps the keyboard) and read-only. */
+textarea.aos-ag-msgbox[readonly] { opacity: 0.75; }

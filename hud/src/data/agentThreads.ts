@@ -50,15 +50,16 @@ export interface ThreadRow {
   /** decision: the card it answers (by card id), the choice, and who made it; `note` says what did not go as asked (an
    *  Always whose rule was not kept, a routine written but not scheduled). */
   choice?: Choice; by?: DecidedBy; note?: string;
-  /** run: its start or end, id, host, model and session; at its end the spend, status, error and duration. */
-  phase?: "start" | "end"; run?: string | null; host?: string; model?: string; session?: string | null;
+  /** run: its start or end, id, host, model and session; at its end the spend, status, error and duration. A start names
+   *  the row id of the input it runs (`input`: a user or asked row), which says what started the turn. */
+  phase?: "start" | "end"; run?: string | null; host?: string; model?: string; session?: string | null; input?: string;
   usd?: number | null; error?: string | null; ms?: number | null;
 }
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const among = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === "string" && (list as readonly string[]).includes(v);
-const TEXT_FIELDS = ["text", "tool", "toolKind", "summary", "to", "task", "ref", "via", "status", "title", "body", "detail", "expiresAt", "target", "slug", "name", "schedule", "agent", "host", "model", "note"] as const;
+const TEXT_FIELDS = ["text", "tool", "toolKind", "summary", "to", "task", "ref", "via", "status", "title", "body", "detail", "expiresAt", "target", "slug", "name", "schedule", "agent", "host", "model", "note", "input"] as const;
 const NULLABLE_TEXT = ["filePath", "rule", "run", "session", "error"] as const;
 const NUMBERS = ["usd", "ms"] as const;
 

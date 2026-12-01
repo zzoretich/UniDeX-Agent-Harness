@@ -95,13 +95,18 @@ export function renderComposer(host: HTMLElement, ctx: ComposerCtx): void {
     },
   });
   box.value = ctx.draft;
-  box.disabled = !!st.why || busy;
+  // Off, it takes nothing. While a send runs it stays enabled and read-only, so it keeps the keyboard: the tab puts the
+  // caret back after a redraw only into a box that is not disabled.
+  box.disabled = !!st.why;
+  box.readOnly = busy;
   const send = line.createEl("button", { cls: "mod-cta aos-ag-send", text: busy ? "Sending…" : "Send", attr: { type: "submit" } });
   const ready = (text: string): boolean => !st.why && !busy && !!text.trim();
   send.disabled = !ready(ctx.draft);
   box.addEventListener("input", () => { ctx.setDraft(box.value); send.disabled = !ready(box.value); });
   const submit = (): void => {
     if (!ready(box.value)) return;
+    // Sent with the Send button, the keyboard goes back to the box, where the next message is typed.
+    box.focus();
     let args: string[];
     try { args = sendArgs(ctx.id, box.value); } catch (e) { ctx.fail(key, e instanceof Error ? e.message : String(e)); return; }
     void ctx.run(key, args, { onDone: (ok) => { if (ok) ctx.setDraft(""); } });
