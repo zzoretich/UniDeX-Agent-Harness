@@ -9,6 +9,10 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - **Approval cards.** When an agent wants to do something outside its own folders, it posts a card and waits: `aos agent decide <id> <card> allow|deny`, or `always --rule <rule>` to keep that rule for the agent. A card for new instructions shows the text and is answered with `allow --expect <sha256>`, which only writes the text the card showed. Only you answer a card; an agent cannot. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - **Handoffs between agents.** The Chief of Staff can ask another agent a question (`agent_ask`) and get its answer back in both threads. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - **Agent tools in the agenticos server.** An agent turn can read its own instructions and propose a change (`agent_instructions`), add a to-do (`todo_add`) and post a notification (`notify_post`), alongside `agent_ask` and `agent_read`. Each one is tagged with the agent that made it. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- **Routines that run as an agent.** A prompt routine can carry `agent: <id>` and then runs as that agent, on its host and with its folders and approval cards, and posts its result as a row in the agent's chat. Its spend counts under the routine's own daily cap (`routines.perDayUsd`), never the agents' budget. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- **Agents propose routines from chat.** An agent asked for something recurring can propose it with `routine_propose`, which posts a card with the name, schedule and prompt. You create it with `aos agent decide <id> <card> allow --expect <sha256>`, or turn it down. Codex users get the new tool with `aos upgrade`. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- **`aos routines new`.** `aos routines new <slug> --name <text> --schedule "<cron>" --agent <id> -- <prompt>` makes a routine that runs as an agent. It never overwrites an existing routine, and it is refused in headless sessions; `--dry-run` and `--json` are refused too, so nothing is written by a preview. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- **Duty and team results in chat.** A duty's result posts a row to the Chief of Staff's chat. A finished seat run and each team channel post add a row to the team lead's chat. None of these rows starts a turn. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 
 ### Changed
 - The duty guard now runs during every Codex agent turn, not only the Chief of Staff's, so a turn cannot leave a changed instruction or trust file behind. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
@@ -17,6 +21,7 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - Commands an agent starts in the background end with its turn. The Agents tab is for routines and productivity work; development work belongs in the Code tab. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - Headless Codex turns now forward `AOS_HEADLESS`, so `wrap_session` refuses inside them as it does in headless Claude Code turns. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - Codex direct mode checks that its MCP registration forwards the agent variables (`codex mcp get agenticos --json`), and `aos upgrade` replaces a registration written without `AOS_HOST`. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- An approval card that no one answers in an agent routine now expires, as a deny, before the routine stops waiting, so the routine records why it failed. A routine with its own shorter timeout names the card that is still open. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 
 ### Security
 - An instructions card is approved against the exact text shown: the answer carries that text's SHA-256, and a different text is refused.
@@ -24,6 +29,7 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - Invisible and direction-changing characters are stripped from cards, instructions and to-dos an agent writes for you to read.
 - Trust and instruction files an agent changes during its turn are put back after it, and the user's own writes are kept.
 - The commands a turn started are stopped before that check; a command that detaches from the agent's process group is not covered (see SECURITY.md).
+- A proposed routine is created only from the text its card showed: the answer carries that text's SHA-256, and a different text is refused.
 
 ## [2.10.0] — 2026-11-29
 
