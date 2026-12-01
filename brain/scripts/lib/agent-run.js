@@ -74,11 +74,12 @@
  *     reaped first (the reaper's wait for its host included), and its run's cards are denied after it. `finishing`: the
  *     run's lock is still held when stop is done (a worker slow to end its turn, or a dead worker's host the reaper could
  *     not kill yet).
- *   reapIfDead(pathsFor(…), { now, notify, killWaitMs })  →  the reaped lock record, or null. A lock whose pid is dead (or
- *     reused) goes now; one that cannot be read goes once it is STALE_LOCK_MS old. A host that outlived its worker gets
- *     SIGKILL and a wait of at most killWaitMs (KILL_WAIT_MS) to exit; one still there after it leaves the lock, its run
- *     and its snapshot as they are, for the next reap (null). Then its run gets a `run` end row `status: killed` unless
- *     it has one, and stray running.*.tmp files are swept. No process is ever signalled unless the lock recorded its
+ *   reapIfDead(pathsFor(…), { now, notify, killWaitMs, env })  →  the reaped lock record, or null. A lock whose pid is
+ *     dead (or reused) goes now; one that cannot be read goes once it is STALE_LOCK_MS old. A host that outlived its worker
+ *     gets SIGKILL and a wait of at most killWaitMs (KILL_WAIT_MS) to exit, and then its run's open cards are denied
+ *     (agent-approve.js stopCards, as a stop's are), whatever the turn served; one still there after the wait leaves the
+ *     lock, its run and its snapshot as they are, for the next reap (null). Then its run gets a `run` end row `status:
+ *     killed` unless it has one, and stray running.*.tmp files are swept. No process is ever signalled unless the lock recorded its
  *     start time and that time still matches. When the run served a handoff, its `killed` answer goes in the thread and
  *     the record's `owed` lists it, for deliverAnswers once the state lock is released; when the worker had written its
  *     answer (from agent:<id>; a row from anyone else is not it) but died before the asker had it, `owed` lists that row,
@@ -497,15 +498,23 @@ function guardLeftover(P, notify) {
 }
 
 /** See the module comment. Call it under the state lock, so two senders never both close one run. `notify` is the guard
- *  check's notifier (tests'); `killWaitMs` how long a host that outlived its worker gets to exit. */
-function reapIfDead(P, { now = Date.now(), notify, killWaitMs = KILL_WAIT_MS } = {}) {
+ *  check's notifier (tests'); `killWaitMs` how long a host that outlived its worker gets to exit; `env` the one pathsFor
+ *  had (its run's cards). */
+function reapIfDead(P, { now = Date.now(), notify, killWaitMs = KILL_WAIT_MS, env = process.env } = {}) {
   sweepTmp(P.ctl, now);
   const info = AT.lockInfo(P.ctl);
   if (!info || info.alive) return null;
   if (info.unreadable && !(Number.isFinite(info.mtimeMs) && now - info.mtimeMs > STALE_LOCK_MS)) return null;
   // A host that outlived its worker is killed and gone before its run is closed and its guard snapshot checked: one still
   // running could write after the check. One that does not exit in time keeps the lock and the snapshot for the next reap.
-  if (!killHost(info.child, info.childStart, killWaitMs)) return null;
+  // Either way, the cards it posted until then are denied, whatever its turn served, as a stop's are (K2).
+  if (sameProcess(info.child, info.childStart)) {
+    const gone = killHost(info.child, info.childStart, killWaitMs);
+    if (P.vault && info.run) {
+      try { require('./agent-approve.js').stopCards(P.vault, path.basename(P.thread), info.run, { env }); } catch { /* they expire */ }
+    }
+    if (!gone) return null;
+  }
   if (info.run) {
     try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }); } catch { /* the thread cannot be written: runs.jsonl has it */ }
   }
@@ -534,7 +543,7 @@ function reapAgent(vault, id, { env = process.env, deps = {} } = {}) {
   let started = false;
   const marker = Date.now();
   AT.updateState(P.ctl, (s) => {
-    reaped = reapIfDead(P, { notify: deps.guardNotify });
+    reaped = reapIfDead(P, { notify: deps.guardNotify, env });
     // What queued behind the dead run (a handoff, say) gets a worker, as a send would start one.
     started = !!reaped && !liveHold(s) && s.queue.length > 0 && !starting(s) && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: marker };
@@ -617,7 +626,7 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   // released the lock and this starts the next one. The row goes in under it too, so rows and queue keep one order. A
   // worker that is still starting (a fork takes a moment to take the lock) is the spawn marker: no second one starts.
   AT.updateState(P.ctl, (s) => {
-    reaped = reapIfDead(P, { notify: guardNotify });
+    reaped = reapIfDead(P, { notify: guardNotify, env });
     const AA = require('./agent-approve.js');
     AA.expireCards(vault, id, { env, cfg });
     AA.pruneCards(id, { env });
@@ -973,7 +982,7 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
     let reaped = null;
     AT.updateState(P.ctl, (s) => {
       delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
-      reaped = reapIfDead(P, { notify: deps.guardNotify });
+      reaped = reapIfDead(P, { notify: deps.guardNotify, env });
       if (ctl.stopping) return; // told to stop (a signal): what is queued waits for the next send's worker
       if (liveHold(s) || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
       // The lock records which input this run serves (never its text), so a reaper can answer a handoff it ends.
@@ -1036,7 +1045,7 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
       try { owed.push({ input: q, row: AT.appendRow(P.thread, answerRow(id, q, STOPPED)) }); } catch { /* the thread cannot take it */ }
     }
     s.queue = [];
-    reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs });
+    reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs, env });
     if (reaped && reaped.owed) owed.push(...reaped.owed);
     info = reaped ? null : AT.lockInfo(P.ctl);
     if (info && info.alive && info.run) patchLock(P.ctl, info.run, { stopping: true });
@@ -1062,7 +1071,7 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   const i = AT.lockInfo(P.ctl);
   if (i && i.run === run && i.alive) killHost(i.child, i.childStart, killWaitMs);
   await wait(killWaitMs);
-  AT.updateState(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs }); });
+  AT.updateState(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs, env }); });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
   // Whether the host exited or is still there after the wait: what it posted until now is denied; a card a host that
   // never exits posts later is left to expire.
@@ -1244,7 +1253,7 @@ function releaseHold(vault, id, { env = process.env, spawn = nodeSpawn, deps = {
   const marker = Date.now();
   AT.updateState(P.ctl, (s) => {
     if (s.held && s.held.pid === process.pid) s.held = null;
-    reaped = reapIfDead(P, { notify: deps.guardNotify });
+    reaped = reapIfDead(P, { notify: deps.guardNotify, env });
     started = !liveHold(s) && s.queue.length > 0 && !starting(s) && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: marker };
   });
@@ -1282,7 +1291,7 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
   let refusal = null;
   let reaped = null;
   AT.updateState(P.ctl, (s) => {
-    reaped = reapIfDead(P, { notify: deps.guardNotify });
+    reaped = reapIfDead(P, { notify: deps.guardNotify, env });
     if (liveHold(s)) refusal = `${label}'s session is open in Code already`;
     else if (starting(s) || AT.lockInfo(P.ctl)) refusal = `${label} is working on a turn: Open in Code once it ends, or stop it first`;
     else s.held = { at: new Date().toISOString(), pid: process.pid, start: T.processStart(process.pid), host, session: saved.id };

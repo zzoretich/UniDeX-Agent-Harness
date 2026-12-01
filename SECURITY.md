@@ -332,12 +332,13 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
   0600, never read or written through a link; `aos agent stop` denies the stopped turn's open cards through that same
   once-only answer, and again once the turn's host has exited or the wait for it after SIGKILL has ended, so a card it
-  posted until then is denied too; an answered or expired card's two files are removed a week after the card was
-  posted) and the allow list (`allow.json`, mode 0600, written under a lock file that is 0600 too). No turn can write
-  there, so an agent can neither answer its own card, nor widen its own scope, nor release another turn's lock.
-  `decide` reads only the request file, never a thread row, and the user's answer names what the card showed: an Always
-  answer the rule (`--rule`), an instructions card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either
-  is refused, with the card left open, unless it is what the request holds.
+  posted until then is denied too; the reaper denies a dead worker's orphaned host's cards the same way after its wait,
+  whatever the turn served; an answered or expired card's two files are removed a week after the card was posted) and
+  the allow list (`allow.json`, mode 0600, written under a lock file that is 0600 too). No turn can write there, so an
+  agent can neither answer its own card, nor widen its own scope, nor release another turn's lock. `decide` reads only
+  the request file, never a thread row, and the user's answer names what the card showed: an Always answer the rule
+  (`--rule`), an instructions card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is refused, with
+  the card left open, unless it is what the request holds.
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
   the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread; an
   `agent_instructions` card row in the caller's own thread (the agent file changes only when the user approves it,

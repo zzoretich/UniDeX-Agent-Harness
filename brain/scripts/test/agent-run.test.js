@@ -577,11 +577,13 @@ test('stop never kills the worker: a host that ignores SIGTERM is killed, and th
 // for the next reap. A stop denies the run's open cards after that wait, whether the host exited or not.
 
 /** A Codex turn whose real detached worker is killed while its host, which ignores SIGTERM, runs on: it rewrote the
- *  instruction file and hangs. → guardedCodexAgent()'s fields, plus { lock, host } */
-async function orphanedTurn() {
+ *  instruction file and hangs. The turn is the user's message, or `input` (a handoff, say). → guardedCodexAgent()'s
+ *  fields, plus { lock, host } */
+async function orphanedTurn(input = null) {
   const g = guardedCodexAgent();
   const env = { ...g.w.env, FAKE_MODE: 'workdir-identity-hang', FAKE_IGNORE_TERM: '1', FAKE_PIDFILE: g.pidfile, PATH: quietPath(g.w) };
-  assert.equal((await cli(g.w, ['send', 'assistant', '--', 'tidy your folder'], { env })).code, 0);
+  if (input) assert.equal(AR.startTurn(g.w.vault, 'assistant', { text: 'tidy your folder', ...input }, { env, cfg: g.w.cfg, dirs: g.w.dirs }).started, true);
+  else assert.equal((await cli(g.w, ['send', 'assistant', '--', 'tidy your folder'], { env })).code, 0);
   // killed once idle (it saved the session and holds no state lock): a kill mid-write would leave an empty lock file
   const idle = () => g.w.state().sessions.direct && !fs.existsSync(path.join(g.w.ctl(), 'state.json.lock'));
   const lock = await waitFor(() => { const l = AT.lockInfo(g.w.ctl()); return l && l.child && fs.existsSync(g.pidfile) && idle() ? l : null; }, 'the worker and its hanging host');
@@ -659,6 +661,23 @@ test('stop on a dead worker kills its orphaned host and waits, so a card the hos
     assert.deepEqual(answerOf(w, card), ['deny', 'stopped']);
     assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.by, d.run]), [[card, 'stopped', lock.run]]);
     assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n', 'and the dead turn\'s check ran');
+  } finally { try { process.kill(host, 'SIGKILL'); } catch { /* gone */ } }
+});
+
+// PR 1 hardening part 4, fix round 1 (K2): the reaper denies an orphaned host's open cards after its wait too, whatever the
+// turn served (a user message, a handoff, a routine), as stop does; a user message would deny them anyway (moveOn), a
+// handoff's or a routine's would stay open until they expire.
+test('a reap from a handoff\'s wait denies a card the orphaned host posted before it exited, as stop does (K2)', async () => {
+  const { w, lock, host } = await orphanedTurn({ kind: 'asked', from: 'agent:persona', ref: 'h_k2', chain: 'persona', hops: 1, via: 'turn' });
+  const card = `c_orphan${host}`;
+  try {
+    const { out: reaped, fired } = await cardDuringKill(w, host, () => lock.run, card, () => AR.reapAgent(w.vault, 'assistant', { env: w.env, deps: { guardNotify: () => {}, cfg: w.cfg, dirs: w.dirs } }));
+    assert.ok(fired, 'the host posted its card while the reap waited for it');
+    assert.equal(reaped.run, lock.run);
+    assert.equal(alive(host), false);
+    assert.deepEqual(answerOf(w, card), ['deny', 'stopped']);
+    assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.by, d.run]), [[card, 'stopped', lock.run]]);
+    assert.deepEqual(w.rows().filter((x) => x.kind === 'answer').map((x) => [x.ref, x.status]), [['h_k2', 'killed']], 'its handoff hears the turn ended');
   } finally { try { process.kill(host, 'SIGKILL'); } catch { /* gone */ } }
 });
 
