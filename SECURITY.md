@@ -308,27 +308,36 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty does: a working folder like
   `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell command only by heuristics, so an
   instruction or trust file the turn changed is put back and the run fails with a card. The check runs however the turn
-  ends, and `aos agent stop` kills only the turn's host, never the worker, so the worker still runs it. The host leads
-  its own process group, and `stop` and the reaper signal the whole group and wait for it to empty, so a command the
-  host started (one that ignores SIGTERM included) does not outlive it to write after the check. Turns and duties
-  overlap, so a later snapshot inherits the baseline of the live snapshots taken before it (a path one of them recorded
-  otherwise than the disk now has is recorded as the oldest one did, the ledger likewise): overlapping turns and duties
-  cannot reinstate one another's tampering, whichever check ends first. A snapshot names its owner (the worker or
-  `run-duty.sh`, by pid and process start, as the one-turn lock does), and a Codex turn's also names its host once the
-  host starts, so one a run that died left behind (a worker killed with `kill -9`, a reboot) is dead once its owner and
-  that host are both gone. Until then it stays live: no other run's snapshot or user write checks it away, they inherit
+  ends, and `aos agent stop` signals only the turn's host, never the worker, so the worker still runs it. The host leads
+  its own process group. Once the host has closed, however the turn ended (its own end, a stop, an error), the worker
+  empties that group before its check and before it lets the turn's lock go: SIGTERM, a wait of up to two seconds,
+  SIGKILL, the same wait. So a command the host left running in its group, backgrounded or ignoring SIGTERM, is gone
+  before the check. One still there after that gets a card saying it could not be stopped, and the check runs anyway, so
+  a change it makes afterwards is not restored. `stop` sends SIGTERM to the host's group, and SIGKILL after its grace
+  period; a worker that crashes sends SIGKILL to it on its way out. Two residuals remain. A command that leaves the
+  host's process group (`setsid`, a daemonising command, or a host that runs its tools in process groups of their own)
+  can outlive the turn, and nothing watches it after the check. And when the worker itself was killed and its host had
+  already exited, the reaper cannot tell that host's process group from a reused id, so it does not signal the group and
+  checks without waiting. Turns and duties overlap, so a later snapshot inherits the baseline of the live snapshots taken
+  before it (a path one of them recorded otherwise than the disk now has is recorded as the oldest one did, the ledger
+  likewise): overlapping turns and duties cannot reinstate one another's tampering, whichever check ends first. A
+  snapshot names its owner (the worker or `run-duty.sh`, by pid and process start, as the one-turn lock does), and a
+  Codex turn's also names its host once the host starts. A Codex turn whose snapshot cannot record its host (the guard
+  lock busy, a failed write, a process start that cannot be read) has its host's group killed at once and fails with a
+  card. So a snapshot a run that died left behind (a worker killed with `kill -9`, a reboot) is dead once its owner and
+  its host are both gone. Until then it stays live: no other run's snapshot or user write checks it away, they inherit
   from it and record into it, so what an orphaned host writes meanwhile is still the turn's to restore. Only the reaper
-  that closes the dead worker's run kills that host and its group, and checks the snapshot once the group has emptied
-  (one still there after a two-second wait leaves the run and the snapshot to the next reap). Otherwise the next snapshot
-  or user write checks it, which restores its tamper (with the turn's card, a `STATE.md` flag and a notification) and
-  removes it, and no later snapshot inherits from it. A snapshot written before owners were recorded counts as dead too,
-  and a run whose process start cannot be read takes none and does not start (its live snapshot would look dead).
-  Inheritance never copies beneath a path already recorded, nor through a link in the snapshot folder. Each stored copy
-  and its recorded entry come from one read of the file, and that read is the one compared with the earlier snapshots,
-  so a write racing the snapshot can neither make them disagree nor slip in as its baseline. A live snapshot whose
-  stored copies or ledger copy are missing, unreadable or not what its manifest records (which only damage in the config
-  home causes) is moved aside to `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths are taken
-  from disk, instead of stopping every later run.
+  that closes the dead worker's run kills a host that outlived the worker, with its group, and checks the snapshot once
+  the group has emptied (one still there after a two-second wait leaves the run and the snapshot to the next reap).
+  Otherwise the next snapshot or user write checks it, which restores its tamper (with the turn's card, a `STATE.md` flag
+  and a notification) and removes it, and no later snapshot inherits from it. A snapshot written before owners were
+  recorded counts as dead too, and a run whose process start cannot be read takes none and does not start (its live
+  snapshot would look dead). Inheritance never copies beneath a path already recorded, nor through a link in the
+  snapshot folder. Each stored copy and its recorded entry come from one read of the file, and that read is the one
+  compared with the earlier snapshots, so a write racing the snapshot can neither make them disagree nor slip in as its
+  baseline. A live snapshot whose stored copies or ledger copy are missing, unreadable or not what its manifest records
+  (which only damage in the config home causes) is moved aside to `<config home>/agenticos-duty-guard-quarantine/` with
+  a notice, and its paths are taken from disk, instead of stopping every later run.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
