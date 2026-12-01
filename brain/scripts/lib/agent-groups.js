@@ -24,27 +24,41 @@
  *     session (agent-run.js startTurn with `group` and the row's id), queued behind its running turn like any input. With
  *     no `only` (the composer's form) the input is the user's or a routine's and routeGroup picks the targets; a message
  *     routed to the lead while the Chief of Staff is off (D19, agent-run personaOff) gets a `run` row `status: no-lead`
- *     instead of a turn (G6), and a member that cannot take it (its agent file gone) a `run` row `status: failed`. `only`
- *     (the per-member form, `send <member> --group`) hands that one member the message, from anyone FROM_RE takes,
- *     refused for a member not in the group. Everything is checked before the row goes in.
+ *     instead of a turn (G6), and a member that cannot take it (its agent file gone, a worker that would not start) a `run`
+ *     row `status: failed` with the reason, and the send goes on to the next target (`failed` lists them). `only` (the
+ *     per-member form, `send <member> --group`) hands that one member the message, from anyone FROM_RE takes, refused for a
+ *     member not in the group, and throws when it cannot take it. Everything is checked before the row goes in, and the
+ *     row and the queueing happen under the group's send lock (withSendLock).
+ *   withSendLock(g, env, fn)  →  fn()'s result, holding group `g`'s send lock (<config home>/agenticos-groups/<g>/, beside
+ *     the agents' control folders): one sender at a time appends its row and queues its targets, so every member's queue
+ *     keeps the thread's order, as a direct thread's row and queue do under its agent's state lock. sendGroup and the
+ *     lead's group handoff (agent-ask.js) take it; nothing holding an agent's state lock does.
  *   memberOf(vault, g, id)  →  the group, or T.Refusal when `id` is neither its lead nor one of its members.
  *   turnGroup(vault, env)  →  the group of the turn calling (AOS_AGENT_GROUP, which the worker sets on its host and a Codex
  *     registration forwards, agent-ask.js TURN_ENV), or null for a direct turn; T.Refusal when it names no group.
  *   groupContext(vault, group, { exclude })  →  the GROUP part of a group turn's <context> (G4, D33): a heading with the
  *     group's name and members, then its last CONTEXT_ROWS messages (user, text and ask rows, and an answer that did not
- *     end ok), oldest first, each `<speaker>: <text>` on one line (white space folded, invisible characters dropped, cut at
- *     CONTEXT_LINE_MAX); `exclude` is the row the turn answers, which its prompt carries.
+ *     end ok), oldest first, each `<speaker>: <text>` on one line (white space folded, invisible characters dropped, its
+ *     <context> tags neutralised: headless.js neutralContext, cut at CONTEXT_LINE_MAX); `exclude` is the row the turn
+ *     answers, which its prompt carries.
+ *   movedOnNote(vault, g, id, moved)  →  the `moved-on` row, or null (D28 made visible, ruling N2): a user's message in
+ *     group `g` moved agent `id` on from the open cards `moved` (agent-approve.js moveOn's); those in another of its chats
+ *     (its own, another group) get one row here: "<agent> moved on from a card in <its chat | group <name>>". Each card's
+ *     decision row is in the thread that holds it.
  *   groupNote(group, id)  →  the line a group turn's prompt opens with: where it is and, for the lead, whom it may ask.
  *   groupDenied(g)  →  a Claude group turn's extra --disallowedTools (G3): Edit and Write of the group's thread.jsonl and
  *     GROUP.md, so neither is ever a card to allow.
- *   aosRow(vault, g, { status, error, … })  →  a `run` row from `aos` with no run (`phase: end`, `run: null`): a message
- *     no lead took (`no-lead`), a chain past agents.maxHops (`max-hops`, agent-ask.js), a member that could not take it.
+ *   aosRow(vault, g, { status, error, … })  →  a `run` row from `aos` with no run (`phase: end`, `run: null`), its words in
+ *     `error`: a message no lead took (`no-lead`), a chain past agents.maxHops (`max-hops`, agent-ask.js), a member that
+ *     could not take it (`failed`), a member this message moved on from a card in another chat (`moved-on`, agent-run.js
+ *     startTurn, D28).
  *   newGroup(vault, g, { name, members, env, cfg, dirs }), addMember(vault, g, id, { env }), removeMember(vault, g, id,
  *     { env })  →  the group as written. All three are refused headless. new: a well-formed id (UsageError), not reserved,
- *     no agent's (an agent file on either host, an agents.json id, or a chat or control folder of one), no group's yet; a
- *     name of 1 to NAME_MAX characters on one line; members comma-separated, none empty (UsageError), each an agents.json
- *     id and not the lead, each once. add: an agents.json id, not the lead, not in the group yet. remove: a member, never
- *     the lead.
+ *     no agent's (an agent file on either host, an agents.json id, or a chat or control folder of one), no group's yet (a
+ *     group exists once its GROUP.md does: the folder is made inside the guarded write, so a write refused or failed
+ *     leaves nothing that holds the id); a name of 1 to NAME_MAX characters on one line; members comma-separated, none
+ *     empty (UsageError), each an agents.json id and not the lead, each once. add: an agents.json id, not the lead nor
+ *     `everyone` (which @everyone means), not in the group yet. remove: a member, never the lead.
  *   listGroups(vault, { env })  →  each group: { id, name, members, last: { id, kind, ts } | null, running } (G8): `running`
  *     the lead and members whose live turn (its one-turn lock) serves this group; one whose GROUP.md does not parse says
  *     why in `error`. `aos agent list --json` reports them, so the HUD never reads a control folder.
@@ -70,6 +84,7 @@ const ROUTED_FROM = /^(user|routine:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80})$/;
 const LEAD = AT.PERSONA_ID;
 
 const AR = () => require('./agent-run.js');
+const { neutralContext } = require('./headless.js');
 const fold = (s) => String(s === undefined || s === null ? '' : s).replace(/\s+/g, ' ').trim();
 const label = (id) => (id === LEAD ? 'the Chief of Staff' : id);
 
@@ -130,12 +145,14 @@ function groupText(name, members) {
 function writeGroup(vault, g, env, fn) {
   const dir = groupDir(vault, g);
   const file = path.join(dir, GROUP_FILE);
-  fs.mkdirSync(dir, { recursive: true });
-  return require('../persona/duty-guard.js').accept({ vault, env, paths: [file] }, () => fsx.updateSync(file, (before) => {
-    const next = fn(before);
-    parseGroup(next, g); // never a GROUP.md the reader would refuse
-    return next;
-  }));
+  return require('../persona/duty-guard.js').accept({ vault, env, paths: [file] }, () => {
+    fs.mkdirSync(dir, { recursive: true }); // only once nothing refused the write
+    return fsx.updateSync(file, (before) => {
+      const next = fn(before);
+      parseGroup(next, g); // never a GROUP.md the reader would refuse
+      return next;
+    });
+  });
 }
 
 /** A member id's shape (UsageError), and not the lead (T.Refusal). */
@@ -145,9 +162,11 @@ function checkMemberId(id) {
   return id;
 }
 
-/** One a group may take: an agents.json id that is not the lead. */
+/** One a group may take: an agents.json id that is not the lead, nor `everyone` (agent-run.js RESERVED_IDS: an agent made
+ *  by hand with that name could never be mentioned alone). */
 function checkJoiner(vault, id) {
   checkMemberId(id);
+  if (id.toLowerCase() === EVERYONE) throw new T.Refusal('everyone is reserved: @everyone means the whole group, so no member has that name');
   if (!agentIds(vault).includes(id)) throw new T.Refusal(`${id} is not an agent in brain/_index/agents.json (aos agents sync refreshes it)`);
   return id;
 }
@@ -183,7 +202,7 @@ function newGroup(vault, g, { name, members, env = process.env, cfg, dirs } = {}
   if (files.claude || files.codex || agentIds(vault).includes(g) || fs.existsSync(AT.threadDir(vault, g)) || fs.existsSync(AT.approvalDir(g, env))) {
     throw new T.Refusal(`${g} is an agent's id (or a removed agent's chat): a group needs a name no agent has`);
   }
-  if (fs.existsSync(groupDir(vault, g))) throw new T.Refusal(`a group named ${g} already exists (persona/groups/${g}/)`);
+  if (fs.existsSync(path.join(groupDir(vault, g), GROUP_FILE))) throw new T.Refusal(`a group named ${g} already exists (persona/groups/${g}/)`);
   writeGroup(vault, g, env, (before) => {
     if (before !== null) throw new T.Refusal(`a group named ${g} already exists (persona/groups/${g}/)`);
     return groupText(title, list);
@@ -277,10 +296,10 @@ function groupContext(vault, group, { exclude } = {}) {
       if (!r.status || r.status === 'ok') continue; // its words are the member's own message, just above
       body = `(its answer ended ${r.status}) ${r.text}`;
     }
-    const text = fold(I.strip(String(body === undefined || body === null ? '' : body)));
+    const text = fold(neutralContext(I.strip(String(body === undefined || body === null ? '' : body))));
     if (text) lines.push(`${who}: ${text.length > CONTEXT_LINE_MAX ? `${text.slice(0, CONTEXT_LINE_MAX - 1)}…` : text}`);
   }
-  const head = `"${group.name}" (${group.id}): the Chief of Staff leads it; members: ${group.members.join(', ') || 'none yet'}. Its last messages, oldest first:`;
+  const head = `"${neutralContext(group.name)}" (${group.id}): the Chief of Staff leads it; members: ${group.members.join(', ') || 'none yet'}. Its last messages, oldest first:`;
   return [head, ...lines.slice(-CONTEXT_ROWS)].join('\n');
 }
 
@@ -300,6 +319,26 @@ function groupDenied(g) {
 /** See the module comment. */
 function aosRow(vault, g, fields) {
   return AT.appendRow(groupDir(vault, g), { kind: 'run', phase: 'end', run: null, from: 'aos', ...fields });
+}
+
+/** See the module comment. */
+function movedOnNote(vault, g, id, moved) {
+  const places = [];
+  let n = 0;
+  for (const m of moved || []) {
+    if (!m || m.group === g) continue; // a card in this group: its own decision row is right here
+    n++;
+    let place = 'its chat';
+    if (m.group) {
+      let name = m.group;
+      try { name = readGroup(vault, m.group).name; } catch { /* gone or broken: its id */ }
+      place = `group ${name}`;
+    }
+    if (!places.includes(place)) places.push(place);
+  }
+  if (!n) return null;
+  const who = label(id).charAt(0).toUpperCase() + label(id).slice(1);
+  return aosRow(vault, g, { status: 'moved-on', agent: id, error: `${who} moved on from ${n === 1 ? 'a card' : `${n} cards`} in ${places.join(' and ')}` });
 }
 
 /** See the module comment. Throws UsageError (a bad id, sender, ref or nothing to send) or T.Refusal (no such group, or
@@ -323,27 +362,38 @@ function sendGroup(vault, g, input = {}, opts = {}) {
     if (why) throw new T.Refusal(why);
   }
   const targets = only ? [only] : routeGroup(text, group);
-  const row = AT.appendRow(groupDir(vault, g), { kind: 'user', from, text, ...(ref ? { ref } : {}) });
-  const out = { row, targets, started: [], queued: [], held: [], noLead: null, failed: [] };
-  for (const id of targets) {
-    const off = id === LEAD && !only ? R.personaOff(vault) : null;
-    if (off) {
-      // D19, G6: the group has no lead until it is back; a member named with @ still gets its message
-      aosRow(vault, g, { status: 'no-lead', error: `No lead took this message: ${off}. @-mention a member to reach it.` });
-      out.noLead = off;
-      continue;
+  return withSendLock(g, opts.env || process.env, () => {
+    const row = AT.appendRow(groupDir(vault, g), { kind: 'user', from, text, ...(ref ? { ref } : {}) });
+    const out = { row, targets, started: [], queued: [], held: [], noLead: null, failed: [] };
+    for (const id of targets) {
+      const off = id === LEAD && !only ? R.personaOff(vault) : null;
+      if (off) {
+        // D19, G6: the group has no lead until it is back; a member named with @ still gets its message
+        aosRow(vault, g, { status: 'no-lead', error: `No lead took this message: ${off}. @-mention a member to reach it.` });
+        out.noLead = off;
+        continue;
+      }
+      try {
+        const r = R.startTurn(vault, id, { kind: 'user', from, text, ref, group: g, row: row.id }, opts);
+        (r.started ? out.started : r.held ? out.held : out.queued).push(id);
+      } catch (e) {
+        // A target that cannot take it (refused) or whose worker would not start: its row says why, and the next target
+        // still gets the message, which is posted already.
+        const why = e && e.message ? e.message : String(e);
+        try { aosRow(vault, g, { status: 'failed', agent: id, error: `${label(id)} ${e instanceof T.Refusal ? 'did not get this message' : 'could not start on this message'}: ${why}` }); } catch { /* the thread is what broke: `failed` still says it */ }
+        out.failed.push({ id, why });
+        if (only) throw e;
+      }
     }
-    try {
-      const r = R.startTurn(vault, id, { kind: 'user', from, text, ref, group: g, row: row.id }, opts);
-      (r.started ? out.started : r.held ? out.held : out.queued).push(id);
-    } catch (e) {
-      if (!(e instanceof T.Refusal)) throw e;
-      aosRow(vault, g, { status: 'failed', agent: id, error: `${label(id)} did not get this message: ${e.message}` });
-      out.failed.push({ id, why: e.message });
-      if (only) throw e;
-    }
-  }
-  return out;
+    return out;
+  });
+}
+
+/** See the module comment. */
+function withSendLock(g, env, fn) {
+  const dir = path.join(require('./host.js').aosConfigHome(env), 'agenticos-groups', checkGroupId(g));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return T.withLock(path.join(dir, 'send'), fn);
 }
 
 /** See the module comment. */
@@ -371,6 +421,6 @@ function listGroups(vault, { env = process.env } = {}) {
 
 module.exports = {
   GROUP_FILE, CONTEXT_ROWS, CONTEXT_LINE_MAX, EVERYONE, NAME_MAX,
-  checkGroupId, groupDir, readGroup, routeGroup, sendGroup, memberOf, turnGroup, groupContext, groupNote, groupDenied, aosRow,
+  checkGroupId, groupDir, readGroup, routeGroup, sendGroup, withSendLock, memberOf, movedOnNote, turnGroup, groupContext, groupNote, groupDenied, aosRow,
   newGroup, addMember, removeMember, listGroups,
 };

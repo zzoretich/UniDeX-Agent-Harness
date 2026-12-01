@@ -40,7 +40,7 @@
  *
  * Exit 0 on success, 1 when the request is refused (no such agent or group, the Chief of Staff is off; a card that is
  * unknown, answered or expired, or instructions that could not be written; decide, new, set, attach or a group verb
- * headless), 2 on a usage error.
+ * headless; a group message one of its targets could not take, once every target was tried), 2 on a usage error.
  */
 const T = require('./lib/teams.js');
 const AR = require('./lib/agent-run.js');
@@ -91,7 +91,7 @@ function groupSent(r) {
   if (r.queued.length) parts.push(`queued behind the current turn of ${r.queued.join(', ')}`);
   if (r.held.length) parts.push(`waiting while ${r.held.join(', ')} ${r.held.length === 1 ? 'is' : 'are'} open in Code`);
   if (r.noLead) parts.push(`no lead: ${r.noLead}`);
-  for (const f of r.failed) parts.push(`${f.id} did not get it: ${f.why}`);
+  if (r.failed.length) parts.push(`not taken by ${r.failed.map((f) => f.id).join(', ')}`);
   return parts.join('; ') || 'nobody took it';
 }
 
@@ -129,9 +129,11 @@ async function main(argv, {
     switch (verb) {
       case 'send': {
         if (flags.group !== undefined) {
+          // Every target is tried; one that could not take it is a row in the group and a line here, and the exit is 1.
           const r = require('./lib/agent-groups.js').sendGroup(v, flags.group, { text: needText(), from: flags.from || 'user', ref: flags.ref, only: id || null }, { env, spawn, ...(cfg ? { cfg } : {}) });
           say(`posted in ${flags.group}: ${groupSent(r)}`);
-          return 0;
+          for (const f of r.failed) err(`agent: ${f.id} did not get it: ${f.why}\n`);
+          return r.failed.length ? 1 : 0;
         }
         needId();
         const r = AR.startTurn(v, id, { kind: 'user', from: flags.from || 'user', ref: flags.ref, text: needText() }, { env, spawn, ...(cfg ? { cfg } : {}) });
@@ -196,14 +198,19 @@ async function main(argv, {
       case 'group': {
         const GR = require('./lib/agent-groups.js');
         const [, sub, g, member] = positional;
-        if (!g) throw new T.UsageError(`group ${sub || '<new|add|remove>'} needs <g>`);
+        if (!['new', 'add', 'remove'].includes(sub)) throw new T.UsageError(`group takes new, add or remove, not ${sub || 'nothing'}`);
+        if (!g) throw new T.UsageError(`group ${sub} needs <g>`);
+        // one form each, as the other verbs: no stray argument, flag or -- text
+        const extra = Object.keys(flags).filter((k) => !(sub === 'new' && (k === 'name' || k === 'members')));
+        if (extra.length) throw new T.UsageError(`group ${sub} takes no --${extra[0]}`);
+        if (positional.length > (sub === 'new' ? 3 : 4)) throw new T.UsageError(`group ${sub} takes ${sub === 'new' ? '<g> --name <text> [--members <a,b>]' : '<g> <member>'}, not ${positional.slice(sub === 'new' ? 3 : 4).join(' ')}`);
+        if (text !== null) throw new T.UsageError(`group ${sub} takes no -- text`);
         if (sub === 'new') {
           if (flags.name === undefined) throw new T.UsageError('group new needs --name <text>');
           const r = GR.newGroup(v, g, { name: flags.name, members: flags.members, env, ...(cfg ? { cfg } : {}), ...(deps.dirs ? { dirs: deps.dirs } : {}) });
           say(`made the group ${r.id} ("${r.name}"): the Chief of Staff leads it; ${r.members.length ? `members: ${r.members.join(', ')}` : 'no members yet'}`);
           return 0;
         }
-        if (sub !== 'add' && sub !== 'remove') throw new T.UsageError(`group takes new, add or remove, not ${sub}`);
         if (!member) throw new T.UsageError(`group ${sub} needs <g> <member>`);
         if (sub === 'add') { GR.addMember(v, g, member, { env }); say(`${member} joined ${g}`); } else { GR.removeMember(v, g, member, { env }); say(`${member} left ${g}`); }
         return 0;

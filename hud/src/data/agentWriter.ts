@@ -90,8 +90,8 @@ const WORKDIR = String.raw`(?![~\s-])(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+
 export const WORKDIR_RE = new RegExp(`^(?:${WORKDIR})$`);
 
 /** Ids `aos agent new` never makes (lib/agent-run.js RESERVED_IDS): the Chief of Staff's, the names the vault reads as
- *  instructions under persona/agents/, and the runtime's folders under persona/. */
-export const RESERVED_IDS: readonly string[] = ["persona", "duties", "routines", "skills", "identity.md", "playbook.md", "teams", "agents", "groups"];
+ *  instructions under persona/agents/, the runtime's folders under persona/, and `everyone` (a group's @everyone). */
+export const RESERVED_IDS: readonly string[] = ["persona", "duties", "routines", "skills", "identity.md", "playbook.md", "teams", "agents", "groups", "everyone"];
 /** Each host's built-in agents (lib/agent-translate.js RESERVED), which `new` refuses too. */
 export const BUILT_IN_NAMES: readonly string[] = [
   "general-purpose", "explore", "plan", "statusline-setup", "claude-code-guide", "output-style-setup", // Claude Code

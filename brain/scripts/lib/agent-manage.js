@@ -73,7 +73,8 @@ function newAgent(vault, id, { name, host: wanted, env = process.env, cfg, dirs,
   if (files.claude || files.codex) throw new T.Refusal(`an agent named ${id} already exists (${files.claude || files.codex})`);
   const P = pathsFor(vault, id, env);
   if (fs.existsSync(P.thread) || fs.existsSync(P.ctl)) throw new T.Refusal(`${id} already has a chat (${chatRel(id)}/ or its control folder), which a removed agent leaves: pick another name`);
-  if (fs.existsSync(AT.threadDir(vault, id, { group: true }))) throw new T.Refusal(`${id} is a group's id (persona/groups/${id}/): an agent needs a name no group has`);
+  // a group is there once its GROUP.md is (agent-groups.js): a leftover folder holds no id
+  if (fs.existsSync(path.join(AT.threadDir(vault, id, { group: true }), 'GROUP.md'))) throw new T.Refusal(`${id} is a group's id (persona/groups/${id}/): an agent needs a name no group has`);
   // The configured default, never the host of a session this runs in: the Agents tab names a host whenever both are on.
   const host = wanted || require('./host.js').resolveHost({ env: {}, userConfig: c }).host;
   const r = H.resolveRunner({ cfg: c, env, kind: 'agents', host, lookup: deps.lookup, candidates: deps.candidates });

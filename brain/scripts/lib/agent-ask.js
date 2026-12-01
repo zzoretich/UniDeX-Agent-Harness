@@ -27,8 +27,9 @@
  *     From the lead's own turn in a group chat (its AOS_AGENT_GROUP, agent-groups.js turnGroup; spec §4.6, G5) the
  *     handoff stays in the group: a `to` that is not a member is refused with the reason, a hop past agents.maxHops also
  *     puts a `run` row in the group's thread saying so (`status: max-hops`), the `ask` row (from agent:persona) goes in the
- *     group's thread and nowhere else, the member's turn runs in its group:<g> session and posts there, and its `answer`
- *     row (from agent:<to>) is waited for there; a late one starts the lead's report-back turn in the group.
+ *     group's thread and nowhere else (posted, with the member's input queued, under the group's send lock), the member's
+ *     turn runs in its group:<g> session and posts there, and its `answer` row (from agent:<to>) is waited for there; a
+ *     late one starts the lead's report-back turn in the group.
  *   awaitRow({ vault, id, find, deadline, env, deps, pollMs, dir })  →  Promise<row | null>: ask's wait, shared with
  *     run-routine (an agent routine waits for its turn's `routine` row, agent-run routineIn): find(<agent id's thread
  *     folder, or `dir`: a group's>) at each look the thread changed since the last, agent `id` reaped at every look
@@ -200,15 +201,19 @@ async function ask({ vault, caller, to, task, env = process.env, cfg, spawn, dir
   const gdir = group ? AT.threadDir(vault, group.id, { group: true }) : null;
   const mine = gdir || AT.threadDir(vault, caller.id);
   const theirs = gdir || AT.threadDir(vault, to);
-  const asked = AT.appendRow(mine, { kind: 'ask', from: group ? `agent:${caller.id}` : caller.id, to, task: text, ref, via });
   const workerEnv = { ...env };
   for (const k of TURN_ENV) delete workerEnv[k];
-  try {
-    AR.startTurn(vault, to, { kind: 'asked', from: `agent:${caller.id}`, ref, text, chain: chain.join(','), hops: hops + 1, via, ...(group ? { group: group.id, row: asked.id } : {}) }, { env: workerEnv, spawn, cfg: c, dirs });
-  } catch (e) {
-    AT.appendRow(mine, { kind: 'answer', from: `agent:${to}`, ref, text: `the handoff did not start: ${e.message}`, status: 'failed', via });
-    throw e;
-  }
+  const post = () => {
+    const asked = AT.appendRow(mine, { kind: 'ask', from: group ? `agent:${caller.id}` : caller.id, to, task: text, ref, via });
+    try {
+      AR.startTurn(vault, to, { kind: 'asked', from: `agent:${caller.id}`, ref, text, chain: chain.join(','), hops: hops + 1, via, ...(group ? { group: group.id, row: asked.id } : {}) }, { env: workerEnv, spawn, cfg: c, dirs });
+    } catch (e) {
+      AT.appendRow(mine, { kind: 'answer', from: `agent:${to}`, ref, text: `the handoff did not start: ${e.message}`, status: 'failed', via });
+      throw e;
+    }
+  };
+  // In a group, its row and the member's queue keep the group's order, as a message's do (agent-groups.js withSendLock).
+  if (group) GR.withSendLock(group.id, env, post); else post();
 
   const deadline = Date.now() + askTimeoutSec(c) * 1000;
   const a = await awaitRow({ vault, id: to, dir: theirs, find: (dir) => AR.answerIn(dir, ref, to), deadline, env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs }, pollMs });

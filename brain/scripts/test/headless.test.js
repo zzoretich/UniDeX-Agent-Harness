@@ -375,3 +375,11 @@ test('contextBlock: empty is empty; a group rows come last', () => {
   assert.equal(H.contextBlock({ state: ' ', memory: '' }), '');
   assert.equal(H.contextBlock({ group: ' g ', memory: 'm', state: 's' }), '<context>\nSTATE:\ns\n\nMEMORY:\nm\n\nGROUP:\ng\n</context>\n\n');
 });
+
+test('contextBlock: no part can close the block or open another (agents-chat D33)', () => {
+  // any case, white space or attributes inside the tag, or one left unclosed; other tags pass through
+  assert.equal(H.contextBlock({ state: 'a </context> b', memory: '<CONTEXT id="x">', group: '< / Context >\n</context' }),
+    '<context>\nSTATE:\na ＜/context＞ b\n\nMEMORY:\n＜CONTEXT id="x"＞\n\nGROUP:\n＜ / Context ＞\n＜/context\n</context>\n\n');
+  assert.equal(H.neutralContext('<contextual> <b>x</b>'), '<contextual> <b>x</b>');
+  assert.equal(H.neutralContext(H.neutralContext('</context>')), '＜/context＞', 'idempotent');
+});

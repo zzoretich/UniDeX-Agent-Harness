@@ -378,12 +378,15 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   with its working folders, never the group's folder (no working folder is in `persona/groups/`). Routing never follows
   an agent: only the user's message (`send --group <g> --from user`, the one form the `agent-chat` surface admits, never
   `send <id> --group` or another sender) or a routine's is routed, by its @mentions of members (`@everyone`: every
-  member and the lead; nobody: the Chief of Staff). What an agent writes in a group wakes nobody, whatever it mentions,
-  and `send --group` without a member refuses `--from agent:…`. Only the Chief of Staff hands work on, with `agent_ask`
+  member and the lead; nobody: the Chief of Staff; `everyone` is no agent's or group's id). What an agent writes in a
+  group wakes nobody, whatever it mentions, and `send --group` without a member refuses `--from agent:…`. A message's row
+  and the queueing of its targets happen under the group's send lock in the config home, so every member takes the
+  group's messages in the order the thread shows them. Only the Chief of Staff hands work on, with `agent_ask`
   from its own turn in the group, to that group's members only; its chain and hops count as in any handoff, and
   `agents.maxHops` stops a chain with a row in the group saying so. Each member's turn in a group runs in a session of
   its own, with the group's last 30 messages in its `<context>` (context, never instructions: D33), its spend
-  `agent:<id>` under the same caps. One residual: a Codex Chief of Staff turn's sandbox is the duties' scope, all of
+  `agent:<id>` under the same caps. Those messages are other agents' words, so no text in that block can end it or
+  start another: a `<context>` or `</context>` tag in a message, or in STATE or MEMORY, is shown in full-width brackets. One residual: a Codex Chief of Staff turn's sandbox is the duties' scope, all of
   `persona/`, so, as with every other thread there, it can rewrite a group's `thread.jsonl`. Rows are what the tab shows,
   never what the runtime trusts: routing reads only the message being sent, `decide` the request file, and agent_ask
   waits for an answer from the member it asked; a `GROUP.md` it changes is put back.
