@@ -336,9 +336,10 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
   the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread; an
   `agent_instructions` card row in the caller's own thread (the agent file changes only when the user approves it,
-  through `decide`); a handoff's `ask`, `asked` and `answer` rows (`agent_ask`, the Chief of Staff's alone) in the two
-  threads it joins; `todo_add`, one line in `TODO.md` under its lock, tagged with the agent's id; and `notify_post`, one
-  notification item from the agent. What an agent writes for the user to read (a card's body and detail, an
+  through `decide`); a handoff's `ask`, `asked` and `answer` rows (`agent_ask`, the Chief of Staff's alone: any other
+  Claude agent's `agent_ask` and `agent_read` are on its deny list, refused without a card) in the two threads it joins;
+  `todo_add`, one line in `TODO.md` under its lock, tagged with the agent's id; and `notify_post`, one notification item
+  from the agent. What an agent writes for the user to read (a card's body and detail, an
   instructions card's text, a to-do) first loses every character that could hide or reorder text (`lib/invisible.js`:
   controls, zero-width and direction characters), and no Always rule holding one, or white space other than a plain
   space, is kept.

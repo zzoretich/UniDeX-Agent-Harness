@@ -70,11 +70,12 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   assert.equal(one.args[1], 'hi there');
   assert.deepEqual([flag(one.args, '--agent'), flag(one.args, '--permission-mode'), flag(one.args, '--max-budget-usd')], ['assistant', 'default', '1.00']);
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
-  assert.equal(flag(one.args, '--disallowedTools'), 'Edit(persona/agents/assistant/thread.jsonl),Write(persona/agents/assistant/thread.jsonl)');
+  assert.equal(flag(one.args, '--disallowedTools'), 'Edit(persona/agents/assistant/thread.jsonl),Write(persona/agents/assistant/thread.jsonl),'
+    + 'mcp__plugin_agenticos_agenticos__agent_ask,mcp__plugin_agenticos_agenticos__agent_read');
   assert.equal(one.cwd, fs.realpathSync(w.vault), 'claude runs from the vault so relative allow rules resolve');
   // MCP_TOOL_TIMEOUT: a user-started turn's approval card may wait its full 24 h (agents-chat D28), plus five minutes;
   // CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: every Bash call starts at the vault root, where no agent writes
-  assert.deepEqual(one.env, { headless: '1', id: 'assistant', run: rows[1].run, chain: 'assistant', hops: '0', from: 'user', mcpTimeout: String(24 * 3600000 + 5 * 60000), keepCwd: '1' });
+  assert.deepEqual(one.env, { headless: '1', id: 'assistant', run: rows[1].run, chain: 'assistant', hops: '0', from: 'user', mcpTimeout: String(24 * 3600000 + 5 * 60000), keepCwd: '1', host: 'claude' });
 
   h.send('assistant', 'and again');
   await h.settle();
@@ -297,6 +298,15 @@ test('the daily cap: once agents.perDayUsd is spent, the next turn is a cap card
   hz.send('assistant', 'hi');
   await hz.settle();
   assert.deepEqual([z.log().length, z.rows().pop().type], [0, 'cap']);
+});
+
+test('only the Chief of Staff\'s turn may call agent_ask and agent_read: any other Claude agent\'s is denied outright, never a card (C3)', () => {
+  const thread = (id) => [`Edit(persona/agents/${id}/thread.jsonl)`, `Write(persona/agents/${id}/thread.jsonl)`];
+  assert.deepEqual(AR.deniedFor('assistant'), [...thread('assistant'), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']);
+  assert.deepEqual(AR.deniedFor('persona'), thread('persona'), 'the Chief of Staff\'s own handoff tools stay allowed (D22)');
+  const w = world({ agents: { assistant: 'claude' } });
+  const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
+  for (const t of AR.CHIEF_TOOLS) assert.equal(list.includes(t), false, t);
 });
 
 test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos tools, allow.json; the vault\'s copy of agent.json counts for nothing', () => {

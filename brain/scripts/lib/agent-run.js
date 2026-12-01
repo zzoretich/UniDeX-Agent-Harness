@@ -22,7 +22,8 @@
  *     allow.json holds. The Chief of Staff's write rules are the duties' scope (duty-guard.js claudeTools), which never
  *     names a guarded file: instruction-guard denies those headless anyway; it alone also gets agent_ask and agent_read
  *     (D22). allow.json's rules each pass agent-approve.js ruleRefusal first (a hand edit or an older writer never widens
- *     a turn). deniedFor(id) is the --disallowedTools list: the chat folder's thread.jsonl, which only the runtime writes.
+ *     a turn). deniedFor(id) is the --disallowedTools list: the chat folder's thread.jsonl, which only the runtime writes,
+ *     and for any other agent agent_ask and agent_read, denied outright rather than sent to a card.
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
  *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops }. Under
  *     the state lock: reap a dead worker's lock, append the row, queue the input, and start a worker only when no live one
@@ -133,7 +134,8 @@ const READ_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Skill'];
 /** The agenticos tools every agent turn may call without a card (D24: to-dos and notifications go through these;
  *  agent_instructions posts a card of its own). */
 const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'agent_instructions', 'recall', 'memory_search', 'memory_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
-/** The Chief of Staff's handoff tools (D22): in its allowlist only; agent-ask.js refuses anyone else anyway. */
+/** The Chief of Staff's handoff tools (D22): in its allowlist, in every other agent's deny list (deniedFor); agent-ask.js
+ *  refuses anyone else anyway. */
 const CHIEF_TOOLS = ['agent_ask', 'agent_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
 /** persona/ folders that are no agent's working folder, though write-areas.js reads persona/<name>/ as one. */
 const NOT_AGENT_FOLDERS = ['agents', 'groups', 'teams'];
@@ -351,10 +353,11 @@ function allowedFor(vault, id, host = 'claude', { env = process.env, dirs } = {}
   return host === 'codex' ? [] : out;
 }
 
-/** A Claude turn's --disallowedTools: its thread, which only the runtime writes (the chat folder is otherwise its own). */
+/** A Claude turn's --disallowedTools: its thread, which only the runtime writes (the chat folder is otherwise its own),
+ *  and for any agent but the Chief of Staff its handoff tools (D22), so a call is denied outright, never a card. */
 function deniedFor(id) {
   const thread = `${chatRel(checkId(id))}/thread.jsonl`;
-  return [`Edit(${thread})`, `Write(${thread})`];
+  return [`Edit(${thread})`, `Write(${thread})`, ...(id === AT.PERSONA_ID ? [] : CHIEF_TOOLS)];
 }
 
 /** A Codex turn's --add-dir folders (absolute, made when missing): the workdirs; for the Chief of Staff the duties' scope
