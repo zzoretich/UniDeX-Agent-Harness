@@ -17,11 +17,13 @@ const { main } = require('../agent.js');
 
 const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
 
-// FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff). `vars` in the log: the agent variables
-// its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS). Without -p it is an interactive
-// session (`aos agent attach`): it writes its pid to FAKE_PIDFILE and waits until the file FAKE_GO exists (each when set),
-// then leaves one turn in the session's transcript under <CLAUDE_CONFIG_DIR>/projects/ (the one already there, else a new
-// one) and exits FAKE_EXIT.
+// FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff). FAKE_MODE approve: the turn asks the
+// approve tool for one Bash call before it replies, and the reply says how the card was answered; FAKE_CARD_TTL_MS gives
+// that card a test's short lifetime (requestApproval's cardTtlMs) for a turn that is not the user's. `vars` in the log: the
+// agent variables its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS). Without -p it is
+// an interactive session (`aos agent attach`): it writes its pid to FAKE_PIDFILE and waits until the file FAKE_GO exists
+// (each when set), then leaves one turn in the session's transcript under <CLAUDE_CONFIG_DIR>/projects/ (the one already
+// there, else a new one) and exits FAKE_EXIT.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs');
 const args = process.argv.slice(2);
@@ -73,9 +75,19 @@ if (e.FAKE_MODE === 'kid') {
   require('child_process').spawn(process.execPath, ['-e', kid, e.FAKE_KID_PIDFILE, e.FAKE_KID_FILE], { stdio: 'ignore' });
 }
 if (e.FAKE_MODE === 'hang' || e.FAKE_MODE === 'trap' || e.FAKE_MODE === 'kid') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
-out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'notes.md' } }] } });
-out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'text', text: e.FAKE_REPLY || 'hello' }] } });
-out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, total_cost_usd: 0.05, usage: { input_tokens: 10, output_tokens: 5 } });
+const finish = (text) => {
+  out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'notes.md' } }] } });
+  out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'text', text }] } });
+  out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, total_cost_usd: 0.05, usage: { input_tokens: 10, output_tokens: 5 } });
+};
+// a call outside the allowlist first, as Claude Code sends it to the approve tool (FAKE_APPROVE: agent-approve.js, whose
+// requestApproval that tool calls); the reply is how its card was answered
+if (e.FAKE_MODE === 'approve') {
+  require(e.FAKE_APPROVE).requestApproval({ vault: process.cwd(), id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, toolName: 'Bash', input: { command: 'npm test' }, from: e.AOS_AGENT_FROM, env: e, pollMs: 10, cardTtlMs: Number(e.FAKE_CARD_TTL_MS) || undefined })
+    .then((a) => finish(a.behavior === 'allow' ? 'ran npm test' : a.message));
+  return;
+}
+finish(e.FAKE_REPLY || 'hello');
 `;
 const FAKE_CODEX = `#!/usr/bin/env node
 const fs = require('fs'); const path = require('path');

@@ -98,6 +98,45 @@ test('localDenied: a local routine never writes what feeds hosted sessions', () 
   assert.match(store.validate({ ...base, kind: 'duty', engine: undefined, writes: ['brain/memory/feedback/'] }).join(), /guarded instruction \(rule\)/, 'duties cannot write active feedback rules');
 });
 
+// agents-chat D13, §4.5: a prompt routine may name the agent it runs as (the Chief of Staff's id is persona). validate
+// checks the id against the known agents its caller passes; read, list and write pass agents.json's, beside the routines
+// folder (brain/_index/), so a routine names only an agent `aos agents sync` lists.
+test('validate: agent must be a known agent id or persona, only on prompt routines', () => {
+  const base = { slug: 'ok-slug', schema: 1, name: 'x', kind: 'prompt', schedule: '0 9 * * *', enabled: true, body: 'hi' };
+  const agents = ['assistant', 'researcher'];
+  const unknown = (id) => `agent ${id} is neither persona nor an agent in brain/_index/agents.json (aos agents sync refreshes it)`;
+  assert.deepEqual(store.validate({ ...base, agent: 'assistant' }, { agents }), []);
+  assert.deepEqual(store.validate({ ...base, agent: 'assistant', model: 'sonnet', budgetUsd: 0.5, timeoutSec: 900 }, { agents }), []);
+  assert.deepEqual(store.validate({ ...base, agent: 'persona' }, { agents: [] }), [], 'the Chief of Staff is always an agent');
+  assert.deepEqual(store.validate({ ...base, agent: 'penny' }, { agents }), [unknown('penny')]);
+  assert.deepEqual(store.validate({ ...base, kind: 'duty', body: '', agent: 'assistant' }, { agents }), ['agent is for prompt routines only']);
+  assert.deepEqual(store.validate({ ...base, kind: 'command', argv: ['ls'], agent: 'assistant' }, { agents }), ['agent is for prompt routines only']);
+  for (const agent of ['', ' ', 3, true, null, '-x', 'a b', '../x', ['assistant']]) {
+    assert.deepEqual(store.validate({ ...base, agent }, { agents }), ['agent must be an agent id'], JSON.stringify(agent));
+  }
+  assert.deepEqual(store.validate({ ...base, agent: 'assistant', engine: 'claude' }, { agents }), ['engine and agent do not go together: an agent routine runs on its agent\'s host']);
+  assert.deepEqual(store.validate({ ...base, agent: 'penny' }), [], 'with no agents to check against, only the shape (the HUD mirror\'s rule)');
+  assert.equal(store.KEY_ORDER[store.KEY_ORDER.indexOf('engine') + 1], 'agent', 'agent sits after engine');
+
+  const vault = tmpDir();
+  const dir = path.join(vault, 'brain', 'routines');
+  const index = path.join(vault, 'brain', '_index', 'agents.json');
+  const r = { ...base, slug: 'brief', agent: 'assistant' };
+  assert.throws(() => store.write(r, { dir }), (e) => e.message === `invalid routine: ${unknown('assistant')}`, 'no agents.json yet: only persona');
+  fs.mkdirSync(path.dirname(index), { recursive: true });
+  fs.writeFileSync(index, JSON.stringify({ schema: 1, agents: [{ id: 'assistant', name: 'assistant' }] }));
+  store.write(r, { dir });
+  assert.match(fs.readFileSync(path.join(dir, 'brief.md'), 'utf8'), /\nenabled: true\nagent: assistant\n---/);
+  assert.deepEqual([store.read('brief', { dir }).agent, store.read('brief', { dir }).errors], ['assistant', []]);
+  fs.writeFileSync(index, JSON.stringify({ schema: 1, agents: [{ id: 'researcher' }] })); // the agent went away
+  assert.deepEqual(store.read('brief', { dir }).errors, [unknown('assistant')]);
+  assert.deepEqual(store.list({ dir })[0].errors, [unknown('assistant')]);
+  fs.writeFileSync(index, '{ torn');
+  assert.deepEqual(store.read('brief', { dir }).errors, [unknown('assistant')], 'an unreadable agents.json lists no agent');
+  fs.writeFileSync(index, JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }] }));
+  assert.deepEqual(store.read('brief', { dir, agentsFile: path.join(vault, 'elsewhere.json') }).errors, [unknown('assistant')], 'agentsFile names another list');
+});
+
 test('KEY_ORDER: engine sits before model, maxTurns after budgetUsd, output after writes', () => {
   const text = store.toFile({ slug: 'k', schema: 1, name: 'K', kind: 'prompt', schedule: '0 9 * * *', enabled: true, output: 'notify', writes: ['notes/'], maxTurns: 8, model: 'qwen3.5:4b', engine: 'local', body: 'go' });
   assert.equal(text, '---\nschema: 1\nname: K\nkind: prompt\nschedule: "0 9 * * *"\nenabled: true\nengine: local\nmodel: "qwen3.5:4b"\nmaxTurns: 8\nwrites: [notes/]\noutput: notify\n---\n\ngo\n');

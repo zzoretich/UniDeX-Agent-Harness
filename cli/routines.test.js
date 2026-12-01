@@ -274,3 +274,63 @@ test('list: a duty run recorded only in persona/journal/logs shows as its last r
   await R.main(['list', '--json'], { configDir: w.configDir, io: w.io, now: NOW });
   assert.equal(JSON.parse(w.out()).routines[0].last.trigger, 'duty-log');
 });
+
+// ---------- new (agents-chat D13, §4.5) ----------
+
+test('routines new writes a valid routine and syncs; refused headless', async () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }] }));
+  let synced = 0;
+  const installSchedules = () => { synced++; return { platform: 'linux', written: [], removed: [], labels: ['com.agenticos.morning-brief'], warnings: [] }; };
+  const env = { ...process.env };
+  delete env.AOS_HEADLESS;
+  const opts = { configDir: w.configDir, io: w.io, installSchedules, env };
+  const argv = (slug, over = {}) => {
+    const f = { name: 'Morning brief', schedule: '0 9 * * 1-5', agent: 'assistant', ...over };
+    return ['new', slug, ...Object.entries(f).flatMap(([k, v]) => (v === null ? [] : [`--${k}`, v])), '--', 'Summarise', 'the', 'inbox.'];
+  };
+  assert.equal(await R.main(argv('morning-brief'), opts), 0, w.errs.join('\n'));
+  const r = store.read('morning-brief', { dir: w.dir });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual([r.name, r.kind, r.schedule, r.enabled, r.agent, r.body.trim()], ['Morning brief', 'prompt', '0 9 * * 1-5', true, 'assistant', 'Summarise the inbox.']);
+  assert.equal(synced, 1, 'then sync');
+  assert.match(w.out(), /morning-brief: written to brain\/routines\/morning-brief\.md[\s\S]*routines: scheduled com\.agenticos\.morning-brief/);
+
+  // a routine never overwrites another; a bad schedule or an unknown agent is refused with the store's reason; nothing written
+  const before = fs.readFileSync(path.join(w.dir, 'morning-brief.md'), 'utf8');
+  w.errs.length = 0;
+  assert.equal(await R.main(argv('morning-brief', { name: 'Other' }), opts), 2);
+  assert.match(w.errs.join('\n'), /exists already/);
+  assert.equal(fs.readFileSync(path.join(w.dir, 'morning-brief.md'), 'utf8'), before);
+  assert.equal(await R.main(argv('nightly', { schedule: '61 9 * * *' }), opts), 2);
+  assert.match(w.errs.join('\n'), /schedule: /);
+  assert.equal(await R.main(argv('nightly', { agent: 'penny' }), opts), 2);
+  assert.match(w.errs.join('\n'), /agent penny is neither persona nor an agent/);
+  assert.equal(await R.main(argv('nightly', { name: 'Two\nlines' }), opts), 2, 'a name of two lines would break the frontmatter');
+  assert.match(w.errs.join('\n'), /one line each/);
+  assert.equal(fs.existsSync(path.join(w.dir, 'nightly.md')), false);
+  assert.equal(synced, 1);
+  for (const missing of ['name', 'schedule', 'agent']) await assert.rejects(() => R.main(argv('nightly', { [missing]: null }), opts), R.UsageError, missing);
+  await assert.rejects(() => R.main(['new', 'nightly', '--name', 'N', '--schedule', '0 9 * * *', '--agent', 'assistant'], opts), /-- <prompt>/);
+  await assert.rejects(() => R.main(['new', '--name', 'N'], opts), R.UsageError);
+
+  // headless (a duty, a routine, an agent's turn): refused, nothing written, no sync
+  w.errs.length = 0;
+  assert.equal(await R.main(argv('nightly'), { ...opts, env: { ...env, AOS_HEADLESS: '1' } }), 1);
+  assert.match(w.errs.join('\n'), /refused headless/);
+  assert.equal(fs.existsSync(path.join(w.dir, 'nightly.md')), false);
+  assert.equal(synced, 1);
+});
+
+// T9-R1: --dry-run and --json reach new's parser, which refuses both: a preview must never write a routine or schedule it.
+test('routines new refuses --dry-run and --json with a usage error, writing nothing and syncing nothing', async () => {
+  const w = world();
+  let synced = 0;
+  const opts = { configDir: w.configDir, io: w.io, installSchedules: () => { synced++; return { platform: 'linux', written: [], removed: [], labels: [], warnings: [] }; } };
+  for (const flag of ['--dry-run', '--json']) {
+    await assert.rejects(() => R.main(['new', 'brief', '--name', 'Brief', '--schedule', '0 9 * * *', '--agent', 'persona', flag, '--', 'Read.'], opts),
+      (e) => e instanceof R.UsageError && new RegExp(`^routines new has no ${flag}; nothing was written$`).test(e.message), flag);
+  }
+  assert.equal(fs.existsSync(path.join(w.dir, 'brief.md')), false);
+  assert.equal(synced, 0);
+});

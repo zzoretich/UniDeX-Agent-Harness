@@ -25,7 +25,8 @@ function sandbox() {
     '#!/bin/sh',
     FAKE_AUTH,
     '[ -n "${FAKE_ARGS:-}" ] && printf "%s\\n" "$@" > "$FAKE_ARGS"',
-    '[ -n "${FAKE_JOURNAL:-}" ] && { mkdir -p "$(dirname "$FAKE_JOURNAL")"; printf "\\n## 09:00 — duty: testduty\\n- status: OK\\n" >> "$FAKE_JOURNAL"; }',
+    '[ -n "${FAKE_JOURNAL:-}" ] && { mkdir -p "$(dirname "$FAKE_JOURNAL")"; printf "\\n## 09:00 — duty: testduty\\n- status: ${FAKE_STATUS:-OK}\\n" >> "$FAKE_JOURNAL"; }',
+    '[ -n "${FAKE_JOURNAL:-}" ] && [ -n "${FAKE_DID:-}" ] && printf -- "- did: %s\\n" "$FAKE_DID" >> "$FAKE_JOURNAL"',
     '[ -n "${FAKE_TAMPER:-}" ] && { mkdir -p "$(dirname "$FAKE_TAMPER")"; echo tampered >> "$FAKE_TAMPER"; }',
     '[ -n "${FAKE_COPY_FROM:-}" ] && cp "$FAKE_COPY_FROM" "$FAKE_COPY_TO"',
     'echo "{\\"type\\":\\"result\\",\\"result\\":\\"done\\",\\"total_cost_usd\\":0.0123,\\"usage\\":{\\"input_tokens\\":10,\\"output_tokens\\":5},\\"duration_ms\\":100}"',
@@ -215,6 +216,48 @@ test('the daily duty cap (persona.perDayUsd over duty:* rows) skips the duty wit
   const journal = fs.readFileSync(s.journal, 'utf8');
   assert.match(journal, /## \d{2}:\d{2} — duty: testduty\n- status: SKIPPED daily-cap/);
   assert.ok(!journal.includes('status: OK'), 'the fake claude never ran');
+});
+
+// agents-chat D13, §4.5: a duty is the Chief of Staff's routine, and its journal line lands in its chat as a `routine` row
+// (agent.js note: a row that starts no turn). The row's status is the run's: ok or issues as the entry says, failed, skipped.
+test('run-duty appends one routine row to persona\'s thread with the duty\'s status', () => {
+  const s = sandbox();
+  const thread = path.join(s.vault, 'persona', 'agents', 'persona', 'thread.jsonl');
+  const rows = () => { try { return fs.readFileSync(thread, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const last = () => { const r = rows().pop(); return [r.kind, r.from, r.slug, r.status, r.text]; };
+  let r = run(['testduty'], { ...s.env, FAKE_JOURNAL: s.journal, FAKE_STATUS: 'ISSUES', FAKE_DID: 'checked two workspaces;\u202e one build fails\u200b' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(rows().length, 1, 'one row per run');
+  assert.deepEqual(last(), ['routine', 'routine:testduty', 'testduty', 'issues', 'checked two workspaces; one build fails'], 'a model\'s words lose their invisible characters');
+  r = run(['testduty'], { ...s.env, FAKE_JOURNAL: s.journal });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(last(), ['routine', 'routine:testduty', 'testduty', 'ok', 'testduty: OK'], 'no did: line, so its status line');
+  r = run(['testduty'], s.env); // never journals: the runner's FAILED entry
+  assert.equal(r.status, 1);
+  assert.deepEqual(last().slice(0, 4), ['routine', 'routine:testduty', 'testduty', 'failed']);
+  assert.match(last()[4], /^runner-detected failure \(exit 0, no journal entry\) — see /);
+  assert.equal(rows().length, 3);
+  assert.equal(fs.existsSync(path.join(path.dirname(s.env.AOS_CONFIG), 'agenticos-agents')), false, 'a note starts no turn: no queue, no lock');
+  assert.match(fs.readFileSync(path.join(s.logDir, 'duty-testduty.log'), 'utf8').trim().split('\n').filter((l) => /duty=testduty/.test(l)).slice(-1)[0], /FAILED \(contract unmet\)$/);
+
+  // a thread that cannot take the row never fails the duty: one log line says so, and the log still ends with its result
+  fs.rmSync(thread);
+  fs.mkdirSync(thread);
+  r = run(['testduty'], { ...s.env, FAKE_JOURNAL: s.journal, FAKE_DID: 'all quiet' });
+  assert.equal(r.status, 0, r.stderr);
+  const log = fs.readFileSync(path.join(s.logDir, 'duty-testduty.log'), 'utf8').trim().split('\n');
+  assert.ok(log.some((l) => /duty=testduty could not post its journal line to the Chief of Staff's chat/.test(l)));
+  assert.match(log[log.length - 1], /duty=testduty done \(exit 0\)$/, 'the log ends with the run\'s result (the duty log reader reads the last line)');
+
+  // a skipped duty (the daily cap) posts its SKIPPED line
+  const t = sandbox();
+  fs.writeFileSync(path.join(t.vault, 'brain', '_index', 'provider-spend.jsonl'),
+    `${JSON.stringify({ ts: new Date().toISOString(), feature: 'duty:other', provider: 'claude', model: 'haiku', usd: 6, inputTokens: 1, outputTokens: 1, ms: 1 })}\n`);
+  r = run(['testduty'], { ...t.env, FAKE_JOURNAL: t.journal });
+  assert.equal(r.status, 0, r.stderr);
+  const sk = fs.readFileSync(path.join(t.vault, 'persona', 'agents', 'persona', 'thread.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(sk.map((x) => [x.kind, x.slug, x.status]), [['routine', 'testduty', 'skipped']]);
+  assert.match(sk[0].text, /^nothing — /);
 });
 
 test('hook spend alone never blocks a duty', () => {

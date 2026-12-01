@@ -297,6 +297,9 @@ test('parseArgs handles value flags, --no-flags, booleans and positionals', () =
   // `aos routines hosts --refresh` (host-routines D4): a boolean flag the dispatcher forwards to cli/routines.js.
   assert.deepEqual(parseArgs(['routines', 'hosts', '--refresh', '--json']), { cmd: 'routines', sub: ['hosts'], flags: { refresh: true, json: true } });
   assert.deepEqual(parseArgs(['routines', 'import-cloud', '-']).sub, ['import-cloud', '-']);
+  // `aos routines new` (agents-chat §4.5): --schedule and --agent take a value, and everything after `--` is the prompt.
+  assert.deepEqual(parseArgs(['routines', 'new', 'brief', '--name', 'Brief', '--schedule', '0 9 * * *', '--agent', 'assistant', '--', 'Read', '--json', 'it']),
+    { cmd: 'routines', sub: ['new', 'brief'], flags: { name: 'Brief', schedule: '0 9 * * *', agent: 'assistant' }, text: 'Read --json it' });
   // A single-dash token is a usage error, not a positional: `aos init -y` must not silently start an interactive install.
   assert.throws(() => parseArgs(['init', '-y']), /unknown flag -y/);
 });
@@ -1167,12 +1170,43 @@ test('init over an install from before 2.0 pins what it runs on, as upgrade does
   assert.equal(readJson(path.join(fresh.vault, 'brain', 'config.json')).persona.model, 'claude-opus-5-5', 'a new install starts on the chief role');
 });
 
+// T9-R1: `aos routines new` gets --dry-run and --json, which it refuses (exit 2) before it writes or syncs anything.
+test('aos routines new refuses --dry-run and --json (exit 2), writing nothing and syncing nothing', () => {
+  const sb = sandbox();
+  fs.mkdirSync(path.join(sb.vault, 'brain', '_index'), { recursive: true });
+  fs.writeFileSync(path.join(sb.cfg, 'agenticos.json'), JSON.stringify({ vault: sb.vault, node: process.execPath }));
+  // Fakes for the two OS schedulers (cli/schedule.js AOS_*_BIN seams): nothing here may touch the real launchd or crontab.
+  const sched = path.join(sb.dir, 'scheduler.log');
+  const fake = path.join(sb.dir, 'fake-scheduler');
+  fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${JSON.stringify(sched)}\n[ "$1" = "-l" ] && { echo "no crontab for test" >&2; exit 1; }\ncat > /dev/null\n`, { mode: 0o755 });
+  const env = { AOS_LAUNCHCTL_BIN: fake, AOS_CRONTAB_BIN: fake };
+  const file = path.join(sb.vault, 'brain', 'routines', 'brief.md');
+  const argv = (...extra) => ['routines', 'new', 'brief', '--name', 'Brief', '--schedule', '0 9 * * *', '--agent', 'persona', ...extra, '--', 'Read', 'the', 'inbox.'];
+  for (const flag of ['--dry-run', '--json']) {
+    const r = aos(sb, argv(flag), env);
+    assert.equal(r.status, 2, `${flag}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, new RegExp(`routines new has no ${flag}; nothing was written`));
+    assert.equal(fs.existsSync(file), false, `${flag}: no routine written`);
+    assert.equal(fs.existsSync(sched), false, `${flag}: no sync`);
+  }
+  const r = aos(sb, argv(), env);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(fs.readFileSync(file, 'utf8'), /^agent: persona$/m);
+  assert.ok(fs.existsSync(sched), 'the real command syncs, through the fake scheduler');
+});
+
 test('the migrate flags are refused outside aos migrate (usage, exit 2)', () => {
   const sb = sandbox();
   for (const args of [['doctor', '--undo'], ['upgrade', '--apply'], ['status', '--chief'], ['doctor', '--decline'], ['provider', '--status']]) {
     const r = aos(sb, args);
     assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
     assert.match(r.stderr, new RegExp(`${args[1]} is only for \`aos migrate\``));
+  }
+  // `-- <text>` is aos routines new's prompt, and nothing else's
+  for (const args of [['doctor', '--', 'x'], ['routines', 'list', '--', 'x']]) {
+    const r = aos(sb, args);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stderr, /-- <text> goes with aos routines new only/);
   }
 });
 
@@ -1419,7 +1453,7 @@ test('direct wiring (a Codex CLI without plugins): init --host both wires the pl
   const older = approved.slice(0, cut).replace('command = "sh"', 'command = "sh"\nstartup_timeout_sec = 30');
   fs.writeFileSync(toml, older);
   const dr2 = aos(sb, ['doctor'], { FAKE_PLUGIN_PATH: path.join(ROOT, 'plugin') });
-  assert.match(dr2.stdout, /FAIL\s+codex MCP declared\s+registered, but .*config\.toml lacks approval_mode = "approve" for computer_open, computer_click, computer_type, computer_key, computer_scroll, computer_tab, computer_nav, computer_hover, agent_ask, todo_add, notify_post, agent_instructions — run: aos upgrade \(it writes them in place/);
+  assert.match(dr2.stdout, /FAIL\s+codex MCP declared\s+registered, but .*config\.toml lacks approval_mode = "approve" for computer_open, computer_click, computer_type, computer_key, computer_scroll, computer_tab, computer_nav, computer_hover, agent_ask, todo_add, notify_post, agent_instructions, routine_propose — run: aos upgrade \(it writes them in place/);
   const fixLog = fs.readFileSync(path.join(sb.dir, 'codex.log'), 'utf8').split('\n').length;
   const up0 = aos(sb, ['upgrade', '--no-obsidian', '--from-local', ROOT]);
   assert.equal(up0.status, 0, up0.stderr + up0.stdout);

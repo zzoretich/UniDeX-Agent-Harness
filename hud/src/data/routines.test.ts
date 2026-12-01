@@ -197,6 +197,9 @@ test("engine, maxTurns, writes and output: the runtime's constants and verdicts"
     { output: "workspaces/app/NOTES.md" }, { output: "brain/routines/log.md" }, { output: ".obsidian/x.md" }, { output: "notes/.hidden/x.md" },
     { kind: "duty", writes: ["workspaces/"] }, { kind: "duty", writes: ["brain/scripts/x.js"] }, { kind: "duty", writes: [".git/"] },
     { kind: "duty", writes: ["persona/IDENTITY.md"] }, { kind: "duty", writes: ["persona/journal/", "MEMORY.md"] },
+    // agents-chat D13: the agent's shape (the runtime checks the id against agents.json only where it has the list).
+    { agent: "assistant" }, { agent: "persona" }, { agent: "assistant", model: "sonnet", budgetUsd: 0.5 }, { kind: "duty", agent: "assistant" },
+    { kind: "command", argv: ["ls"], agent: "assistant" }, { agent: "-x" }, { agent: "a b" }, { agent: "" }, { agent: "assistant", engine: "claude" },
   ];
   for (const c of cases) assert.deepEqual(validateRoutine({ ...base, ...c }), store.validate({ ...base, ...c }), JSON.stringify(c));
   assert.deepEqual(validateRoutine({ ...base, writes: ["workspaces/app/"] }), ["writes: workspaces/app/ is off limits to a local routine (guarded (workspaces/))"]);

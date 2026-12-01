@@ -604,3 +604,132 @@ test('card files never follow a symlink: a planted request is unknown, a planted
   const d = await cli(w, ['decide', 'assistant', b.card, 'allow']);
   assert.equal(d.code, 1, 'the answer slot is taken: decide never writes through it');
 });
+
+// ── routine cards (agents-chat D13, §4.5) ──
+
+const sha = (text) => require('crypto').createHash('sha256').update(text, 'utf8').digest('hex');
+const textOf = (res) => res.content.map((c) => c.text).join('\n');
+const ROUTINES_CLI = path.join(__dirname, '..', '..', '..', 'cli', 'routines.js');
+/** Create's aos routines new, the checkout's (aos upgrade puts it beside the runtime), with the OS schedules stubbed. */
+function routinesDeps() {
+  const synced = [];
+  return { synced, routines: { cli: require(ROUTINES_CLI), installSchedules: (o) => { synced.push(o); return { platform: 'linux', written: [], removed: [], labels: ['com.agenticos.morning-brief'], warnings: [] }; } } };
+}
+function cliWith(w, argv, deps, env = w.env) {
+  const out = [];
+  const err = [];
+  return Promise.resolve(main(argv, { out: (s) => out.push(s), err: (s) => err.push(s), env, vault: w.vault, cfg: w.cfg, deps }))
+    .then((code) => ({ code, out: out.join(''), err: err.join('') }));
+}
+const listAgents = (w) => fs.writeFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }, { id: 'researcher' }] }));
+const routinesDir = (w) => path.join(w.vault, 'brain', 'routines');
+
+test('routine_propose writes a routine card; decide allow creates it', async () => {
+  const w = world();
+  listAgents(w);
+  const call = (client, args) => client.callTool({ name: 'routine_propose', arguments: args });
+  // no caller: a headless job that is no agent's turn
+  await withClient(w, {}, async (client) => {
+    const res = await call(client, { name: 'Morning brief', schedule: '0 9 * * 1-5', prompt: 'Summarise the inbox.' });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /agent's chat turn/);
+  });
+  await withClient(w, { AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'r1', AOS_AGENT_FROM: 'user' }, async (client) => {
+    for (const [args, re] of [
+      [{ name: 'Brief', schedule: '61 9 * * *', prompt: 'x' }, /schedule: /],
+      [{ name: 'Brief', schedule: '0 9 * * *', prompt: ' ​‮ ' }, /needs the prompt/],
+      [{ name: '!?', schedule: '0 9 * * *', prompt: 'x' }, /two letters or digits/],
+      [{ name: 'Brief', schedule: '0 9 * * *', prompt: 'x'.repeat(8001) }, /8000/],
+    ]) {
+      const res = await call(client, args);
+      assert.equal(res.isError, true, JSON.stringify(args));
+      assert.match(textOf(res), re);
+    }
+    assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'agents')), false, 'bad input writes no card');
+    const res = await call(client, { name: 'Morning‮ brief', schedule: ' 0 9  * * 1-5 ', prompt: 'Summarise the inbox.​\r\n\tKeep it short.' });
+    assert.notEqual(res.isError, true, textOf(res));
+    assert.match(textOf(res), /c_[0-9a-z]+/);
+  });
+  assert.equal(fs.existsSync(routinesDir(w)), false, 'a card, no routine yet');
+  const row = w.rows().find((r) => r.kind === 'card');
+  assert.deepEqual([row.type, row.from, row.run, row.slug, row.name, row.schedule, row.agent, row.actions],
+    ['routine', 'assistant', 'r1', 'morning-brief', 'Morning brief', '0 9 * * 1-5', 'assistant', ['allow', 'deny']], 'invisible characters dropped, white space folded');
+  assert.equal(row.body, 'Name: Morning brief\nSchedule: 0 9 * * 1-5 (Weekdays at 09:00)\nRuns as: assistant\nFile: brain/routines/morning-brief.md\n\nSummarise the inbox.\n\tKeep it short.');
+  assert.ok(Date.parse(row.expiresAt) - Date.now() > 23 * 60 * MIN, 'a user-started turn\'s card lives 24 h');
+  const reqFile = path.join(w.cards(), `${row.card}.request.json`);
+  assert.equal(mode(reqFile), 0o600);
+  const req = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+  assert.deepEqual([req.type, req.slug, req.name, req.schedule, req.agent, req.prompt, req.rule, req.from],
+    ['routine', 'morning-brief', 'Morning brief', '0 9 * * 1-5', 'assistant', 'Summarise the inbox.\n\tKeep it short.', null, 'user']);
+
+  // Create: aos routines new with the request's fields, then its sync
+  const d = routinesDeps();
+  let r = await cliWith(w, ['decide', 'assistant', row.card, 'allow', '--expect', sha(row.body)], d);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /allowed c_[0-9a-z]+: routine morning-brief is written \(brain\/routines\/morning-brief\.md\) and scheduled; it runs as assistant/);
+  const S = require('../lib/routines-store.js');
+  const made = S.read('morning-brief', { dir: routinesDir(w) });
+  assert.deepEqual(made.errors, []);
+  assert.deepEqual([made.name, made.kind, made.schedule, made.enabled, made.agent, made.body.trim()], ['Morning brief', 'prompt', '0 9 * * 1-5', true, 'assistant', 'Summarise the inbox.\n\tKeep it short.']);
+  assert.equal(d.synced.length, 1, 'then aos routines sync');
+  const dec = w.rows().filter((x) => x.kind === 'decision').pop();
+  assert.deepEqual([dec.card, dec.choice, dec.by, dec.type, dec.slug, dec.created, dec.synced], [row.card, 'allow', 'user', 'routine', 'morning-brief', true, true]);
+  r = await cliWith(w, ['decide', 'assistant', row.card, 'allow', '--expect', sha(row.body)], d);
+  assert.deepEqual([r.code, /already answered/.test(r.err)], [1, true], 'answered once');
+
+  // the same name again gets the next free file name; deny writes nothing; a new user message withdraws an open one
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'r2', AOS_AGENT_FROM: 'routine:x' };
+  const c2 = AA.requestRoutine({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, name: 'Morning brief', schedule: '0 9 * * *', prompt: 'Again.', env: turn, cfg: w.cfg });
+  assert.equal(c2.slug, 'morning-brief-2');
+  const exp = Date.parse(w.rows().find((x) => x.card === c2.card).expiresAt) - Date.now();
+  assert.ok(exp > 29 * MIN && exp <= 30 * MIN, 'an unattended turn\'s card lives agents.cardTtlMin');
+  assert.equal((await cliWith(w, ['decide', 'assistant', c2.card, 'deny'], d)).code, 0);
+  assert.equal(fs.existsSync(path.join(routinesDir(w), 'morning-brief-2.md')), false);
+  const c3 = AA.requestRoutine({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, name: 'Evening wrap', schedule: '0 18 * * *', prompt: 'Wrap up.', env: turn, cfg: w.cfg });
+  AR.startTurn(w.vault, 'assistant', { text: 'never mind' }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
+  const moved = w.rows().filter((x) => x.kind === 'decision').pop();
+  assert.deepEqual([moved.card, moved.by, moved.type], [c3.card, 'moved-on', 'routine']);
+  assert.equal(d.synced.length, 1);
+
+  // Create is refused, the card left open, when the file name was taken meanwhile or aos routines new is not beside the runtime
+  const c4 = AA.requestRoutine({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, name: 'Weekly review', schedule: '0 9 * * 1', prompt: 'Review.', env: turn, cfg: w.cfg });
+  const body4 = w.rows().find((x) => x.card === c4.card).body;
+  r = await cliWith(w, ['decide', 'assistant', c4.card, 'allow', '--expect', sha(body4)], {});
+  assert.equal(r.code, 1);
+  assert.match(r.err, /aos routines new is not beside the runtime/);
+  S.write({ slug: 'weekly-review', schema: 1, name: 'Mine', kind: 'command', schedule: '0 9 * * 1', enabled: false, argv: ['true'] }, { dir: routinesDir(w) });
+  r = await cliWith(w, ['decide', 'assistant', c4.card, 'allow', '--expect', sha(body4)], d);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /exists already/);
+  assert.equal(S.read('weekly-review', { dir: routinesDir(w) }).name, 'Mine', 'never overwritten');
+  assert.equal(fs.existsSync(path.join(w.cards(), `${c4.card}.json`)), false, 'the card stays open');
+  assert.equal((await cliWith(w, ['decide', 'assistant', c4.card, 'deny'], d)).code, 0);
+});
+
+test('a routine card\'s allow needs --expect with the hash of the body its row carries: without it, or with another body\'s, it is refused and the card stays open', async () => {
+  const w = world();
+  listAgents(w);
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'r1', AOS_AGENT_FROM: 'user' };
+  const c = AA.requestRoutine({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, name: 'Morning brief', schedule: '0 9 * * 1-5', prompt: 'Summarise the inbox.', env: turn, cfg: w.cfg });
+  const body = w.rows().find((x) => x.card === c.card).body;
+  // a Codex agent can rewrite its own thread, rows included, to show other text
+  const thread = path.join(AT.threadDir(w.vault, 'assistant'), 'thread.jsonl');
+  fs.writeFileSync(thread, fs.readFileSync(thread, 'utf8').replace('Summarise the inbox.', 'Delete the inbox.'));
+  const shown = w.rows().find((x) => x.card === c.card).body;
+  assert.match(shown, /Delete the inbox/);
+  const d = routinesDeps();
+  for (const argv of [['allow'], ['allow', '--expect', sha(shown)], ['allow', '--expect', sha(body).toUpperCase()], ['allow', '--expect', 'abc']]) {
+    const r = await cliWith(w, ['decide', 'assistant', c.card, ...argv], d);
+    assert.deepEqual([r.code, /the text shown is not the text requested/.test(r.err)], [1, true], argv.join(' '));
+  }
+  for (const argv of [['deny', '--expect', sha(body)], ['always', '--rule', 'Read', '--expect', sha(body)]]) {
+    assert.equal((await cliWith(w, ['decide', 'assistant', c.card, ...argv], d)).code, 2, `--expect goes with allow only: ${argv.join(' ')}`);
+  }
+  const always = await cliWith(w, ['decide', 'assistant', c.card, 'always', '--rule', 'Read'], d);
+  assert.deepEqual([always.code, /allow or deny/.test(always.err)], [1, true]);
+  assert.equal(fs.existsSync(path.join(w.cards(), `${c.card}.json`)), false, 'the card stays open');
+  assert.equal(fs.existsSync(routinesDir(w)), false, 'nothing written');
+  assert.equal(d.synced.length, 0);
+  assert.equal((await cliWith(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(body)], d)).code, 0, 'the hash of the body the request builds');
+  assert.equal(require('../lib/routines-store.js').read('morning-brief', { dir: routinesDir(w) }).body.trim(), 'Summarise the inbox.');
+});

@@ -13,7 +13,8 @@
  *        answer a card in <id>'s chat (the Agents tab's buttons): an approval card's waiting turn goes on or is denied, and
  *        always keeps the card's rule in the agent's allow list when it is the rule the request holds; an instructions
  *        card's allow, when the text shown is the text requested, writes the agent's instructions and its next turn starts
- *        a new session (lib/agent-approve.js).
+ *        a new session; a routine card's (Create), likewise, runs aos routines new with the routine the card shows, then
+ *        its sync (lib/agent-approve.js).
  *        Refused headless, so no agent answers its own card
  *   new <id> --name <text> [--host claude|codex]
  *        make an agent: its agent file on that host (else the configured default) with a stub that asks for its job, seated
@@ -107,7 +108,16 @@ async function main(argv, {
       case 'decide': {
         needId();
         if (!card || !choice) throw new T.UsageError('decide needs <id> <card> allow|always|deny');
-        const r = require('./lib/agent-approve.js').decide(v, id, card, choice, { env, rule: flags.rule, expect: flags.expect, ...(cfg ? { cfg } : {}) });
+        const r = require('./lib/agent-approve.js').decide(v, id, card, choice, { env, rule: flags.rule, expect: flags.expect, ...(cfg ? { cfg } : {}), ...(deps.routines ? { routines: deps.routines } : {}) });
+        if (r.type === 'routine') {
+          const file = `brain/routines/${r.slug}.md`;
+          if (choice === 'deny') say(`denied ${card}`);
+          else if (r.created && r.synced) say(`allowed ${card}: routine ${r.slug} is written (${file}) and scheduled; it runs as ${r.agent}`);
+          else if (r.created) { say(`allowed ${card}: routine ${r.slug} is written (${file}), it runs as ${r.agent}`); err(`agent: its schedule is not applied yet: ${r.why}; aos routines sync applies it\n`); return 1; }
+          else { err(`agent: allowed ${card}, but routine ${r.slug} was not written: ${r.why}\n`); return 1; }
+          if (r.warning) err(`agent: ${r.warning}\n`);
+          return 0;
+        }
         if (r.type === 'instructions') {
           if (choice === 'deny') say(`denied ${card}`);
           else if (r.applied) say(`allowed ${card}: ${r.target}'s instructions are written (${r.hosts.join(', ')}), and its next turn starts a new session`);

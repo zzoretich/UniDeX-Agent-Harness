@@ -24,6 +24,10 @@
  *     one the worker checks the mark under), it looks once more in both threads and else marks the ref late in the
  *     caller's state.json (`asks: { <ref>: { to, late: true, at } }`, a week's marks kept), so the answer becomes a
  *     report-back turn (D25). `result` is the answer's status (ok, failed, killed, blocked).
+ *   awaitRow({ vault, id, find, deadline, env, deps, pollMs })  →  Promise<row | null>: ask's wait, shared with run-routine
+ *     (an agent routine waits for its turn's `routine` row, agent-run routineIn): find(<agent id's thread folder>) at
+ *     each look the thread changed since the last, agent `id` reaped at every look (agent-run reapAgent with env and
+ *     deps), each look waiting its poll; null once `deadline` (ms) has passed.
  *   readThread({ vault, caller, id, last })  →  the last min(last, READ_MAX) rows of an agent's thread, one line each:
  *     `<ts> <kind> <from>: <text>` (white space folded, cut at LINE_MAX; a torn line skipped). Only the Chief of Staff.
  *   addTodo({ vault, caller, text })  →  { line }: `- [ ] <text> #agent/<id>` as the last item under `## Open` in
@@ -137,6 +141,27 @@ function threadStamp(dir) {
 const answered = (row, ref) => ({ status: 'answered', text: String(row.text === undefined || row.text === null ? '' : row.text), ref, result: row.status || null });
 
 /** See the module comment. */
+async function awaitRow({ vault, id, find, deadline, env = process.env, deps = {}, pollMs = POLL_MS } = {}) {
+  const dir = AT.threadDir(vault, id);
+  let seen = null;
+  for (;;) {
+    const stamp = threadStamp(dir);
+    if (stamp !== seen) {
+      seen = stamp;
+      const row = find(dir);
+      if (row) return row;
+    }
+    // An agent whose worker died writes nothing: reap it, so its `killed` row is in the next look (and what queued behind
+    // it gets a worker). The sleep and the deadline hold all the same: a lock that cannot be removed reads as dead at
+    // every look.
+    try { AR.reapAgent(vault, id, { env, deps }); } catch { /* the next poll tries again */ }
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    await sleep(Math.min(pollMs, left));
+  }
+}
+
+/** See the module comment. */
 async function ask({ vault, caller, to, task, env = process.env, cfg, spawn, dirs, pollMs = POLL_MS } = {}) {
   chiefOnly(caller, 'hand off work with agent_ask');
   const c = cfg || defaultConfig();
@@ -169,22 +194,8 @@ async function ask({ vault, caller, to, task, env = process.env, cfg, spawn, dir
   }
 
   const deadline = Date.now() + askTimeoutSec(c) * 1000;
-  let seen = null;
-  for (;;) {
-    const stamp = threadStamp(theirs);
-    if (stamp !== seen) {
-      seen = stamp;
-      const a = AR.answerIn(theirs, ref, to);
-      if (a) return answered(a, ref);
-    }
-    // A receiver whose worker died answers nothing: reap it, so its `killed` answer is in the next look (and what queued
-    // behind it gets a worker). The sleep and the deadline hold all the same: a lock that cannot be removed reads as dead
-    // at every look.
-    try { AR.reapAgent(vault, to, { env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs } }); } catch { /* the next poll tries again */ }
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    await sleep(Math.min(pollMs, left));
-  }
+  const a = await awaitRow({ vault, id: to, find: (dir) => AR.answerIn(dir, ref, to), deadline, env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs }, pollMs });
+  if (a) return answered(a, ref);
   let found = null;
   AT.updateState(AT.approvalDir(caller.id, env), (s) => {
     found = AR.answerIn(theirs, ref, to) || AR.answerIn(mine, ref, to);
@@ -282,6 +293,6 @@ function postNotice({ vault, caller, title, body, level, cfg, now, notify = (t, 
 }
 
 module.exports = {
-  callerOf, identityGap, ask, readThread, addTodo, postNotice, askTimeoutSec, insertOpen,
+  callerOf, identityGap, ask, awaitRow, readThread, addTodo, postNotice, askTimeoutSec, insertOpen,
   TODO_SEED, TASK_MAX, READ_MAX, TODO_MAX, TITLE_MAX, BODY_MAX, TURN_ENV, AGENT_ENV_VARS, IDENTITY_MARKER, MCP_TOOL_TIMEOUT_SEC,
 };

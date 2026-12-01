@@ -34,6 +34,10 @@
 # Write scope and guard (spec 2026-09-23-duty-write-scope-design): duty-guard.js builds what the host enforces before the
 # run (Claude: dontAsk, absolute Edit rules, deny rules; Codex: persona/ as the workspace plus --add-dir folders),
 # snapshots the persona trust files, and after the run restores any it changed — the run then ends FAILED.
+# Chat (agents-chat D13, §4.5): every journal entry a run leaves (the duty's own, or the runner's FAILED or SKIPPED one)
+# also lands in the Chief of Staff's chat as one `routine` row (agent.js note, which starts no turn), with the run's
+# status: ok or issues as the duty's entry says, failed, skipped. A row that cannot be written is one log line, never a
+# failed duty.
 set -u
 unset CLAUDECODE
 
@@ -103,6 +107,27 @@ flag_once() {
   grep -qxF -- "$1" "$PERSONA/STATE.md" 2>/dev/null && return 0
   flag_state "$1"
 }
+# thread_note <status> <text>: the journal line as a `routine` row in the Chief of Staff's chat (agent.js note). Its output
+# goes nowhere and its errors to the error log; a note that fails is one log line, and the duty goes on. Called before the
+# run's last log line, which the duty log reader (routines-store.js dutyLogLast) reads.
+thread_note() {
+  [ -n "$NODE" ] && [ -x "$NODE" ] && [ -f "$SCRIPT_DIR/../agent.js" ] || return 0
+  AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$SCRIPT_DIR/../agent.js" note persona --kind routine --slug "$DUTY" --status "$1" -- "$2" \
+    > /dev/null 2>> "$ERR" || echo "[$(date)] duty=$DUTY could not post its journal line to the Chief of Staff's chat — see $ERR" >> "$LOG"
+}
+# entry_note <journal>: thread_note for the duty's own newest entry in <journal> (its `## … — duty: <name>` header, matched
+# exactly): status ok or issues as its `- status:` line says (ok otherwise), text its `- did:` line, else `<duty>: <status>`.
+entry_note() {
+  ENTRY="$(awk -v d="duty: $DUTY" '
+    /^## / { h = $0; sub(/[[:space:]]+$/, "", h); mine = (length(h) >= length(d) && substr(h, length(h) - length(d) + 1) == d); if (mine) { st = ""; did = "" } next }
+    mine && /^- status:/ { st = $0; sub(/^- status:[[:space:]]*/, "", st) }
+    mine && /^- did:/ { did = $0; sub(/^- did:[[:space:]]*/, "", did) }
+    END { printf "%s\t%s", st, did }
+  ' "$1" 2>/dev/null)"
+  E_STATUS="$(printf '%s' "$ENTRY" | cut -f1)"; E_DID="$(printf '%s' "$ENTRY" | cut -f2)"
+  case "$E_STATUS" in ISSUES*) N_STATUS=issues ;; *) N_STATUS=ok ;; esac
+  thread_note "$N_STATUS" "${E_DID:-$DUTY: ${E_STATUS:-done}}"
+}
 
 if [ -f "$PERSONA/DISABLED" ]; then
   echo "persona DISABLED — skipping duty '$DUTY'"
@@ -164,6 +189,7 @@ if [ -n "$SKIP" ]; then
       echo "- status: SKIPPED daily-cap"
       echo "- did: nothing — $SKIP_DETAIL, on both hosts"
     } >> "$JOURNAL"
+    thread_note skipped "nothing — $SKIP_DETAIL, on both hosts"
     exit 0
   fi
   echo "[$(date)] duty=$DUTY skipped: waiting for a host ($SKIP_DETAIL)" >> "$LOG"
@@ -174,6 +200,7 @@ if [ -n "$SKIP" ]; then
     echo "- did: nothing — no host can start it ($SKIP_DETAIL); sign in to Claude Code or Codex, or add one with aos hosts add claude|codex"
   } >> "$JOURNAL"
   flag_once "- [ ] $TODAY Chief of Staff waiting for a host — duties skipped ($SKIP_DETAIL)"
+  thread_note skipped "nothing — no host can start it ($SKIP_DETAIL); sign in to Claude Code or Codex, or add one with aos hosts add claude|codex"
   exit 0
 fi
 
@@ -255,6 +282,7 @@ if [ -n "$NODE" ] && [ -x "$NODE" ] && [ -f "$RECORD" ]; then
       echo "- status: SKIPPED daily-cap"
       echo "- did: nothing — today's duty spend is at persona.perDayUsd $CAPS"
     } >> "$JOURNAL"
+    thread_note skipped "nothing — today's duty spend is at persona.perDayUsd $CAPS"
     exit 0
   elif [ "$RC" -ne 0 ]; then
     # Neither allowed (0) nor capped (3) — the check itself failed. Proceed uncapped rather than block
@@ -357,6 +385,7 @@ if [ "$GUARD_RC" -ne 0 ]; then
     echo "- did: runner-detected guard failure (duty-guard exit $GUARD_RC) — see $LOG"
   } >> "$JOURNAL"
   [ "$GUARD_RC" -eq 4 ] || flag_state "- [ ] $TODAY duty '$DUTY' FAILED — its guard check did not complete (exit $GUARD_RC), check $ERR"
+  thread_note failed "runner-detected guard failure (duty-guard exit $GUARD_RC) — see $LOG"
   echo "[$(date)] duty=$DUTY FAILED (guard exit $GUARD_RC)" >> "$LOG"
   exit 1
 fi
@@ -365,9 +394,10 @@ fi
 # (a plain grep would match a prior run's watchdog entry and self-satisfy). An entry filed under the UTC day
 # still counts — the duty did its work — but it is logged so the misfiling is visible.
 AFTER_COUNT=$(duty_entries "$JOURNAL")
+ENTRY_JOURNAL="$JOURNAL"
 if [ "$AFTER_COUNT" -le "$BEFORE_COUNT" ] && [ -n "$UTC_JOURNAL" ] && [ "$(duty_entries "$UTC_JOURNAL")" -gt "$UTC_BEFORE" ]; then
   echo "[$(date)] duty=$DUTY journal entry landed in $UTC_JOURNAL (the UTC day), not $JOURNAL — counted" >> "$LOG"
-  AFTER_COUNT=$((BEFORE_COUNT + 1))
+  AFTER_COUNT=$((BEFORE_COUNT + 1)); ENTRY_JOURNAL="$UTC_JOURNAL"
 fi
 if [ "$AFTER_COUNT" -le "$BEFORE_COUNT" ]; then
   {
@@ -377,6 +407,7 @@ if [ "$AFTER_COUNT" -le "$BEFORE_COUNT" ]; then
     echo "- did: runner-detected failure (exit $STATUS, no journal entry) — see $ERR"
   } >> "$JOURNAL"
   flag_state "- [ ] $TODAY duty '$DUTY' FAILED — check $ERR"
+  thread_note failed "runner-detected failure (exit $STATUS, no journal entry) — see $ERR"
   # No commit here: the vault template ignores persona/journal/ and persona/STATE.md, and a background job must
   # never run a pathspec-less `git commit` over whatever the user had staged. execution amendment 2026-09-15 (A7)
   echo "[$(date)] duty=$DUTY FAILED (contract unmet)" >> "$LOG"
@@ -386,4 +417,5 @@ fi
 if [ -n "$HELPER" ] && [ -f "$HELPER" ] && [ -n "$NODE" ] && [ -x "$NODE" ]; then
   AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$HELPER" beat --root "$VAULT" >> "$LOG" 2>>"$ERR" || true
 fi
+entry_note "$ENTRY_JOURNAL"
 echo "[$(date)] duty=$DUTY done (exit $STATUS)" >> "$LOG"

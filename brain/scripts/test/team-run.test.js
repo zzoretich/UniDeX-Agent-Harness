@@ -463,3 +463,77 @@ test('a user decision recorded on the item while its seat ran is flagged, and th
   assert.equal(jsonl(path.join(w.t().dir, 'runs.jsonl'))[0].status, 'blocked');
   assert.ok(T.tail(w.t()).some((p) => p.from === 'dispatch' && /budget \$99\) was recorded while planner's run was going; confirm you made it/.test(p.text)));
 });
+
+// agents-chat D22: a finished seat run adds a `team` row to its lead's chat (agent.js note), and that row starts no turn.
+test('a seat run appends a team row to its lead\'s thread, no turn', async () => {
+  const AT = require('../lib/agent-threads.js');
+  const w = world();
+  put(w, base());
+  const leadRows = () => AT.readRows(AT.threadDir(w.vault, 'seat-lead')).rows;
+  const r = await dispatch(w, ['planner', 'demo-01']);
+  assert.equal(r.code, 0, r.err || r.out);
+  const rows = leadRows();
+  assert.equal(rows.length, 2, 'the seat\'s channel post (T9-R2), then the run');
+  assert.deepEqual([rows[0].kind, rows[0].from, rows[0].slug, rows[0].status, rows[0].text], ['team', 'team:dev', 'dev', 'handoff', 'planner on demo-01: planner done at $40; next is lead']);
+  assert.deepEqual([rows[1].kind, rows[1].from, rows[1].slug, rows[1].status], ['team', 'team:dev', 'dev', 'ok']);
+  assert.match(rows[1].text, /^planner on demo-01 via claude claude-sonnet-5\/high · [\d.]+ min · \$0\.50 · 1 commit\(s\) merged into team\/dev\/demo-01\/trunk · posted handoff$/, 'the post has its own row, so the run\'s is its summary alone');
+  assert.equal(fs.existsSync(AT.approvalDir('seat-lead', w.env)), false, 'no turn: no queue, no lock, no worker');
+  assert.ok(!rows.some((x) => ['user', 'run'].includes(x.kind)));
+
+  // a failed run says so, with its status; a lead's chat that cannot take the row never fails the seat run
+  put(w, base({ id: 'demo-02', phase: '02' }));
+  const f = await dispatch(w, ['planner', 'demo-02'], { FAKE_MODE: 'fail' });
+  assert.equal(f.code, 3);
+  assert.deepEqual([leadRows().pop().status], ['failed']);
+  assert.match(leadRows().pop().text, /FAILED: error_max_budget_usd/);
+  const thread = path.join(AT.threadDir(w.vault, 'seat-lead'), 'thread.jsonl');
+  fs.rmSync(thread);
+  fs.mkdirSync(thread);
+  put(w, base({ id: 'demo-03', phase: '03' }));
+  const k = await dispatch(w, ['planner', 'demo-03']);
+  assert.equal(k.code, 0, k.err || k.out);
+  assert.match(k.err, /seat-lead's chat did not get this run's row/);
+  assert.equal(jsonl(path.join(w.t().dir, 'runs.jsonl')).pop().status, 'ok');
+});
+
+// T9-R2 (spec D22's other half): a channel post adds one `team` row to the lead's chat and starts no turn; the lead's own
+// post, or one from its chat's composer (toLead: false), never echoes back into that chat; a row that fails never fails
+// the post.
+test('a channel post appends a team row to its lead\'s thread, no turn; never the lead\'s own; a note failure never fails the post', async () => {
+  const AT = require('../lib/agent-threads.js');
+  const w = world();
+  put(w, base());
+  const leadRows = () => AT.readRows(AT.threadDir(w.vault, 'seat-lead')).rows;
+  const post = async (...args) => {
+    const out = [];
+    const err = [];
+    const code = await main(['post', 'dev', ...args], { stdout: (s) => out.push(s), stderr: (s) => err.push(s), vault: w.vault, cfg: w.cfg, env: w.env });
+    return { code, err: err.join('') };
+  };
+  assert.equal((await post('--from', 'planner', '--item', 'demo-01', '--kind', 'question', 'which', 'API', 'version?')).code, 0);
+  const rows = leadRows();
+  assert.deepEqual(rows.map((r) => [r.kind, r.from, r.slug, r.status, r.text]), [['team', 'team:dev', 'dev', 'question', 'planner on demo-01: which API version?']]);
+  assert.equal(fs.existsSync(AT.approvalDir('seat-lead', w.env)), false, 'no turn: no queue, no lock, no worker');
+  assert.equal((await post('--from', 'user', 'all', 'hands', 'on', 'demo-01')).code, 0);
+  assert.deepEqual(leadRows().pop().text, 'user: all hands on demo-01', 'a post with no item');
+
+  // the lead's own post, and one from its chat's composer, stay out of its chat
+  assert.equal((await post('--from', 'lead', '--item', 'demo-01', 'v2,', 'and', 'go')).code, 0);
+  T.post(w.t(), { from: 'user', item: 'demo-01', kind: 'note', text: 'sent from the lead\'s chat' }, { toLead: false });
+  assert.equal(leadRows().length, 2);
+  assert.equal(T.tail(w.t()).length, 4, 'every post is in the channel');
+
+  // a lead's chat that cannot take the row: the post still lands, and one line says why
+  const thread = path.join(AT.threadDir(w.vault, 'seat-lead'), 'thread.jsonl');
+  fs.rmSync(thread);
+  fs.mkdirSync(thread);
+  const lines = [];
+  const p = T.post(w.t(), { from: 'planner', item: 'demo-01', kind: 'note', text: 'still here' }, { warn: (s) => lines.push(s) });
+  assert.equal(p.text, 'still here');
+  assert.equal(T.tail(w.t()).pop().text, 'still here');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^team: seat-lead's chat did not get the post's row \(/);
+  const viaCli = await post('--from', 'planner', 'and', 'again');
+  assert.equal(viaCli.code, 0);
+  assert.match(viaCli.err, /seat-lead's chat did not get the post's row/);
+});

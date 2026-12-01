@@ -265,7 +265,7 @@ The ones you will use most. Every command, with every flag, is in [docs/commands
 | `aos config` · `aos config set <key> <value>` | Every setting and the file it comes from; change one safely. |
 | `aos hosts add claude\|codex` | Wire one more host into this install. |
 | `aos import` | Bring your Claude Code and Codex history into the vault, on the local model. |
-| `aos routines list\|run <slug>` | Your recurring routines: when they run next, and run one now. |
+| `aos routines list\|run <slug>\|new <slug>` | Your recurring routines: when they run next, run one now, or make one that runs as one of your agents. |
 | `aos statusline install` | An opt-in status line: three lines in Claude Code, a footer in Codex. |
 
 **Staying up to date.** The app updates itself and installs the new version when you quit, or at once from **Restart to Update**, then offers to update the runtime in your vault (`aos upgrade` does the same from a terminal). What each version changed is in [CHANGELOG.md](CHANGELOG.md) and on its release page.

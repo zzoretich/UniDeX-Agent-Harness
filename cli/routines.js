@@ -13,6 +13,12 @@
  *                        Code cloud snapshot) from brain/_index/routines-hosts.json — read-only (spec host-routines D4)
  *   import-cloud <file|->    write the `RemoteTrigger list` payload (a Claude Code session's view of its cloud routines)
  *                        into that cache; `/routines cloud` drives it (D3)
+ *   new <slug> --name <t> --schedule "<cron>" --agent <id> -- <prompt>
+ *                        a prompt routine that runs as that agent (agents-chat D13, §4.5: a routine card's Create runs
+ *                        it, through newRoutine), written as a new file (never over one) once the store validates it,
+ *                        then sync. Refused headless (AOS_HEADLESS=1, as wrap_session is): only the user creates one.
+ *                        It has no --dry-run and no --json (like enable, disable and sync, it prints lines): either is a
+ *                        usage error before anything is written (T9-R1)
  * Runs from the checkout (node cli/aos.js) and from the vendored <vault>/brain/scripts/cli/ (the aos launcher):
  * the store, cron and host-routines modules are looked up next to this file first, then in the checkout.
  * Zero dependencies; every external effect is injectable (opts).
@@ -22,7 +28,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const schedule = require('./schedule.js');
 
-const VERBS = ['list', 'sync', 'run', 'enable', 'disable', 'next', 'hosts', 'import-cloud', 'unschedule'];
+const VERBS = ['list', 'sync', 'run', 'enable', 'disable', 'next', 'hosts', 'import-cloud', 'unschedule', 'new'];
 const REPO = path.join(__dirname, '..');
 
 function resolveModule(rel) {
@@ -32,14 +38,16 @@ function resolveModule(rel) {
 const store = () => resolveModule('lib/routines-store.js');
 const hostsLib = () => resolveModule('lib/host-routines.js');
 
-function claudeConfigDir() { return require('./host-dirs.js').claudeConfigDir(); }
+function claudeConfigDir(env) { return require('./host-dirs.js').claudeConfigDir(env); }
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
-function readAgenticos(configDir) { return readJson(process.env.AOS_CONFIG || path.join(configDir, 'agenticos.json')); }
+function readAgenticos(configDir, env = process.env) { return readJson(env.AOS_CONFIG || path.join(configDir, 'agenticos.json')); }
 
+/** `opts.env` (default process.env) names the config (AOS_CONFIG, CLAUDE_CONFIG_DIR) and the vault (AOS_VAULT). */
 function resolveCtx(opts = {}) {
-  const configDir = opts.configDir || claudeConfigDir();
-  const cfg = readAgenticos(configDir) || {};
-  const vault = opts.vault || process.env.AOS_VAULT || cfg.vault;
+  const env = opts.env || process.env;
+  const configDir = opts.configDir || claudeConfigDir(env);
+  const cfg = readAgenticos(configDir, env) || {};
+  const vault = opts.vault || env.AOS_VAULT || cfg.vault;
   if (!vault) throw new Error('no vault configured (run `aos init` first)');
   return { configDir, vault, cfg, node: opts.node || cfg.node || 'node', platform: opts.platform || process.platform };
 }
@@ -192,7 +200,56 @@ function next(ctx, slug, { io, now = new Date() }) {
   return 0;
 }
 
+/**
+ * `new` (agents-chat D13, §4.5): a prompt routine `{ name, schedule, agent, body: prompt }`, on, written as a new file
+ * once the store validates it (lib/routines-store.js check: the cron, the agent as agents.json lists it or `persona`),
+ * then sync. Throws Refused, writing nothing, headless, for a name or schedule of more than one line, an invalid routine
+ * and a slug a file already has (the write itself is exclusive too). `before()` runs once nothing refuses the write, just ahead of it (a routine card's
+ * decide answers the card there). → sync's exit code; a sync that throws is a warning (the routine stands).
+ */
+function newRoutine(ctx, { slug, name, schedule, agent, prompt }, { io, env = process.env, installSchedules, before } = {}) {
+  if (env.AOS_HEADLESS === '1') throw new Refused('routines new is refused headless (AOS_HEADLESS=1): only the user creates a routine, from a routine card in the Agents tab or a terminal', 1);
+  if ([name, schedule].some((v) => /[\0-\x1f\x7f\u0085\u2028\u2029]/.test(String(v)))) throw new Refused('the name and the schedule are one line each, with no control characters');
+  const S = store();
+  const dir = routinesDir(ctx.vault);
+  const routine = { slug, schema: 1, name, kind: 'prompt', schedule, enabled: true, agent, body: prompt };
+  const errors = S.check(routine, { dir });
+  if (errors.length) throw new Refused(`invalid routine: ${errors.join('; ')}`);
+  let there = true;
+  try { fs.lstatSync(path.join(dir, `${slug}.md`)); } catch (e) { there = !(e && e.code === 'ENOENT'); }
+  if (there) throw new Refused(`a routine ${slug} exists already (brain/routines/${slug}.md): it is never overwritten`);
+  if (before) before();
+  const file = S.write(routine, { dir, exclusive: true });
+  io.log(`${slug}: written to ${path.relative(ctx.vault, file)}; it runs as ${agent}`);
+  try { return sync(ctx, { io, installSchedules }); } catch (e) { io.error(`warning: aos routines sync failed (${e.message}); run it again to schedule ${slug}`); return 1; }
+}
+
+/** `new <slug> --name <t> --schedule <cron> --agent <id> -- <prompt>` → newRoutine's fields; a missing one is a UsageError. */
+function parseNew(argv) {
+  const usage = 'usage: aos routines new <slug> --name <text> --schedule "<cron>" --agent <id> -- <prompt>';
+  const at = argv.indexOf('--');
+  const head = at === -1 ? argv : argv.slice(0, at);
+  // A preview that wrote for real would be worse than none (T9-R1): refused first, whatever else is missing.
+  for (const flag of ['--dry-run', '--json']) if (head.includes(flag)) throw new UsageError(`routines new has no ${flag}; nothing was written`);
+  const f = { prompt: at === -1 ? '' : argv.slice(at + 1).join(' ') };
+  const words = [];
+  for (let i = 1; i < head.length; i++) {
+    const key = { '--name': 'name', '--schedule': 'schedule', '--agent': 'agent' }[head[i]];
+    if (key) {
+      if (head[i + 1] === undefined) throw new UsageError(`${head[i]} needs a value`);
+      f[key] = head[++i];
+    } else if (head[i].startsWith('--')) throw new UsageError(`aos routines new: unknown flag ${head[i]}`);
+    else words.push(head[i]);
+  }
+  if (words.length !== 1) throw new UsageError(usage);
+  for (const k of ['name', 'schedule', 'agent']) if (f[k] === undefined) throw new UsageError(`aos routines new needs --${k}`);
+  if (!f.prompt.trim()) throw new UsageError('aos routines new needs -- <prompt>');
+  return { slug: words[0], ...f };
+}
+
 class UsageError extends Error {}
+/** A request newRoutine refuses: nothing written. `code` is the exit code (1 headless, else 2). */
+class Refused extends Error { constructor(message, code = 2) { super(message); this.code = code; } }
 
 /** `argv` = words after `aos routines`. Returns the exit code. */
 async function main(argv, opts = {}) {
@@ -201,9 +258,16 @@ async function main(argv, opts = {}) {
   const flags = new Set(argv.filter(a => a.startsWith('--')));
   const verb = words[0] || 'list';
   if (!VERBS.includes(verb)) throw new UsageError(`aos routines: unknown verb "${verb}" (${VERBS.join(' | ')})`);
+  const fields = verb === 'new' ? parseNew(argv) : null;
   const ctx = resolveCtx(opts);
   const o = { io, installSchedules: opts.installSchedules, removeSchedule: opts.removeSchedule, spawn: opts.spawn, now: opts.now, exec: opts.exec, sqlite3: opts.sqlite3, stdin: opts.stdin };
   switch (verb) {
+    case 'new':
+      try { return newRoutine(ctx, fields, { ...o, env: opts.env }); } catch (e) {
+        if (!(e instanceof Refused)) throw e;
+        io.error(e.message);
+        return e.code;
+      }
     case 'list': return list(ctx, { ...o, json: flags.has('--json') });
     case 'sync': return sync(ctx, o);
     case 'unschedule': return unschedule(ctx, words[1], o);
@@ -217,4 +281,4 @@ async function main(argv, opts = {}) {
   }
 }
 
-module.exports = { VERBS, UsageError, main, rows, scheduleVarsFor, resolveCtx, table, fmtLocal, ago };
+module.exports = { VERBS, UsageError, Refused, main, newRoutine, rows, scheduleVarsFor, resolveCtx, table, fmtLocal, ago };

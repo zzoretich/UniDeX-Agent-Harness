@@ -13,24 +13,29 @@
  *   <card>.request.json  { schema, card, run, toolName, input, toolUseId, rule, from, started, expiresAt }, written once by
  *                        requestApproval; `rule` is the exact rule Always would keep, or null when none may be kept. An
  *                        instructions card's (requestInstructions) is { schema, card, type: 'instructions', run, target,
- *                        text, rule: null, from, started, expiresAt }. decide's only source of truth: a Codex agent can
- *                        rewrite its own thread.jsonl, so a thread row is never trusted.
+ *                        text, rule: null, from, started, expiresAt }, a routine card's (requestRoutine) { schema, card,
+ *                        type: 'routine', run, slug, name, schedule, agent, prompt, rule: null, from, started, expiresAt }.
+ *                        decide's only source of truth: a Codex agent can rewrite its own thread.jsonl, so a thread row is
+ *                        never trusted.
  *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on|stopped, at }. Whoever creates it
  *                        first decides the card, so it is answered once; a waiting tool allows only `by: user` allow/always.
  *
- *   requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env, now, pollMs, cfg })
+ *   requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env, now, pollMs, cfg, cardTtlMs })
  *     → Promise<{ behavior: 'allow', updatedInput } | { behavior: 'deny', message }>, Claude Code's prompt-tool answer.
  *     `from` is the turn's input (AOS_AGENT_FROM): a user-started turn's card lives 24 h, any other's (a routine's, a
  *     handoff's, or one that does not say) agents.cardTtlMin minutes (D28). `now` is the clock (a function, or ms),
- *     `started` the card's start (now by default). On expiry it answers the card itself and appends a decision row. The
+ *     `started` the card's start (now by default); `cardTtlMs`, a test's, replaces agents.cardTtlMin's lifetime for a card
+ *     that is not a user-started turn's (the approve tool never passes it). On expiry it answers the card itself and
+ *     appends a decision row. The
  *     card's body is the whole call as shown (shown(): runs of spaces and tabs collapsed, each line break shown as ⏎,
  *     invisible characters dropped, invisible.js); a call whose shown body passes BODY_MAX is denied with no card, as
  *     too long to review. A Bash call's description (the model's words) goes in the row's `detail`, shown the same way
  *     and cut at DETAIL_MAX, never in the body. A call to approve itself is denied.
- *   decide(vault, id, card, choice, { env, now, cfg, rule, expect, dirs })  →  { card, choice, rule, kept, why, warning }. `id` is
- *     the thread the card is in (its owner's), never a row's `from`. Throws T.Refusal headless (AOS_HEADLESS=1), for an
- *     unknown card, an answered one, an expired one, `always` on a card with no rule, and `always` whose `rule` (the one
- *     the card showed, `--rule`) is not the request's (the card stays open); T.UsageError for a bad card id or choice, and
+ *   decide(vault, id, card, choice, { env, now, cfg, rule, expect, dirs, routines })  →  { card, choice, rule, kept, why,
+ *     warning }. `id` is the thread the card is in (its owner's), never a row's `from`. Throws T.Refusal headless
+ *     (AOS_HEADLESS=1), for an unknown card, an answered one, an expired one, `always` on a card with no rule, and
+ *     `always` whose `rule` (the one the card showed, `--rule`) is not the request's (the card stays open); T.UsageError
+ *     for a bad card id or choice, and
  *     `rule` with another choice. `always` keeps the request's rule in allow.json when ruleRefusal still passes it; when it
  *     no longer does, the card resolves as a one-time allow and its decision row says the rule was not kept. An
  *     instructions card takes allow or deny. Its allow names the text the card showed (`expect`, `--expect`: the
@@ -40,6 +45,12 @@
  *     can go ahead: refused before it (a running duty changed the file, duty-guard accept), the card stays open. A write
  *     that fails after puts back every file it wrote, withdraws the answer (the card stays open, no decision row) and
  *     throws with the reason; only an answer that cannot be withdrawn leaves the card answered, its row saying why.
+ *     A routine card takes allow or deny too, and its allow names the SHA-256 of the body its row carries (`expect`), which
+ *     decide checks against routineBody built from the request's fields; it then runs `aos routines new` with those
+ *     fields (cli/routines.js newRoutine, `routines.cli`: the copy aos upgrade puts beside the runtime, never one above
+ *     brain/scripts; `routines.installSchedules` reaches its sync) → { card, choice, type, slug, agent, created, synced,
+ *     why, log }. Refused before the write (the slug taken meanwhile, the agent gone from agents.json, no such CLI),
+ *     the card stays open; a write that fails after the answer withdraws it, as an instructions card's does.
  *   requestInstructions({ vault, caller, id, text, env, now, cfg, dirs })  →  { card, target, expiresAt } (agents-chat D18,
  *     D33; MCP agent_instructions): an `instructions` card in the caller's thread, which carries the whole text, and its
  *     request in the caller's cards/. `id` (default the caller) may name another agent only for the Chief of Staff (D22);
@@ -48,6 +59,16 @@
  *     once invisible characters go (invisible.js; line breaks and tabs stay). It waits for nothing: the card lives as long
  *     as an approval card of the same turn (a session's as a user-started one's), and a new user message withdraws it
  *     (moveOn, D28).
+ *   requestRoutine({ vault, caller, name, schedule, prompt, env, now, cfg })  →  { card, slug, cadence, expiresAt }
+ *     (agents-chat D13, §4.5; MCP routine_propose): a `routine` card in the caller's thread, for a prompt routine that
+ *     runs as the caller (`persona` for the Chief of Staff), and its request in the caller's cards/. The name (one line,
+ *     at most ROUTINE_NAME_MAX), the schedule (white space folded) and the prompt (line breaks and tabs kept, at most
+ *     ROUTINE_PROMPT_MAX) lose their invisible characters first (invisible.js); the slug is the name's
+ *     (routines-store slugFor: the next free one). Refused (T.Refusal, nothing written) with no caller, for an empty
+ *     name or prompt, a name with no slug, and whatever the routines store refuses (routines-store check: the cron, the
+ *     caller not in agents.json). It waits for nothing, and lives and is withdrawn as an instructions card is.
+ *   routineBody(req)  →  the card's body, built from the request's fields alone: name, schedule (and its cadence), the
+ *     agent it runs as, its file, then the prompt.
  *   applyInstructions(vault, target, text, { env, cfg, dirs })  →  the files written ({ host, file }): each of the target's
  *     own agent files (never an aos agents sync mirror, which the next sync rewrites from its source) with its
  *     instructions replaced and every other key kept (agent-translate.js withInstructions), read, rebuilt and written
@@ -139,6 +160,9 @@ const SELF_TOOLS = ['mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos_
 const SELF_SERVERS = ['mcp__plugin_agenticos_agenticos', 'mcp__agenticos'];
 /** The longest instructions an instructions card carries. */
 const INSTRUCTIONS_MAX = 8000;
+/** The longest prompt and name a routine card carries. */
+const ROUTINE_PROMPT_MAX = 8000;
+const ROUTINE_NAME_MAX = 120;
 /** persona/ folders that are no agent's working folder (write-areas instructionKind's own exceptions). */
 const PERSONA_SHARED = ['journal', 'proposals', 'flag-closer'];
 const READ_NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -253,9 +277,11 @@ function closeCard(vault, id, dir, req, by, t) {
   return true;
 }
 
-/** D28: how long a card lives. A user-started turn's 24 h; any other's agents.cardTtlMin minutes (1-1440, else 30). */
-function cardTtlMs(from, cfg) {
+/** D28: how long a card lives. A user-started turn's 24 h; any other's agents.cardTtlMin minutes (1-1440, else 30), or
+ *  `unattendedMs` when a test gives one (requestApproval's cardTtlMs: a card that expires in seconds, on its own clock). */
+function cardTtlMs(from, cfg, unattendedMs) {
   if (from === 'user') return USER_TTL_MS;
+  if (typeof unattendedMs === 'number' && Number.isFinite(unattendedMs) && unattendedMs > 0) return unattendedMs;
   const m = cfg && cfg.agents && cfg.agents.cardTtlMin;
   return (Number.isInteger(m) && m >= 1 && m <= 1440 ? m : DEFAULT_TTL_MIN) * 60 * 1000;
 }
@@ -482,7 +508,7 @@ function answerFor(a, req, input) {
 }
 
 /** See the module comment. Throws only on a bad agent id. */
-async function requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env = process.env, now = Date.now, pollMs = 500, cfg } = {}) {
+async function requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env = process.env, now = Date.now, pollMs = 500, cfg, cardTtlMs: unattendedMs } = {}) {
   checkId(id);
   const tool = typeof toolName === 'string' ? toolName.trim() : '';
   if (!tool || tool.length > 200) return deny('approve needs the tool_name of the call to approve');
@@ -494,7 +520,7 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   const detail = said ? (said.length > DETAIL_MAX ? `${said.slice(0, DETAIL_MAX - 1)}…` : said) : null;
   const turnFrom = typeof from === 'string' && AR.FROM_RE.test(from) ? from : null;
   const t0 = toMs(started, clock(now));
-  const expiresAt = t0 + cardTtlMs(turnFrom, cfg || defaultConfig());
+  const expiresAt = t0 + cardTtlMs(turnFrom, cfg || defaultConfig(), unattendedMs);
   const card = AR.newCardId();
   const made = ruleFor(tool, inp, vault);
   const rule = made && !ruleRefusal(made, { vault, id, env }) ? made : null; // the exact rule Always keeps, or none
@@ -661,8 +687,105 @@ function applyInstructions(vault, target, text, { env = process.env, cfg, dirs, 
   return mine.map(({ host, file }) => ({ host, file }));
 }
 
-/** The lowercase hex SHA-256 of a text's UTF-8 bytes: what an instructions card's Allow names (`--expect`). */
+/** The lowercase hex SHA-256 of a text's UTF-8 bytes: what an instructions or routine card's Allow names (`--expect`). */
 const textHash = (text) => crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
+
+// ── routine cards (agents-chat D13, §4.5) ──
+
+/** See the module comment. */
+function routineBody(r) {
+  let cadence = '';
+  try { cadence = require('./cron.js').describe(r.schedule); } catch { /* the store refused it before any card */ }
+  return [`Name: ${r.name}`, `Schedule: ${r.schedule}${cadence ? ` (${cadence})` : ''}`, `Runs as: ${r.agent}`, `File: brain/routines/${r.slug}.md`, '', r.prompt].join('\n');
+}
+
+/** See the module comment. */
+function requestRoutine({ vault, caller, name, schedule, prompt, env = process.env, now, cfg } = {}) {
+  if (!caller) throw new T.Refusal('routine_propose works only in an agent\'s chat turn, or in a session while the Chief of Staff is on');
+  const line = (v) => I.strip(String(typeof v === 'string' ? v : '').replace(/\s+/g, ' ')).replace(/ {2,}/g, ' ').trim();
+  const title = line(name);
+  if (!title) throw new T.Refusal('routine_propose needs a name');
+  if (title.length > ROUTINE_NAME_MAX) throw new T.Refusal(`the name is ${title.length} characters; routine_propose takes at most ${ROUTINE_NAME_MAX}`);
+  const raw = typeof prompt === 'string' ? prompt : '';
+  if (raw.length > ROUTINE_PROMPT_MAX) throw new T.Refusal(`the prompt is ${raw.length} characters; routine_propose takes at most ${ROUTINE_PROMPT_MAX}`);
+  const body = I.strip(raw.replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n'), { keepTab: true }).trim();
+  if (!body) throw new T.Refusal('routine_propose needs the prompt each run is given');
+  const S = require('./routines-store.js');
+  const dir = path.join(vault, 'brain', 'routines');
+  const slug = S.slugFor(title, { dir });
+  if (!slug) throw new T.Refusal(`no file name fits the name "${title}": it needs two letters or digits`);
+  const routine = { slug, schema: 1, name: title, kind: 'prompt', schedule: line(schedule), enabled: true, agent: caller.id, body };
+  const errors = S.check(routine, { dir });
+  if (errors.length) throw new T.Refusal(`the routine is not valid: ${errors.join('; ')}`);
+  const c = cfg || defaultConfig();
+  const t0 = clock(now);
+  // A session's card is the user's own doing, as a user-started turn's is (D28's 24 h); as requestInstructions.
+  const from = caller.via === 'session' ? 'user' : typeof env.AOS_AGENT_FROM === 'string' && AR.FROM_RE.test(env.AOS_AGENT_FROM) ? env.AOS_AGENT_FROM : null;
+  const expiresAt = iso(t0 + cardTtlMs(from, c));
+  const run = caller.via === 'turn' && typeof env.AOS_AGENT_RUN === 'string' && env.AOS_AGENT_RUN.length <= 200 ? env.AOS_AGENT_RUN : null;
+  const card = AR.newCardId();
+  const req = { schema: 1, card, type: 'routine', run, slug, name: title, schedule: routine.schedule, agent: caller.id, prompt: body, rule: null, from, started: iso(t0), expiresAt };
+  const cdir = cardsDir(caller.id, env, { make: true });
+  if (!createOnce(requestFile(cdir, card), `${JSON.stringify(req, null, 2)}\n`)) throw new Error(`card ${card} already exists`);
+  try {
+    AT.appendRow(AT.threadDir(vault, caller.id), {
+      kind: 'card', type: 'routine', id: card, card, from: caller.id, run, slug, name: title, schedule: req.schedule, agent: caller.id,
+      body: routineBody(req), actions: ['allow', 'deny'], expiresAt, title: `${label(caller.id)} proposed a routine: ${title}`,
+    });
+  } catch (e) {
+    try { fs.unlinkSync(requestFile(cdir, card)); } catch { /* decide finds no card either way */ }
+    throw e;
+  }
+  return { card, slug, cadence: require('./cron.js').describe(req.schedule), expiresAt };
+}
+
+/** cli/routines.js beside the runtime (<vault>/brain/scripts/cli/, where aos upgrade vendors it), or null (a checkout).
+ *  Never one above brain/scripts: that would be inside the vault, where the app's Files surface writes. */
+function routinesCli(dir = __dirname) {
+  const p = path.join(dir, '..', 'cli', 'routines.js');
+  return fs.existsSync(p) ? require(p) : null;
+}
+
+/** decide for a routine card: allow (with the hash of the body shown) runs aos routines new with the request's fields,
+ *  then its sync; deny writes nothing. Answered once, and only once nothing refuses the write. */
+function decideRoutine(vault, id, dir, req, choice, { env, t, expect, routines = {} }) {
+  if (choice === 'always') throw new T.Refusal(`card ${req.card} is a routine card: allow or deny it`);
+  // The HUD hashes the body it shows; a Codex agent can rewrite its own thread, rows included, to show another routine.
+  if (choice === 'allow' && expect !== textHash(routineBody(req))) {
+    throw new T.Refusal(`the text shown is not the text requested: card ${req.card} would create another routine${expect === undefined || expect === null ? ' (allow takes --expect with the SHA-256 of the text the card shows)' : ''}. Reload the chat and read the card again`);
+  }
+  const claim = () => { if (!createOnce(answerFile(dir, req.card), `${JSON.stringify({ choice, by: 'user', at: iso(t) })}\n`)) throw answeredRefusal(dir, req.card); };
+  let created = false;
+  let synced = false;
+  let why = null;
+  const log = [];
+  if (choice === 'deny') claim();
+  else {
+    const R = routines.cli || routinesCli();
+    if (!R) throw new T.Refusal(`aos routines new is not beside the runtime (aos upgrade puts it in brain/scripts/cli/); card ${req.card} is still open`);
+    const io = { log: (m) => log.push(String(m)), error: (m) => log.push(String(m)) };
+    let claimed = false;
+    try {
+      const code = R.newRoutine(R.resolveCtx({ vault, env }), { slug: req.slug, name: req.name, schedule: req.schedule, agent: req.agent, prompt: req.prompt },
+        { io, env, installSchedules: routines.installSchedules, before: () => { claim(); claimed = true; } });
+      created = true;
+      synced = code === 0;
+      if (!synced) why = log.filter((l) => /^warning: /.test(l)).map((l) => l.slice(9)).join('; ') || 'aos routines sync did not finish';
+    } catch (e) {
+      if (!claimed) throw e instanceof R.Refused ? new T.Refusal(`${e.message}; card ${req.card} is still open`) : e;
+      // The write failed after the answer: withdrawn, so the card is open again.
+      let withdrawn = false;
+      try { fs.unlinkSync(answerFile(dir, req.card)); withdrawn = true; } catch { /* it stays answered, its row says why */ }
+      if (withdrawn) throw new Error(`routine ${req.slug} was not written (${e.message}); card ${req.card} is still open`);
+      why = `the routine was not written: ${e.message}`;
+    }
+  }
+  const row = decisionRow(vault, id, {
+    card: req.card, choice, by: 'user', type: 'routine', slug: req.slug, agent: req.agent, run: req.run || null,
+    ...(choice === 'allow' ? { created, synced, ...(why ? { note: created ? `The routine is written, but its schedule is not applied: ${why}` : why } : {}) } : {}),
+  });
+  return { card: req.card, choice, type: 'routine', slug: req.slug, agent: req.agent, created, synced, why, log, ...(row.error ? { warning: `the decision row was not written: ${row.error}` } : {}) };
+}
 
 /** decide for an instructions card: allow (with the hash of the text shown) or deny, answered once; allow writes the
  *  request's text. */
@@ -699,14 +822,14 @@ function decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs, ex
 }
 
 /** See the module comment. */
-function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: shown, expect, dirs } = {}) {
+function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: shown, expect, dirs, routines } = {}) {
   checkId(id);
   checkCard(card);
   if (!CHOICES.includes(choice)) throw new T.UsageError(`decide takes allow, always or deny, not ${choice || '(nothing)'}`);
   const given = shown !== undefined && shown !== null;
   if (given && choice !== 'always') throw new T.UsageError('--rule goes with always only');
   const expecting = expect !== undefined && expect !== null;
-  if (expecting && choice !== 'allow') throw new T.UsageError('--expect goes with allow on an instructions card only');
+  if (expecting && choice !== 'allow') throw new T.UsageError('--expect goes with allow on an instructions or routine card only');
   if (env.AOS_HEADLESS === '1') throw new T.Refusal('decide is refused headless: only the user answers a card (the Agents tab)');
   const t = clock(now);
   expireCards(vault, id, { now: t, cfg, env });
@@ -721,7 +844,8 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: sh
     throw answeredRefusal(dir, card);
   }
   if (req.type === 'instructions') return decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs, expect });
-  if (expecting) throw new T.UsageError('--expect goes with allow on an instructions card only');
+  if (req.type === 'routine') return decideRoutine(vault, id, dir, req, choice, { env, t, expect, routines });
+  if (expecting) throw new T.UsageError('--expect goes with allow on an instructions or routine card only');
   const rule = typeof req.rule === 'string' ? req.rule : null;
   if (choice === 'always' && !rule) throw new T.Refusal(`card ${card} has no rule Always could keep: allow it once or deny it`);
   // The HUD sends the rule the card showed; a Codex agent can rewrite its own thread, rows included.
@@ -746,6 +870,6 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: sh
 
 module.exports = {
   requestApproval, decide, expireCards, moveOn, stopCards, pruneCards, ruleFor, ruleRefusal, commandRefusal, readAllow, cardTtlMs, cardsDir, shown,
-  requestInstructions, applyInstructions,
-  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, PRUNE_MS, BODY_MAX, DETAIL_MAX, SELF_TOOLS, INSTRUCTIONS_MAX,
+  requestInstructions, applyInstructions, requestRoutine, routineBody,
+  CHOICES, CARD_RE, FILE_TOOLS, USER_TTL_MS, PRUNE_MS, BODY_MAX, DETAIL_MAX, SELF_TOOLS, INSTRUCTIONS_MAX, ROUTINE_PROMPT_MAX, ROUTINE_NAME_MAX,
 };

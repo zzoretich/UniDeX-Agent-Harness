@@ -58,6 +58,9 @@
         },
         "agent_instructions": {
           "approval_mode": "approve"
+        },
+        "routine_propose": {
+          "approval_mode": "approve"
         }
       }
     }
