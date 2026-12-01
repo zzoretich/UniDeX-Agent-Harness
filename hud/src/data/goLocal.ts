@@ -36,9 +36,10 @@ export function readMigrations(vault: string): Record<string, MigrationRow> {
 
 /**
  * The ledger families that move to this Mac (local-first §4's routing table): background hooks, the reasoner's AI
- * features and the graph's pass. Duties, routines, cross-review, team seats and Sessions stay on the hosts.
+ * features and the graph's pass. Duties, routines, cross-review, agent chat turns (`agent:<id>`, agents-chat §4.2), team
+ * seats and Sessions stay on the hosts.
  */
-const STAYS_HOSTED = [/^duty:/, /^routine:/, /^cross-review:/, /^team:/, /^session:/];
+const STAYS_HOSTED = [/^duty:/, /^routine:/, /^cross-review:/, /^agent:/, /^team:/, /^session:/];
 
 /** USD and calls of the last `days` local days (today included) for the work that would move local. */
 export function backgroundSpend(text: string | null, now: Date, days = 7): { usd: number; calls: number } {
@@ -90,7 +91,7 @@ export const MOVES_LOCAL: readonly string[] = [
 ];
 export function staysHosted(hosts: readonly SessionHost[]): string[] {
   return [
-    `The Code tab's agents, cross-review and agent teams, on ${hostedName(hosts)}`,
+    `The Code tab's agents, your agents' chats, cross-review and agent teams, on ${hostedName(hosts)}`,
     "Your Chief of Staff's duties (the hourly check triages on this Mac first and wakes it only for a real change)",
   ];
 }

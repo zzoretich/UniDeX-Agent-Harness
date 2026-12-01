@@ -1,7 +1,8 @@
 // The Pulse model's pure parts (views/pulse/model.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chiefWaiting, lastWaitingSkip, liveRows, mapPendingRows, writtenRows } from "./model";
+import { FAMILIES, chiefWaiting, lastWaitingSkip, liveRows, mapPendingRows, spendFamilies, writtenRows } from "./model";
+import { FAMILY_OF, familyOf } from "../../../../brain/scripts/lib/statusline-model.js";
 import { setHudHost } from "../../host";
 import { createNodeHost } from "../../nodeHost";
 import type { WorkspaceEntry } from "../../data/snapshot";
@@ -84,4 +85,22 @@ test("remove-sessions D6: the live rows are Code's agent terminals only; a runni
     // The next test in this process reads files through the host: it gets the plain Node one back.
     setHudHost(node);
   }
+});
+
+test("spendFamilies: an agent chat turn's agent:<id> rows are Agent chats; the families match the runtime's statusline familyOf", () => {
+  const now = new Date(2026, 11, 1, 12, 0, 0);
+  const at = (h: number) => new Date(2026, 11, 1, h, 0, 0).toISOString();
+  const row = (feature: string, usd: number, ts = at(9)) => JSON.stringify({ ts, feature, usd });
+  const ledger = [
+    row("agent:assistant", 0.25), row("agent:persona", 0.5), row("routine:daily-brief", 1), row("team:seat", 0.1), row("summary", 0.02),
+    row("agent:assistant", 9, new Date(2026, 10, 30, 9).toISOString()), "not json",
+  ].join("\n");
+  assert.deepEqual(spendFamilies(ledger, now), [
+    { family: "Routines", usd: 1, calls: 1 }, { family: "Agent chats", usd: 0.75, calls: 2 },
+    { family: "Agent teams", usd: 0.1, calls: 1 }, { family: "Background hooks", usd: 0.02, calls: 1 },
+  ]);
+  // Parity (statusline-model.js FAMILY_OF): the same feature prefixes make a family on both sides, nothing else does.
+  const sources = (list: ReadonlyArray<readonly [RegExp, string]>) => list.map(([re]) => re.source).sort();
+  assert.deepEqual(sources(FAMILIES), sources(FAMILY_OF as [RegExp, string][]));
+  assert.equal(familyOf("agent:assistant"), "agents");
 });
