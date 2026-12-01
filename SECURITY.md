@@ -382,7 +382,10 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   A duty's journal line and a finished seat run's summary are rows in the Chief of Staff's or the lead's chat
   (`agent.js note`), written by the runner, never by the duty or the seat; a row starts no turn. Each channel post is
   also a row in its team lead's chat (a seat's `aos team post` included, headless): text only, invisible characters
-  dropped, never the lead's own post, never read back as a permission, and it too starts no turn.
+  dropped, never the lead's own post, never read back as a permission, and it too starts no turn. The user's own post
+  from that lead's side panel in the Agents tab names `--no-lead-row` and adds no row there (the channel is shown beside
+  the chat); the `teams` surface admits the flag in one place only, `post <team> --from user --kind note --no-lead-row
+  <text>`, so the page can leave out a row but never post as anyone but the user.
 - **The Codex residual.** A Codex agent's sandbox includes its own chat folder, `thread.jsonl` with it (Codex has no
   per-file deny), so it can rewrite or forge rows in its own thread, and only there. Rows are what the tab shows, never
   what the runtime trusts: the queue, sessions, working folders, cards and allow list live in the control folder, the

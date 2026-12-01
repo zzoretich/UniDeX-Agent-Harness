@@ -382,7 +382,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "sharing",
     label: "Skills & Agents",
-    source: "views/SkillsTab.ts, views/workspace/AgentPane.ts (share, unshare)",
+    source: "views/SkillsTab.ts, views/agents/Panel.ts (share, unshare)",
     writes: [],
     spawns: [{ script: "cli/aos.js", args: argv(/skills|agents/, /include|exclude/, ID) }],
     verified: true,
@@ -468,7 +468,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "teams",
     label: "Agent Teams",
-    source: "data/teamWriter.ts (views/AgentsTab.ts, views/teams/BoardPane.ts, InteractPane.ts, views/workspace/AgentPane.ts)",
+    source: "data/teamWriter.ts (views/AgentsTab.ts, views/agents/Panel.ts, views/teams/BoardPane.ts, InteractPane.ts)",
     writes: [],
     spawns: [
       { script: "team.js", args: /^init$/ },
@@ -481,6 +481,8 @@ export const SURFACES: readonly Surface[] = [
       { script: "team.js", args: argv("set", ID, ID, /provider|model|effort/, WORD) },
       { script: "team.js", args: argv("member", /add|remove/, ID, ID) },
       { script: "team.js", args: argv("post", ID, "--from", "user", "--kind", "note", TEXT) },
+      // From the lead's own side panel (the Agents tab, agents-chat Task 13): the post adds no row to that lead's chat.
+      { script: "team.js", args: argv("post", ID, "--from", "user", "--kind", "note", "--no-lead-row", TEXT) },
     ],
     verified: true,
   },

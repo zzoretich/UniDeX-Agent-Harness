@@ -16,7 +16,7 @@ const USAGE = `usage: aos team list [--json]
        aos team status|roster|board <team> [--json]
        aos team item <team> <id> [--json]
        aos team tail <team> [--item <id>] [-n 20] [--json]
-       aos team post <team> --from <id> [--item <id>] [--kind <kind>] <text...>
+       aos team post <team> --from <id> [--item <id>] [--kind <kind>] [--no-lead-row] <text...>
        aos team put <team> --from <lead> [--expect '<json>'] '<patch json>'
        aos team dispatch <team> <member> <item> [--wave N[,M]] [--note <text>] [--provider claude|codex] [--max-usd N] [--timeout-min 120] [--dry-run | --detach]
        aos team merge <team> <item> <member> --from <lead>
@@ -29,7 +29,7 @@ const USAGE = `usage: aos team list [--json]
        aos team init [<id>]
        aos team new <id> --name <text> --lead <agent> [--parent <team>]
 `;
-const BOOL = new Set(['json', 'dry-run', 'detach']);
+const BOOL = new Set(['json', 'dry-run', 'detach', 'no-lead-row']);
 const VALUE = new Set(['from', 'item', 'kind', 'expect', 'wave', 'note', 'provider', 'timeout-min', 'since', 'usd', 'max-usd', 'name', 'lead', 'parent']);
 
 /** { flags, positional, pass } — `pass` is argv without --detach, for the detached run to repeat. */
@@ -170,7 +170,9 @@ async function main(argv, {
       }
       case 'post': {
         need(2, '<team> <text>');
-        const r = T.post(team(rest[0]), { from: flags.from, item: flags.item, kind: flags.kind || 'note', text: rest.slice(1).join(' ') }, { warn: stderr });
+        // --no-lead-row: the post is the user's from the lead's own side panel (the Agents tab), so its lead's chat gets no
+        // row of it beside it (teams.js post's toLead: false).
+        const r = T.post(team(rest[0]), { from: flags.from, item: flags.item, kind: flags.kind || 'note', text: rest.slice(1).join(' ') }, { warn: stderr, toLead: !flags['no-lead-row'] });
         say(`posted ${r.kind} as ${r.from}${r.item ? ` on ${r.item}` : ''}`);
         return 0;
       }
