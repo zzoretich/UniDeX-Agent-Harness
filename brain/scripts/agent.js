@@ -32,6 +32,7 @@
  */
 const T = require('./lib/teams.js');
 const AR = require('./lib/agent-run.js');
+const AM = require('./lib/agent-manage.js');
 
 const USAGE = `usage: aos agent send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
        aos agent decide <id> <card> allow|deny
@@ -123,20 +124,20 @@ async function main(argv, {
       case 'new': {
         needId();
         if (flags.name === undefined) throw new T.UsageError('new needs --name <text>');
-        const r = AR.newAgent(v, id, { name: flags.name, host: flags.host, env, deps, ...(cfg ? { cfg } : {}) });
+        const r = AM.newAgent(v, id, { name: flags.name, host: flags.host, env, deps, ...(cfg ? { cfg } : {}) });
         say(`made ${id} on ${r.host === 'claude' ? 'Claude Code' : 'Codex'} (${r.file}); ${r.member ? `it joined the ${r.team} team` : `not seated: ${r.seat}`}`);
         return 0;
       }
       case 'set': {
         needId();
         if (flags.workdirs === undefined) throw new T.UsageError('set needs --workdirs <a,b> (an empty value clears them)');
-        const list = AR.setWorkdirs(v, id, flags.workdirs, { env, ...(cfg ? { cfg } : {}) });
+        const list = AM.setWorkdirs(v, id, flags.workdirs, { env, ...(cfg ? { cfg } : {}) });
         say(`${id}'s working folders: ${list.length ? list.join(', ') : 'none'}`);
         return 0;
       }
       case 'attach': {
         needId();
-        const r = await AR.attachAgent(v, id, { env, spawn, deps, ...(cfg ? { cfg } : {}) });
+        const r = await AM.attachAgent(v, id, { env, spawn, deps, ...(cfg ? { cfg } : {}) });
         say(`copied ${r.copied} row(s) from the Code session into ${id}'s chat${r.note ? ` (${r.note})` : ''}`);
         if (r.error) { err(`agent: the ${r.host === 'claude' ? 'Claude Code' : 'Codex'} session did not start: ${r.error}\n`); return 1; }
         return 0;

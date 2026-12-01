@@ -18,6 +18,7 @@ process.env.AOS_VAULT = LEDGER_VAULT;
 
 const AK = require('../lib/agent-ask.js');
 const AR = require('../lib/agent-run.js');
+const AM = require('../lib/agent-manage.js');
 const AT = require('../lib/agent-threads.js');
 const NT = require('../lib/notifications.js');
 const { world, harness, cli, waitFor, withClient } = require('./agent-world.js');
@@ -407,9 +408,9 @@ test('todo_add neutralises an #agent/ or #ws/ tag that is not the caller\'s own:
   assert.equal(add('#agent/persona: ping #ws/site and #AGENT/assistant; keep #agent/researcher, #work and a#agent/x'),
     '- [ ] \uFF03agent/persona: ping \uFF03ws/site and \uFF03AGENT/assistant; keep #agent/researcher, #work and a#agent/x #agent/researcher');
   // a working folder is never in workspaces/ (write-areas guards it), so no #ws/ tag is a caller's own
-  AR.setWorkdirs(w.vault, 'researcher', 'notes', { env: w.env, cfg: w.cfg, dirs: w.dirs });
+  AM.setWorkdirs(w.vault, 'researcher', 'notes', { env: w.env, cfg: w.cfg, dirs: w.dirs });
   assert.equal(add('see #ws/notes'), '- [ ] see \uFF03ws/notes #agent/researcher');
-  assert.throws(() => AR.setWorkdirs(w.vault, 'researcher', 'workspaces/site', { env: w.env, cfg: w.cfg, dirs: w.dirs }), /workspaces/);
+  assert.throws(() => AM.setWorkdirs(w.vault, 'researcher', 'workspaces/site', { env: w.env, cfg: w.cfg, dirs: w.dirs }), /workspaces/);
 });
 
 test('notify_post raises the OS banner for an alert, through the notifier aos notify post uses (C5)', () => {

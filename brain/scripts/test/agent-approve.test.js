@@ -13,6 +13,7 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 
 const AA = require('../lib/agent-approve.js');
 const AR = require('../lib/agent-run.js');
+const AM = require('../lib/agent-manage.js');
 const AT = require('../lib/agent-threads.js');
 const T = require('../lib/teams.js');
 const { deepMerge, DEFAULTS } = require('../lib/config.js');
@@ -165,7 +166,7 @@ test('allow.json\'s folder is made 0700 and its lock file 0600 (B2)', async () =
   AR.startTurn(w.vault, 'assistant', { text: 'hello', from: 'routine:daily' }, { env: w.env, spawn, cfg: w.cfg, dirs: w.dirs });
   assert.equal(mode(w.ctl()), 0o700);
   assert.equal(mode(path.dirname(w.ctl())), 0o700, 'agenticos-agents/ too');
-  AR.setWorkdirs(w.vault, 'researcher', 'notes', { env: w.env, cfg: w.cfg, dirs: w.dirs });
+  AM.setWorkdirs(w.vault, 'researcher', 'notes', { env: w.env, cfg: w.cfg, dirs: w.dirs });
   assert.equal(mode(w.ctl('researcher')), 0o700);
   // Always writes allow.json under a lock file only its owner can read
   const fsx = require('../lib/fsx.js');
