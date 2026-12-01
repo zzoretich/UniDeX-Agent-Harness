@@ -553,22 +553,26 @@ test('a write between listing and copying a file never leaves a stored copy that
   const stored = (slug) => path.join(root, slug, 'files', 'persona', 'IDENTITY.md');
   const recorded = (slug) => manifestOf(path.join(root, slug)).files['persona/IDENTITY.md'];
   const sha = (file) => `sha256:${require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`;
-  /** fn() with fs.readFileSync wrapped: once armed(), the first read of IDENTITY.md is answered, then the file changes. */
+  /** fn() with fs.readFileSync wrapped: once armed(), the first read of IDENTITY.md is answered, then the file changes.
+   *  → whether that change landed (G7: the race is proved to have happened before its outcome is judged). */
   const racing = (fn) => {
     const real = fs.readFileSync;
     let armed = false;
+    let fired = false;
     fs.readFileSync = function (p, ...rest) {
       const out = real.call(fs, p, ...rest);
-      if (armed && typeof p === 'string' && path.resolve(p) === identity) { armed = false; fs.writeFileSync(identity, '# Atlas, changed between the reads\n'); }
+      if (armed && typeof p === 'string' && path.resolve(p) === identity) { armed = false; fired = true; fs.writeFileSync(identity, '# Atlas, changed between the reads\n'); }
       return out;
     };
-    try { return fn(() => { armed = true; }); } finally { fs.readFileSync = real; }
+    try { fn(() => { armed = true; }); } finally { fs.readFileSync = real; }
+    return fired;
   };
-  // a snapshot: listGuarded reads the file, then copyInto reads it again
-  racing((arm) => { arm(); G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW }); });
+  const changed = () => fs.readFileSync(identity, 'utf8') === '# Atlas, changed between the reads\n';
+  // a snapshot: listGuarded reads the file, then inherit's readEntry reads it again (the read it stores and records)
+  assert.ok(racing((arm) => { arm(); G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW }); }) && changed(), 'the file changed between the reads');
   assert.equal(recorded('a'), sha(stored('a')), 'the snapshot records the bytes it stored');
-  // a user write through accept: its record lists the file after the write, then copies it
-  racing((arm) => G.accept({ vault: v, home, paths: [identity] }, () => { fs.writeFileSync(identity, '# Atlas, as the user approved\n'); arm(); }));
+  // a user write through accept: its record lists the file after the write, then recordEntry reads it again to store it
+  assert.ok(racing((arm) => G.accept({ vault: v, home, paths: [identity] }, () => { fs.writeFileSync(identity, '# Atlas, as the user approved\n'); arm(); })) && changed(), 'the file changed between the reads');
   assert.equal(recorded('a'), sha(stored('a')), 'accept records the bytes it stored');
   // so the next snapshot finds it intact: nothing is quarantined, and the run that owns it stays guarded
   G.snapshot({ vault: v, slug: 'b', dir: path.join(root, 'b'), now: NOW });

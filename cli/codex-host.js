@@ -205,6 +205,8 @@ function readBack({ bin, run, cfg, env }) {
     return { reg: { args: list(t.args), env: map(t.env), envVars: list(t.env_vars || j.env_vars) } };
   }
   if (r.status !== 0 && !/--json/.test(said(r))) return { reg: null, why: said(r) };
+  // The fallback proves less than --json: that this Codex parses config.toml (plain `mcp get` succeeds), not that it
+  // forwards the variables env_vars names; the file only says back what the edit wrote.
   const plain = run(bin, ['mcp', 'get', 'agenticos'], mcpRunOpts(cfg, env));
   if (plain.status !== 0) return { reg: null, why: said(plain) };
   let tables;
