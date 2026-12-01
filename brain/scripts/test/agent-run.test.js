@@ -771,6 +771,81 @@ test('a reap kills an orphaned host\'s whole process group: its child that ignor
   } finally { for (const p of [host, kid]) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } }
 });
 
+// PR 1 hardening part 4, fix round 2 (K4): once the host closes, however the turn ended (its own end, a stop, an error),
+// the worker empties the host's process group (SIGTERM, a bounded wait, SIGKILL, the same wait) before its guard check and
+// before it releases the lock, so a command the host left running (backgrounded, or ignoring SIGTERM) cannot write after
+// the check. A Codex agent, so the turn has a guard snapshot.
+/** The bg-writer fixture's files in `w`, and the env that runs it: { env, kid() (its pid), wrote() (its writes so far) } */
+function backgroundWriter(w, { ignoreTerm = false, hang = false } = {}) {
+  const kidPidfile = path.join(w.root, 'kid.pid');
+  const kidFile = path.join(w.root, 'kid.out');
+  const env = { FAKE_MODE: hang ? 'bg-writer-hang' : 'bg-writer', FAKE_PIDFILE: path.join(w.root, 'fake.pid'), FAKE_KID_PIDFILE: kidPidfile, FAKE_KID_FILE: kidFile, ...(ignoreTerm ? { FAKE_KID_IGNORE_TERM: '1' } : {}) };
+  const kid = () => (fs.existsSync(kidPidfile) ? Number(fs.readFileSync(kidPidfile, 'utf8')) : null);
+  const wrote = () => (fs.existsSync(kidFile) ? fs.statSync(kidFile).size : 0);
+  const kill = () => { for (const pid of [kid(), fs.existsSync(env.FAKE_PIDFILE) ? Number(fs.readFileSync(env.FAKE_PIDFILE, 'utf8')) : null]) { if (pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } } };
+  return { env, kid, wrote, kill };
+}
+
+test('after a normal end of turn the worker empties the host\'s group before its check: a child left writing is gone first (K4)', async () => {
+  for (const ignoreTerm of [false, true]) {
+    const { w, identity, snap } = guardedCodexAgent();
+    const bg = backgroundWriter(w, { ignoreTerm });
+    Object.assign(w.env, bg.env);
+    const seen = []; // at the guard check: whether the child still ran, and how much it had written
+    const h = harness(w, { guardNotify: () => seen.push([alive(bg.kid()), bg.wrote() > 0]) });
+    try {
+      h.send('assistant', 'tidy your folder');
+      await h.settle();
+      const label = ignoreTerm ? 'a child that ignores SIGTERM (SIGKILLed)' : 'a child that honours SIGTERM';
+      assert.deepEqual(seen, [[false, true]], `${label}: it had written, and was gone when the check ran`);
+      assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n', `${label}: restored`);
+      assert.equal(alive(bg.kid()), false);
+      assert.equal(fs.existsSync(snap), false);
+      const end = w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop();
+      assert.deepEqual([end.status, /wrote guarded file\(s\) persona\/assistant\/IDENTITY\.md; restored/.test(end.error)], ['failed', true], `${label}: flagged`);
+      assert.deepEqual(w.rows().filter((r) => r.kind === 'card').map((c) => c.title), ['The trust files assistant changed were restored']);
+    } finally { bg.kill(); }
+  }
+});
+
+test('on stop\'s graceful path the worker empties the host\'s group before its check: a child that ignores SIGTERM is SIGKILLed first (K4)', async () => {
+  const { w, identity, snap } = guardedCodexAgent();
+  const bg = backgroundWriter(w, { ignoreTerm: true, hang: true });
+  Object.assign(w.env, bg.env);
+  const seen = [];
+  const h = harness(w, { guardNotify: () => seen.push([alive(bg.kid()), bg.wrote() > 0]) });
+  try {
+    h.send('assistant', 'tidy your folder');
+    await waitFor(() => fs.existsSync(bg.env.FAKE_PIDFILE) && bg.wrote() > 0 && (AT.lockInfo(w.ctl()) || {}).child, 'the host and its writing child');
+    const r = await AR.stopAgent(w.vault, 'assistant', { env: w.env, graceMs: 3000, pollMs: 20, deps: h.deps });
+    await h.settle();
+    assert.equal(r.stopped, true);
+    assert.deepEqual(seen, [[false, true]], 'it had written, and was gone when the check ran');
+    assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n');
+    assert.equal(alive(bg.kid()), false);
+    assert.equal(fs.existsSync(snap), false);
+    assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'killed');
+  } finally { bg.kill(); }
+});
+
+test('a worker that crashes mid-turn kills its host\'s whole group on the way out, a child that ignores SIGTERM included (K4)', async () => {
+  const { w } = guardedCodexAgent();
+  const bg = backgroundWriter(w, { ignoreTerm: true, hang: true });
+  const flag = path.join(w.root, 'crash-now');
+  const preload = path.join(w.root, 'crash.js');
+  fs.writeFileSync(preload, `if (process.argv.includes('--worker')) { const t = setInterval(() => { if (require('fs').existsSync(${JSON.stringify(flag)})) { clearInterval(t); throw new Error('boom'); } }, 10); t.unref(); }\n`);
+  try {
+    const env = { ...w.env, ...bg.env, PATH: quietPath(w), NODE_OPTIONS: `--require ${preload}` };
+    assert.equal((await cli(w, ['send', 'assistant', '--', 'tidy your folder'], { env })).code, 0);
+    const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(bg.env.FAKE_PIDFILE) && bg.wrote() > 0 ? l : null; }, 'the worker, its host and the writing child');
+    const kid = bg.kid();
+    fs.writeFileSync(flag, '');
+    await waitFor(() => !alive(lock.pid), 'the worker to crash');
+    await waitFor(() => !alive(kid), 'the child to be killed with its host', 5000);
+    assert.equal(alive(Number(fs.readFileSync(bg.env.FAKE_PIDFILE, 'utf8'))), false, 'and the host');
+  } finally { bg.kill(); }
+});
+
 // PR 1 hardening part 4 (G4): a turn whose lock is still held when stop is done waiting (a worker slow to end its turn,
 // waiting on the guard lock say, or a dead worker's host the reaper could not kill yet) is still finishing it: stop says
 // so, and never that the agent is not running.

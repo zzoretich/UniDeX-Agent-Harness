@@ -49,7 +49,12 @@
  *     duty does (its own snapshot, agents-chat-<id>): its sandbox holds its working folders (the Chief of Staff's, all of
  *     persona/), and a persona/<name>/ one holds instruction files instruction-guard may not see a shell write; a restored
  *     trust file fails the run with a `cap` card. The check runs however the turn ends (a finally), and the snapshot is
- *     the worker's: one a killed worker leaves is checked by the reaper.
+ *     the worker's: one a killed worker leaves is checked by the reaper. The host leads its own process group, and once it
+ *     has closed, however the turn ended, the worker empties that group before the check and before it lets the lock go
+ *     (SIGTERM, a wait of at most KILL_WAIT_MS, SIGKILL, the same wait), so a command the host left running cannot write
+ *     after the check; one still there after that gets a `cap` card, and the check runs anyway. The snapshot records the
+ *     host when it starts (duty-guard hostStarted), and a Codex turn whose snapshot cannot (the guard lock, a failed write,
+ *     a start ps cannot read) has its host's group killed at once and fails with a `cap` card.
  *     A handoff (an input from agent:<asker> with a ref, not itself an answer) owes an answer (D8): when its turn ends,
  *     however it ends, an `answer` row { ref, from: agent:<id>, text: the turn's final text or why it failed, status, via }
  *     goes in this thread and the asker's. When agent_ask stopped waiting first (it marked the ref late in the asker's
@@ -68,13 +73,13 @@
  *     queue (each dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards
  *     (agent-approve.js stopCards: `by: stopped`, a decision row each), stops the running turn's host and everything it
  *     started (its process group, which the host leads: SIGTERM, then after graceMs SIGKILL and a wait of at most
- *     KILL_WAIT_MS for the group to empty, also when the host itself ended in time; never the worker, whose finally still
- *     runs the turn's guard check and closes the run), and reaps the lock if the worker is gone. Once the host has exited, or that
- *     wait ended with it still there, it denies the turn's open cards again, so one the host posted before its SIGTERM
- *     landed is denied too; a card a host that never exits posts after that is left to expire. A worker already dead is
- *     reaped first (the reaper's wait for its host included), and its run's cards are denied after it. `finishing`: the
- *     run's lock is still held when stop is done (a worker slow to end its turn, or a dead worker's host the reaper could
- *     not kill yet).
+ *     KILL_WAIT_MS for the group to empty; once the host ends, the worker empties what is left before its check; never the
+ *     worker, whose finally still runs the turn's guard check and closes the run), and reaps the lock if the worker is
+ *     gone. Once the host has exited, or that wait ended with it still there, it denies the turn's open cards again, so
+ *     one the host posted before its SIGTERM landed is denied too; a card a host that never exits posts after that is
+ *     left to expire. A worker already dead is reaped first (the reaper's wait for its host included), and its run's
+ *     cards are denied after it. `finishing`: the run's lock is still held when stop is done (a worker slow to end its
+ *     turn, or a dead worker's host the reaper could not kill yet).
  *   reapIfDead(pathsFor(…), { now, notify, killWaitMs, env })  →  the reaped lock record, or null. A lock whose pid is
  *     dead (or reused) goes now; one that cannot be read goes once it is STALE_LOCK_MS old. A host that outlived its worker
  *     gets SIGKILL, with its process group, and a wait of at most killWaitMs (KILL_WAIT_MS) for the group to empty, and
@@ -441,12 +446,35 @@ function killHost(pid, start, ms = KILL_WAIT_MS, { known = false } = {}) {
   if (!known && !sameProcess(pid, start)) return true;
   if (!hostRuns(pid, start)) return true;
   signalHost(pid, 'SIGKILL');
+  return waitHost(pid, start, ms);
+}
+
+/** Wait at most `ms`, blocking, while host `pid` still runs anything (hostRuns). → whether it is gone. */
+function waitHost(pid, start, ms) {
   const until = Date.now() + ms;
   while (hostRuns(pid, start)) {
     if (Date.now() >= until) return false;
     fsx.sleepSync(STOP_POLL_MS);
   }
   return true;
+}
+
+/** The worker, once its host has closed, however the turn ended (its own end, a stop, an error), and before the turn's
+ *  guard check (K4): what is left of the host's process group (a command it backgrounded, one that ignores SIGTERM) gets
+ *  SIGTERM, a wait of at most KILL_WAIT_MS, then SIGKILL and the same wait. The worker spawned the host, so the group is
+ *  the host's: its id stays reserved while any member is left. → whether the group is empty. */
+function emptyHostGroup(pid, start) {
+  if (!hostRuns(pid, start)) return true;
+  signalHost(pid, 'SIGTERM');
+  if (waitHost(pid, start, KILL_WAIT_MS)) return true;
+  signalHost(pid, 'SIGKILL');
+  return waitHost(pid, start, KILL_WAIT_MS);
+}
+
+/** The worker's own stop of the host it runs (`ctl.child`): on a signal to the worker, a row it cannot write, a crash
+ *  (agent.js), `sig` goes to the host's whole process group. */
+function stopHost(ctl, sig = 'SIGTERM') {
+  if (ctl && ctl.child && ctl.child.pid) signalHost(ctl.child.pid, sig);
 }
 
 /** Whether a worker is starting (state.spawning, set by whoever started it, cleared by the worker, or by its spawner when
@@ -928,17 +956,21 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     if (broken) return;
     try { handle(parser.push(chunk)); } catch (e) {
       broken = e;
-      if (ctl.child) { try { ctl.child.kill('SIGTERM'); } catch { /* gone */ } }
+      stopHost(ctl);
     }
   };
+  let host = null; // { pid, start }, once the host started
   const res = await runHost(who.bin, built.argv, {
     cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl, onStdout,
     onSpawn: (pid) => {
       const childStart = T.processStart(pid);
+      host = { pid, start: childStart };
       underStateLock(P.ctl, () => patchLock(P.ctl, run, { child: pid, childStart }));
       if (guard) guard.host(pid, childStart);
     },
   });
+  // K4: nothing the host started outlives it into the check, however the turn ended: its process group is emptied first.
+  const emptied = !host || emptyHostGroup(host.pid, host.start);
   if (broken) throw broken; // runTurn's finally checks the guard
   if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)
   const userStop = !!(lockOf(P.ctl, run) || {}).stopping; // `stop` marks the lock before it signals anything
@@ -971,6 +1003,11 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
       const c = guardCard(vault, id, g, 'This Codex turn');
       card('cap', c.title, c.body);
     }
+  }
+  if (!emptied) {
+    if (status !== 'killed') status = 'failed';
+    error = `${error ? `${error}; ` : ''}a command the turn started could not be stopped`;
+    card('cap', `A command ${label} started could not be stopped`, `What this turn's host started was still running after SIGTERM and SIGKILL.${guard ? ' The trust files were checked anyway: a change it makes after that check is not restored.' : ''}`);
   }
   if (seen.declined.length) {
     // D12: Codex cannot route an approval out, so a refusal ends the turn and the user continues it in Code.
@@ -1089,11 +1126,8 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   const wait = async (ms) => { const until = Date.now() + ms; while (!gone() && Date.now() < until) await sleep(pollMs); return gone(); };
   // A card the host posted after the denial above and before its SIGTERM landed is denied too, once the host is gone.
   const lateCards = () => { try { require('./agent-approve.js').stopCards(vault, id, run, { env }); } catch { /* they expire */ } };
-  if (await wait(graceMs)) { // the worker waited for its host; what the host started and left (a child that ignores SIGTERM) goes too
-    if (host) killHost(host.pid, host.start, killWaitMs, { known: true });
-    lateCards();
-    return { stopped: true, run, reaped: false, dropped };
-  }
+  // The worker waited for its host, and emptied the host's process group before its check (K4), holding the lock.
+  if (await wait(graceMs)) { lateCards(); return { stopped: true, run, reaped: false, dropped }; }
   // Only the host's group is killed, never the worker: its finally still runs the turn's guard check and closes the run (A1).
   const i = AT.lockInfo(P.ctl);
   if (i && i.run === run && i.alive) killHost(i.child, i.childStart, killWaitMs, { known: !!host && i.child === host.pid });
@@ -1346,7 +1380,7 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
 }
 
 module.exports = {
-  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, reapIfDead, reapAgent, answerIn, noteRow, listThreads,
+  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, noteRow, listThreads,
   newAgent, setWorkdirs, attachAgent, releaseHold, nativeHosts, workerFailed,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,

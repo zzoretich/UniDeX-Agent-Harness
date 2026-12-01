@@ -103,6 +103,17 @@ if (e.FAKE_MODE === 'workdir-identity-hang') {
   setInterval(() => {}, 1 << 30);
   return;
 }
+// a turn whose shell command backgrounds a child (in the host's process group) that keeps rewriting the instruction file in
+// its first working folder and appending to FAKE_KID_FILE (FAKE_KID_IGNORE_TERM: it ignores SIGTERM), its pid in
+// FAKE_KID_PIDFILE; the host goes on only once the child has written, then ends its turn (bg-writer) or hangs
+// (bg-writer-hang, its pid in FAKE_PIDFILE)
+if (/^bg-writer/.test(e.FAKE_MODE || '')) {
+  const kid = "const fs = require('fs'); const [pidfile, file, log, keep] = process.argv.slice(1); if (keep) process.on('SIGTERM', () => {}); fs.writeFileSync(pidfile, String(process.pid)); const tick = () => { fs.writeFileSync(file, 'kid wrote'); fs.appendFileSync(log, 'x'); }; tick(); setInterval(tick, 5);";
+  require('child_process').spawn(process.execPath, ['-e', kid, e.FAKE_KID_PIDFILE, path.join(args[args.indexOf('--add-dir') + 1], 'IDENTITY.md'), e.FAKE_KID_FILE, e.FAKE_KID_IGNORE_TERM || ''], { stdio: 'ignore' }).unref(); // the host may end before it
+  const until = Date.now() + 60000;
+  while (!fs.existsSync(e.FAKE_KID_FILE) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  if (e.FAKE_MODE === 'bg-writer-hang') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
+}
 out({ type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: e.FAKE_REPLY || 'hello' } });
 out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 } });
 `;

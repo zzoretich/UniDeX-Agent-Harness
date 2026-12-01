@@ -184,14 +184,15 @@ if (require.main === module) {
     for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) {
       process.on(sig, () => {
         Object.assign(ctl, { stopping: true, signal: ctl.signal || sig });
-        if (ctl.child) { try { ctl.child.kill('SIGTERM'); } catch { /* gone */ } }
+        AR.stopHost(ctl); // the host's whole process group; the worker empties what is left before its check
       });
     }
-    // An uncaught error: a worker-error row, its host stopped, and out; the next send reaps the lock and closes the run.
+    // An uncaught error: a worker-error row, its host's whole process group killed (nothing it started outlives the worker
+    // to write after the reaper's check), and out; the next send reaps the lock and closes the run.
     const started = Date.now();
     const crashed = (e) => {
       AR.workerFailed(process.argv[at + 1], e, { since: started });
-      if (ctl.child) { try { ctl.child.kill('SIGTERM'); } catch { /* gone */ } }
+      AR.stopHost(ctl, 'SIGKILL');
       process.exit(1);
     };
     process.on('uncaughtException', crashed);
