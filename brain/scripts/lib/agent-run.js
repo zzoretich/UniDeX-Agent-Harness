@@ -834,7 +834,8 @@ function spentToday(deps) {
 
 /** duty-guard around agent `id`'s Codex turn, as run-duty.sh does around a duty: snapshot() → { check() → result,
  *  host(pid, start) }. The snapshot is this worker's (its owner), so if the worker dies before check(), the reaper checks
- *  it (guardLeftover), or the next snapshot or accept() does, once the host host() recorded is gone too. */
+ *  it (guardLeftover), or the next snapshot or accept() does, once the host host() recorded is gone too. host() throws
+ *  when it cannot record the host (K6: the caller then stops the turn). */
 function guardTurn(vault, env, notify, id) {
   const G = require('../persona/duty-guard.js');
   const slug = `${GUARD_SLUG}-${id}`;
@@ -850,7 +851,8 @@ function guardTurn(vault, env, notify, id) {
     },
     host(pid, start) {
       // K1: the snapshot stays live while the host runs, so no other run's settle checks it away should the worker die
-      try { G.hostStarted(dir, { pid, start }); } catch { /* then it is live only while the worker is */ }
+      if (!Number.isFinite(start)) throw new Error('ps could not read its process start');
+      if (!G.hostStarted(dir, { pid, start })) throw new Error('its snapshot was not there');
     },
   };
 }
@@ -960,13 +962,15 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     }
   };
   let host = null; // { pid, start }, once the host started
+  let unrecorded = null; // K6: why the turn's snapshot could not record its host
   const res = await runHost(who.bin, built.argv, {
     cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl, onStdout,
     onSpawn: (pid) => {
       const childStart = T.processStart(pid);
       host = { pid, start: childStart };
       underStateLock(P.ctl, () => patchLock(P.ctl, run, { child: pid, childStart }));
-      if (guard) guard.host(pid, childStart);
+      // K6: a host its snapshot does not know could write on after another run's settle checked that snapshot away
+      if (guard) { try { guard.host(pid, childStart); } catch (e) { unrecorded = e.message; signalHost(pid, 'SIGKILL'); } }
     },
   });
   // K4: nothing the host started outlives it into the check, however the turn ended: its process group is emptied first.
@@ -974,7 +978,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   if (broken) throw broken; // runTurn's finally checks the guard
   if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)
   const userStop = !!(lockOf(P.ctl, run) || {}).stopping; // `stop` marks the lock before it signals anything
-  const stopped = !!(res.signal || ctl.stopping || userStop); // a host may exit cleanly on SIGTERM
+  const stopped = !unrecorded && !!(res.signal || ctl.stopping || userStop); // a host may exit cleanly on SIGTERM
   handle(parser.end());
 
   const ms = Date.now() - t0;
@@ -992,6 +996,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     status = 'failed';
     error = seen.errors.filter((m) => m !== unfinished).pop() || lastLine(res.stderr) || (res.status ? `exit ${res.status}` : unfinished);
   }
+  if (unrecorded) { status = 'failed'; error = `duty-guard could not record the turn's host (${unrecorded}), so it was stopped`; }
   if (guard) {
     const g = guard.check();
     if (g.error) {
@@ -1003,6 +1008,9 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
       const c = guardCard(vault, id, g, 'This Codex turn');
       card('cap', c.title, c.body);
     }
+  }
+  if (unrecorded) {
+    card('cap', `${label}'s turn was stopped`, `duty-guard could not record this Codex turn's host in its trust-files snapshot (${unrecorded}), so the host was stopped at once: a snapshot that does not know its host could be checked away while the host still writes.`);
   }
   if (!emptied) {
     if (status !== 'killed') status = 'failed';

@@ -846,6 +846,37 @@ test('a worker that crashes mid-turn kills its host\'s whole group on the way ou
   } finally { bg.kill(); }
 });
 
+// PR 1 hardening part 4, fix round 2 (K6): a Codex turn whose snapshot cannot record its host (the guard lock busy, a
+// failed write, a process start ps cannot read) is never run on: the worker kills the host's group at once, still checks,
+// and fails the run with a cap card, since a snapshot that does not know its host could be checked away while it writes.
+test('a Codex turn whose snapshot cannot record its host is stopped at once and fails with a card (K6)', async () => {
+  const legs = [
+    ['the record throws', (real) => { G.hostStarted = () => { throw new Error('the guard lock is busy'); }; return () => { G.hostStarted = real.hostStarted; }; }, /the guard lock is busy/],
+    ['ps cannot read its start', (real) => { T.processStart = (pid) => (pid === process.pid ? real.processStart(pid) : null); return () => { T.processStart = real.processStart; }; }, /ps could not read its process start/],
+  ];
+  for (const [what, inject, why] of legs) {
+    const { w, snap } = guardedCodexAgent();
+    const h = harness(w);
+    const real = { hostStarted: G.hostStarted, processStart: T.processStart, kill: process.kill };
+    const groupKills = [];
+    process.kill = function (pid, sig) { if (pid < 0 && sig === 'SIGKILL') groupKills.push(pid); return real.kill.call(process, pid, sig); };
+    const undo = inject(real);
+    try {
+      h.send('assistant', 'tidy your folder');
+      await h.settle();
+    } finally { undo(); process.kill = real.kill; }
+    const run = w.rows().find((r) => r.kind === 'run' && r.phase === 'start');
+    const end = w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop();
+    assert.ok(groupKills.length >= 1, `${what}: the host's group was killed at once`);
+    assert.deepEqual([end.status, why.test(end.error)], ['failed', true], `${what}: the run failed, saying why`);
+    const card = w.rows().find((r) => r.kind === 'card');
+    assert.equal(card.title, 'assistant\'s turn was stopped');
+    assert.match(card.body, why);
+    assert.ok(run, 'the turn had started');
+    assert.equal(fs.existsSync(snap), false, `${what}: and its snapshot was checked`);
+  }
+});
+
 // PR 1 hardening part 4 (G4): a turn whose lock is still held when stop is done waiting (a worker slow to end its turn,
 // waiting on the guard lock say, or a dead worker's host the reaper could not kill yet) is still finishing it: stop says
 // so, and never that the agent is not running.
