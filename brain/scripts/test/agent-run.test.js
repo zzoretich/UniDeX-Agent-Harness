@@ -604,21 +604,22 @@ async function unkillableHost() {
   return { pid, start: await waitFor(() => T.processStart(pid), 'the host'), parent: parent.pid, parentStart: await waitFor(() => T.processStart(parent.pid), 'its parent'), release: () => parent.kill('SIGKILL') };
 }
 
-/** process.kill watched while fn runs: the first look at `host` (kill 0) after its SIGKILL posts one approve card of run
- *  `run()` (the host's last call, landing while it is waited for). → { out: fn's result, fired } */
+/** process.kill watched while fn runs: the first look at `host` (kill 0, at the host or its process group) after its
+ *  SIGKILL posts one approve card of run `run()` (the host's last call, landing while it is waited for). → { out: fn's
+ *  result, fired } */
 async function cardDuringKill(w, host, run, card, fn) {
   const realKill = process.kill;
   let killed = false;
   let fired = false;
   process.kill = function (pid, sig) {
-    if (pid === host && sig === 0 && killed && !fired) {
+    if (Math.abs(pid) === host && sig === 0 && killed && !fired) {
       fired = true;
       const at = Date.now();
       fs.mkdirSync(path.join(w.ctl(), 'cards'), { recursive: true });
       fs.writeFileSync(path.join(w.ctl(), 'cards', `${card}.request.json`), JSON.stringify({ schema: 1, card, run: run(), toolName: 'Bash',
         input: { command: 'npm test' }, rule: null, from: 'user', started: new Date(at).toISOString(), expiresAt: new Date(at + 86400000).toISOString() }));
     }
-    if (pid === host && sig === 'SIGKILL') killed = true;
+    if (Math.abs(pid) === host && sig === 'SIGKILL') killed = true;
     return realKill.call(process, pid, sig);
   };
   try { return { out: await fn(), fired }; } finally { process.kill = realKill; }
@@ -717,6 +718,57 @@ test('a host still alive after the wait: stop still denies what it posted; the r
     assert.equal(notes.length, 1);
     assert.deepEqual(w.rows().filter((x) => x.kind === 'run').map((x) => [x.run, x.status]), [[run, 'killed']]);
   } finally { z.release(); }
+});
+
+// PR 1 hardening part 4, fix round 1 (K3): a host leads its own process group, and stop and the reaper signal and wait for
+// the whole group, so what the host started (a shell command, a dev server) cannot outlive it and write after the check.
+/** A Claude agent's turn whose host started a child that ignores SIGTERM and keeps appending to a file: { w, pidfile, kid,
+ *  kidFile, size() }, once the child is writing. `send` starts the turn (default: in this process, through `h`). */
+async function hostWithChild(w, send) {
+  const pidfile = path.join(w.root, 'fake.pid');
+  const kidPidfile = path.join(w.root, 'kid.pid');
+  const kidFile = path.join(w.root, 'kid.out');
+  const env = { FAKE_MODE: 'kid', FAKE_PIDFILE: pidfile, FAKE_KID_PIDFILE: kidPidfile, FAKE_KID_FILE: kidFile };
+  await send(env);
+  const size = () => (fs.existsSync(kidFile) ? fs.statSync(kidFile).size : 0);
+  await waitFor(() => fs.existsSync(pidfile) && fs.existsSync(kidPidfile) && size() > 0 && (AT.lockInfo(w.ctl()) || {}).child, 'the host and its writing child');
+  return { pidfile, host: Number(fs.readFileSync(pidfile, 'utf8')), kid: Number(fs.readFileSync(kidPidfile, 'utf8')), kidFile, size };
+}
+
+test('stop kills the host\'s whole process group: a child it started that ignores SIGTERM is gone, and its file stops changing (K3)', async () => {
+  const w = world();
+  const h = harness(w);
+  const { kid, size } = await hostWithChild(w, async (env) => { Object.assign(w.env, env); h.send('assistant', 'start the dev server'); });
+  try {
+    const r = await AR.stopAgent(w.vault, 'assistant', { env: w.env, graceMs: 300, pollMs: 20, deps: h.deps });
+    assert.equal(r.stopped, true);
+    assert.equal(alive(kid), false, 'the child is gone');
+    const at = size();
+    await h.settle();
+    assert.equal(size(), at, 'and its file stopped changing');
+    assert.deepEqual(w.rows().filter((x) => x.kind === 'run' && x.phase === 'end').map((x) => x.status), ['killed']);
+  } finally { try { process.kill(kid, 'SIGKILL'); } catch { /* gone */ } }
+});
+
+test('a reap kills an orphaned host\'s whole process group: its child that ignores SIGTERM is gone too (K3)', async () => {
+  const w = world();
+  const { host, kid, size } = await hostWithChild(w, async (env) => {
+    assert.equal((await cli(w, ['send', 'assistant', '--', 'start the dev server'], { env: { ...w.env, ...env } })).code, 0);
+  });
+  try {
+    // the real detached worker, killed once idle (it saved the session and holds no state lock)
+    await waitFor(() => w.state().sessions.direct && !fs.existsSync(path.join(w.ctl(), 'state.json.lock')), 'the worker to be idle');
+    const worker = AT.lockInfo(w.ctl()).pid;
+    process.kill(worker, 'SIGKILL');
+    await waitFor(() => !alive(worker), 'the worker to die');
+    assert.ok(alive(host) && alive(kid), 'its host and the host\'s child run on');
+    assert.equal(AR.reapAgent(w.vault, 'assistant', { env: w.env, deps: { cfg: w.cfg, dirs: w.dirs } }).run, w.rows().find((x) => x.kind === 'run').run);
+    assert.equal(alive(host), false);
+    assert.equal(alive(kid), false, 'the child is gone');
+    const at = size();
+    assert.deepEqual(w.rows().filter((x) => x.kind === 'run' && x.phase === 'end').map((x) => x.status), ['killed']);
+    assert.equal(size(), at, 'and its file stopped changing');
+  } finally { for (const p of [host, kid]) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } }
 });
 
 // PR 1 hardening part 4 (G4): a turn whose lock is still held when stop is done waiting (a worker slow to end its turn,

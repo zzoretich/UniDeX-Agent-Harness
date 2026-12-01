@@ -66,7 +66,13 @@ if (e.FAKE_MODE === 'trap') process.on('SIGTERM', () => {
   }
   process.exit(0);
 });
-if (e.FAKE_MODE === 'hang' || e.FAKE_MODE === 'trap') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
+// a host whose tool call left a child behind (in the host's process group) that ignores SIGTERM and keeps appending to
+// FAKE_KID_FILE, its pid in FAKE_KID_PIDFILE once its handler is set; the host hangs, as in 'hang'
+if (e.FAKE_MODE === 'kid') {
+  const kid = "process.on('SIGTERM', () => {}); const fs = require('fs'); fs.writeFileSync(process.argv[1], String(process.pid)); setInterval(() => fs.appendFileSync(process.argv[2], 'x'), 20);";
+  require('child_process').spawn(process.execPath, ['-e', kid, e.FAKE_KID_PIDFILE, e.FAKE_KID_FILE], { stdio: 'ignore' });
+}
+if (e.FAKE_MODE === 'hang' || e.FAKE_MODE === 'trap' || e.FAKE_MODE === 'kid') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
 out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'notes.md' } }] } });
 out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'text', text: e.FAKE_REPLY || 'hello' }] } });
 out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, total_cost_usd: 0.05, usage: { input_tokens: 10, output_tokens: 5 } });
