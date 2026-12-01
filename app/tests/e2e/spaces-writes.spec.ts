@@ -126,6 +126,30 @@ const count = (text: string, needle: string) => text.split(needle).length - 1;
  *  at the terminal's width. */
 const squash = (s: string) => s.replace(/\s+/g, "");
 const typed = (win: Page) => async () => squash(await terminalText(win));
+/**
+ * Records what the page types into the next terminal it opens. A long line is read here, not off the screen: a terminal
+ * starts at 80 columns until the deck fits it, and zsh's line editor echoes a line wrapped for its PTY's width, so a line
+ * that reaches a shell already at its prompt before the deck's resize does is drawn for 80 columns in the deck's narrower
+ * xterm (76 on CI's 1024 px screen), and shows there, and in the raw stream, with characters lost or doubled at the wrap.
+ */
+async function recordTyping(win: Page): Promise<void> {
+  await win.evaluate(() => {
+    type Session = { write(d: string): void };
+    const w = window as unknown as { __aosTyped: string; aosHost: { plugin: { terminalPool: { create(o: unknown): Session } } } };
+    const pool = w.aosHost.plugin.terminalPool;
+    const create = pool.create;
+    w.__aosTyped = "";
+    pool.create = function (o: unknown): Session {
+      pool.create = create;
+      const s = create.call(pool, o);
+      const write = s.write.bind(s);
+      s.write = (d: string) => { w.__aosTyped += d; write(d); };
+      return s;
+    };
+  });
+}
+/** What the page has typed into the terminal recordTyping watches. */
+const typedInto = (win: Page) => () => win.evaluate(() => (window as unknown as { __aosTyped: string }).__aosTyped);
 
 // ── what main spawns, and the vault's tree ───────────────────────────
 
@@ -580,12 +604,14 @@ test.describe("the Spaces surface on", () => {
     await expect(d.locator(".aos-spc-clonefield .aos-spc-fhint")).toHaveText("Cloned in a Code terminal you can see; nothing runs in the background.");
     await expect(d.locator(".aos-spc-dlgnote")).toHaveText("No agent starts in a fresh clone: when the clone line ends, the dossier offers Start Claude Code here.");
     const agents = count(await terminalText(win), "[fixture claude stub]");
+    await recordTyping(win);
     await ok.click();
     await expect(d).toHaveCount(0);
-    // An empty, unpinned folder first; then the line in a visible shell, the URL quoted, the slug the runtime answered.
+    // An empty, unpinned folder first; then the line in a visible shell, the URL quoted, the slug the runtime answered:
+    // what was typed, Enter included (recordTyping says why not what the terminal shows); what it did is checked below.
     expect(await verbLines(h)).toContain("workspace new harbor-tiles --empty --json");
     await expect(rail(win, "term")).toHaveClass(/is-active/);
-    await expect.poll(typed(win), { timeout: 10_000 }).toContain(squash(`git clone -- '${CLONE_URL}' . && aos workspace stubs harbor-tiles --pin`));
+    await expect.poll(typedInto(win)).toContain(` git clone -- '${CLONE_URL}' . && aos workspace stubs harbor-tiles --pin\r`);
     expect((await activeTerminal(win))?.host).toBe("shell");
     // The app's git fetched the repository made on disk, and the line's last step wrote the stubs and the pin.
     const dir = FX.v("workspaces/harbor-tiles");
