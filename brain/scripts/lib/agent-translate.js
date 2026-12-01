@@ -413,7 +413,8 @@ function withInstructions(host, text, body) {
     const head = t.src.slice(0, t.topEnd);
     return `${head}${head && !head.endsWith('\n') ? '\n' : ''}${line}${t.src.slice(t.topEnd)}`;
   }
-  const m = String(text).match(/^(\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*)(?:\r?\n|$)/);
+  // The keys group is lazy as a whole: an empty frontmatter closes at its own `---`, never at a `---` rule in the body.
+  const m = String(text).match(/^(\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*)(?:\r?\n|$)/);
   if (!m) throw new Error('no YAML frontmatter');
   const eol = /^\uFEFF?---[ \t]*\r\n/.test(m[1]) ? '\r\n' : '\n';
   return `${m[1]}${eol}${eol}${b.replace(/\n/g, eol)}`;

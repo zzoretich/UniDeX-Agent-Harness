@@ -220,4 +220,8 @@ test('withInstructions: an empty frontmatter is one; a CRLF .md keeps CRLF throu
   const crlf = '---\r\nname: a\r\ndescription: b\r\n---\r\n\r\nOld body.\r\n';
   assert.equal(A.withInstructions('claude', crlf, 'Line one.\nLine two.\r\n\r\nThree.'), '---\r\nname: a\r\ndescription: b\r\n---\r\n\r\nLine one.\r\nLine two.\r\n\r\nThree.\r\n');
   assert.equal(A.withInstructions('claude', '---\r\n---\r\n', 'New body.'), '---\r\n---\r\n\r\nNew body.\r\n');
+  // G12: an empty frontmatter ends at its own closing line, never at a `---` rule in the body (the old intro would survive)
+  assert.equal(A.withInstructions('claude', '---\n---\n\nIntro line.\n\n---\n\nMore old text.\n', 'NEW'), '---\n---\n\nNEW\n');
+  assert.equal(A.withInstructions('claude', '---\r\n---\r\nIntro.\r\n---\r\nMore.\r\n', 'NEW'), '---\r\n---\r\n\r\nNEW\r\n');
+  assert.equal(A.withInstructions('claude', '---\nname: a\n---\n\nIntro.\n\n---\n\nMore.\n', 'NEW'), '---\nname: a\n---\n\nNEW\n', 'a frontmatter with keys too');
 });
