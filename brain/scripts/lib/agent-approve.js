@@ -58,8 +58,9 @@
  *   moveOn(vault, id, { now, env })  →  the card ids it denied: D28, a new user message answers every open card `by:
  *     moved-on`. startTurn calls it for a `user` input.
  *   stopCards(vault, id, run, { now, env })  →  the card ids it denied: every open card of turn `run` answered `by:
- *     stopped`, with its decision row (agent-run stopAgent, for the turn the user stops). It answers through the same
- *     create-once answer file as decide, so a stop and a decide racing on one card resolve it once.
+ *     stopped`, with its decision row (agent-run stopAgent, for the turn the user stops, and again once its host has
+ *     exited). It answers through the same create-once answer file as decide, so a stop and a decide racing on one card
+ *     resolve it once.
  *   pruneCards(id, { now, env })  →  the card ids it removed: a card whose answer is recorded (an answer or expiry) and
  *     whose request is older than PRUNE_MS (its `started`, else the request file's mtime) loses both files, the request
  *     first. startTurn calls it.
@@ -220,18 +221,22 @@ function createOnce(file, data) {
   } finally { try { fs.unlinkSync(tmp); } catch { /* already gone */ } }
 }
 
+/** The ids of the cards with a request file in `dir` (each a CARD_RE id); [] when there is no such folder. */
+function requested(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  return names.map((n) => (/^(c_[0-9a-z]+)\.request\.json$/.exec(n) || [])[1]).filter((card) => card && CARD_RE.test(card));
+}
+
 /** The pending requests: a readable request with no answer yet, oldest first. */
 function pending(id, env) {
   const dir = cardsDir(id, env);
-  let names = [];
-  try { names = fs.readdirSync(dir); } catch { return []; }
   const out = [];
-  for (const n of names) {
-    const m = /^(c_[0-9a-z]+)\.request\.json$/.exec(n);
-    if (!m || !CARD_RE.test(m[1]) || taken(answerFile(dir, m[1]))) continue;
+  for (const card of requested(dir)) {
+    if (taken(answerFile(dir, card))) continue;
     let req = null;
-    try { req = readJson(requestFile(dir, m[1])); } catch { /* not ours to read */ }
-    if (req && req.card === m[1]) out.push(req);
+    try { req = readJson(requestFile(dir, card)); } catch { /* not ours to read */ }
+    if (req && req.card === card) out.push(req);
   }
   return out.sort((a, b) => toMs(a.started, 0) - toMs(b.started, 0));
 }
@@ -559,13 +564,10 @@ function stopCards(vault, id, run, { now, env = process.env } = {}) {
 function pruneCards(id, { now, env = process.env } = {}) {
   const t = clock(now);
   const dir = cardsDir(checkId(id), env);
-  let names = [];
-  try { names = fs.readdirSync(dir); } catch { return []; }
   const out = [];
-  for (const n of names) {
-    const m = /^(c_[0-9a-z]+)\.request\.json$/.exec(n);
-    if (!m || !CARD_RE.test(m[1]) || !taken(answerFile(dir, m[1]))) continue;
-    const file = requestFile(dir, m[1]);
+  for (const card of requested(dir)) {
+    if (!taken(answerFile(dir, card))) continue;
+    const file = requestFile(dir, card);
     let req = null;
     try { req = readJson(file); } catch { /* a link or junk: its file's age decides */ }
     let at = req ? toMs(req.started, NaN) : NaN;
@@ -573,8 +575,8 @@ function pruneCards(id, { now, env = process.env } = {}) {
     if (t - at < PRUNE_MS) continue;
     // The request goes first: an answer left alone is never read as an open card, a request left alone would be.
     try { fs.unlinkSync(file); } catch { continue; }
-    try { fs.unlinkSync(answerFile(dir, m[1])); } catch { /* gone already */ }
-    out.push(m[1]);
+    try { fs.unlinkSync(answerFile(dir, card)); } catch { /* gone already */ }
+    out.push(card);
   }
   return out;
 }

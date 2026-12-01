@@ -68,7 +68,8 @@
  *     dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards (agent-approve.js
  *     stopCards: `by: stopped`, a decision row each), stops the running turn's host (SIGTERM, SIGKILL after
  *     graceMs; never the worker, whose finally still runs the turn's guard check and closes the run), and reaps the lock
- *     if the worker is gone.
+ *     if the worker is gone. Once the host has exited it denies the turn's open cards again, so one the host posted
+ *     before its SIGTERM landed is denied too; a host that never exits leaves that card to expire.
  *   reapIfDead(pathsFor(…), { now, notify })  →  the reaped lock record, or null. A lock whose pid is dead (or reused)
  *     goes now; one that cannot be read goes once it is STALE_LOCK_MS old. Its run gets a `run` end row `status: killed`
  *     unless it has one, a host that outlived its worker is stopped, and stray running.*.tmp files are swept. No process
@@ -1015,13 +1016,18 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   else if (sameProcess(info.pid, info.start)) signal(info.pid, 'SIGTERM'); // no host yet: the worker stops it when it comes
   const gone = () => { const i = AT.lockInfo(P.ctl); return !i || i.run !== run; };
   const wait = async (ms) => { const until = Date.now() + ms; while (!gone() && Date.now() < until) await sleep(pollMs); return gone(); };
-  if (await wait(graceMs)) return { stopped: true, run, reaped: false, dropped };
+  // A card the host posted after the denial above and before its SIGTERM landed is denied too, once the host is gone.
+  const lateCards = () => { try { require('./agent-approve.js').stopCards(vault, id, run, { env }); } catch { /* they expire */ } };
+  if (await wait(graceMs)) { lateCards(); return { stopped: true, run, reaped: false, dropped }; } // the worker waited for its host
   // Only the host is killed, never the worker: its finally still runs the turn's guard check and closes the run (A1).
   const i = AT.lockInfo(P.ctl);
   if (i && i.run === run && i.alive && sameProcess(i.child, i.childStart)) signal(i.child, 'SIGKILL');
   await wait(Math.min(graceMs, 2000));
   AT.updateState(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify }); });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
+  // The host the run's lock last named: a host that never exits leaves its late card to expire.
+  const host = [AT.lockInfo(P.ctl), i, info].find((x) => x && x.run === run && x.child);
+  if (!host || !sameProcess(host.child, host.childStart)) lateCards();
   return { stopped: gone(), run, reaped: !!reaped, dropped };
 }
 

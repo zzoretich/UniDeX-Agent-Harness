@@ -849,6 +849,25 @@ test('stop denies the stopped turn\'s open cards once, `stopped`: the waiting ca
   assert.equal(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'), before);
 });
 
+test('a card the host posts after stop denied the open ones, before its SIGTERM lands, is denied once the host has exited (J5)', async () => {
+  const w = world();
+  const pidfile = path.join(w.root, 'fake.pid');
+  const cards = path.join(w.ctl(), 'cards');
+  Object.assign(w.env, { FAKE_MODE: 'trap', FAKE_PIDFILE: pidfile, FAKE_CARD_DIR: cards });
+  const h = harness(w);
+  h.send('assistant', 'a long job');
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the host');
+  assert.equal(fs.existsSync(cards), false, 'no card is open when stop starts');
+  const r = await AR.stopAgent(w.vault, 'assistant', { env: w.env, deps: h.deps });
+  assert.equal(r.stopped, true);
+  await h.settle();
+  const card = `c_trap${fs.readFileSync(pidfile, 'utf8')}`;
+  assert.ok(fs.existsSync(path.join(cards, `${card}.request.json`)), 'the host posted its card as the SIGTERM landed');
+  const answer = JSON.parse(fs.readFileSync(path.join(cards, `${card}.json`), 'utf8'));
+  assert.deepEqual([answer.choice, answer.by], ['deny', 'stopped']);
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.choice, d.by, d.run]), [[card, 'deny', 'stopped', lock.run]]);
+});
+
 test('a turn ended by a signal the user did not send is `killed`, and its handoff hears the turn ended (A5)', async () => {
   const ended = 'The agent\'s turn ended before it answered.';
   const pick = (rows) => rows.filter((x) => x.kind === 'answer').map((x) => [x.ref, x.status, x.text]);

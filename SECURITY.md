@@ -327,7 +327,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
   0600, never read or written through a link; `aos agent stop` denies the stopped turn's open cards through that same
-  once-only answer, and a card's two files are removed a week after it was answered) and the allow list (`allow.json`,
+  once-only answer, and again once the turn's host has exited, so a card it posted as the stop landed is denied too; an
+  answered or expired card's two files are removed a week after the card was posted) and the allow list (`allow.json`,
   mode 0600, written under a lock file that is 0600 too). No turn can write there, so an agent can neither answer its
   own card, nor widen its own scope, nor release another turn's lock. `decide` reads only the request file, never a
   thread row, and the user's answer names what the card showed: an Always answer the rule (`--rule`), an instructions

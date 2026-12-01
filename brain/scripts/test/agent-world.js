@@ -54,7 +54,18 @@ if (e.FAKE_MODE === 'symlink') { // the turn swaps its thread for a link to anot
   const t = require('path').join(process.cwd(), 'persona', 'agents', e.AOS_AGENT_ID, 'thread.jsonl');
   fs.unlinkSync(t); fs.symlinkSync(e.FAKE_TARGET, t);
 }
-if (e.FAKE_MODE === 'trap') process.on('SIGTERM', () => process.exit(0)); // a host that exits cleanly when stopped
+// a host that exits cleanly when stopped; with FAKE_CARD_DIR its approve call posts one more card of the turn's as the
+// SIGTERM lands (the request file, c_trap<pid>), as a call racing the stop would
+if (e.FAKE_MODE === 'trap') process.on('SIGTERM', () => {
+  if (e.FAKE_CARD_DIR) {
+    const card = 'c_trap' + process.pid;
+    const at = Date.now();
+    fs.mkdirSync(e.FAKE_CARD_DIR, { recursive: true });
+    fs.writeFileSync(require('path').join(e.FAKE_CARD_DIR, card + '.request.json'), JSON.stringify({ schema: 1, card, run: e.AOS_AGENT_RUN, toolName: 'Bash',
+      input: { command: 'npm test' }, rule: null, from: 'user', started: new Date(at).toISOString(), expiresAt: new Date(at + 86400000).toISOString() }));
+  }
+  process.exit(0);
+});
 if (e.FAKE_MODE === 'hang' || e.FAKE_MODE === 'trap') { fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid)); setInterval(() => {}, 1 << 30); return; }
 out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'notes.md' } }] } });
 out({ type: 'assistant', session_id: sid, message: { content: [{ type: 'text', text: e.FAKE_REPLY || 'hello' }] } });
