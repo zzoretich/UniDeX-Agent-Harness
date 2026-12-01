@@ -91,6 +91,9 @@ export interface PanelCtx {
   /** Shows another tab (runs, routines, todo, notifications, connectors). */
   openTab(tab: string): void;
   render(): void;
+  /** New agent just made it and agents.json does not list it yet (the tab's background sync): the panel says it is being
+   *  set up, never that it has no agent. */
+  settingUp?: boolean;
 }
 
 /** The teams `id` leads: those whose lead member's agent it is (the Chief of Staff's own team too, D30). */
@@ -100,6 +103,10 @@ export function ledTeams(teams: readonly Team[], id: string): Team[] {
 
 export function renderPanel(host: HTMLElement, ctx: PanelCtx): void {
   const r = ctx.row;
+  if (ctx.settingUp) {
+    section(host, "settings", "Settings").createDiv({ cls: "aos-ag-pnote aos-ag-settingup", text: "Setting up… its agent file is made, and the agents list is catching up." });
+    return;
+  }
   settings(host, ctx);
   if (r.readOnly) return;
   for (const t of ledTeams(ctx.teams, ctx.id)) teamSections(host, ctx, t);

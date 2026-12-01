@@ -76,8 +76,14 @@ export const CARD_ID_RE = /^c_[0-9a-z]{6,32}$/;
 export const RULE_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,199}(?:\([^\0\n\r\u2028\u2029]*\))?$/;
 /** The lowercase hex SHA-256 of the text an instructions or routine card rendered, which its Allow names. */
 export const HEX64_RE = /^[0-9a-f]{64}$/;
-/** A New agent's name: one line of 1 to 60 characters, no control or line separator, no space or dash first. */
-export const NAME_RE = /^[^\s\-\0-\x1f\x7f-\x9f\u2028\u2029][^\0-\x1f\x7f-\x9f\u2028\u2029]{0,59}$/;
+/** A New agent's name is at most this many characters (lib/agent-run.js NAME_MAX; the surface's NAME rule shares it). */
+export const NAME_MAX = 60;
+/** The characters a name never holds: control characters and the line separators, as one regex class body. */
+const CONTROL = String.raw`\0-\x1f\x7f-\x9f\u2028\u2029`;
+/** A character a name never holds (CONTROL). */
+export const NAME_CONTROL_RE = new RegExp(`[${CONTROL}]`);
+/** A New agent's name: one line of 1 to NAME_MAX characters, no control or line separator, no space or dash first. */
+export const NAME_RE = new RegExp(`^[^\\s\\-${CONTROL}][^${CONTROL}]{0,${NAME_MAX - 1}}$`);
 /** A working folder: vault-relative, no "." or ".." segment, not led by "/", "~" or "-", no comma, NUL or line break, not
  *  led or ended by white space. */
 const WORKDIR = String.raw`(?![~\s-])(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+(?:/(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+)*(?<!\s)`;

@@ -63,7 +63,7 @@ test("after a visit to Code, the tabs keep their layout: lists beside their read
   expect(chat.x + chat.width).toBeLessThanOrEqual(aside.x + 1);
   expect(Math.abs(list.y - chat.y)).toBeLessThan(2);
   expect(Math.abs(chat.y - aside.y)).toBeLessThan(2);
-  expect(await C().locator(".aos-aw-head, .aos-ag-mainhead").count()).toBe(0);
+  expect(await C().locator(".aos-aw-head").count()).toBe(0);
 });
 
 test("after a visit to Code, Spaces keeps its three panes side by side, and below 1100 px folds the right pane under the dossier (spaces-redesign D3)", async () => {

@@ -15,7 +15,7 @@ import { ChatTails } from "../../data/agentChats";
 import { fs as hostFs, HostFs } from "../../host";
 import type { SessionHost } from "../../data/aosConfig";
 import type { TeamsCtx } from "../teams/ui";
-import { findRow, linkTarget } from "./List";
+import { findRow, linkTarget, withMade } from "./List";
 import { renderChat, ChatCtx } from "./Chat";
 
 // The Agents chat (spec 2026-11-29-agents-chat §4.1, §4.7, D8, D9, D11, D12, D16, D17, D28; Review focus 4): a chat's rows
@@ -625,4 +625,18 @@ test("the tour's chapter finds its places: the composer (agents-chat), the log i
   // A tour step's pane "chief" selects the Chief of Staff, whatever waits (its chat is home, D7).
   const m = listModel(await input());
   assert.deepEqual(linkTarget(m, { node: null, pane: "chief" }), { key: PERSONA_ID, open: [] });
+});
+
+test("New agent's chat before agents.json lists it: on, its composer takes a message, and a refused first send shows under it (C4)", async () => {
+  const m = listModel(await input());
+  withMade(m, new Set(["penny"]));
+  const row = findRow(m, "penny")!;
+  const { ctx } = await harness("assistant");
+  const main = draw({
+    ...ctx, id: "penny", row, rows: [], gates: [], live: null, draft: "",
+    error: (k) => (k === "send:penny" ? "could not run aos agent: refused" : null),
+  });
+  assert.equal(main.one("aos-ag-chattitle").text, "penny");
+  assert.equal(main.find("aos-ag-composewhy").length, 0, "not called gone: the box is on");
+  assert.equal(main.one("aos-ag-compose").one("aos-at-error").text, "could not run aos agent: refused");
 });

@@ -6,7 +6,8 @@
 // Needs you · <what>. ↑↓ walk the hero, the rows and the folds; Enter selects a row (on a fold it folds or opens it); →
 // opens a fold (on an open one it steps in); ← folds an open one (on a seat it goes up to its team). The tab owns the
 // state and redraws on each ask. No runtime import of obsidian here, so the list is unit-tested in a fake DOM.
-import { ListModel, ListRow, PERSONA_ID, TeamGroup, needsYou } from "../../data/agentThreads";
+import { ListModel, ListRow, PERSONA_ID, TeamGroup, colourOf, needsYou } from "../../data/agentThreads";
+import { TEAMS_DIR } from "../../data/teams";
 import { errorLine, since } from "../teams/ui";
 
 export type ListFilter = "all" | "needs" | "working";
@@ -41,6 +42,8 @@ export interface AgentsCtx {
   /** The Chief of Staff off (D19): Turn on (`aos persona on`, its run busy or refused) and Set up… (`aos persona` in a Code
    *  terminal), when the tab offers them. */
   persona?: { busy: boolean; error: string | null; on(): void; setUp(): void };
+  /** Opens a vault file (a broken team's TEAM.md, to repair it), when the tab offers it. */
+  openFile?(vaultPath: string): void;
 }
 
 /** A row's key in the list. */
@@ -54,6 +57,24 @@ export function findRow(m: ListModel, key: string): ListRow | null {
   if (key.startsWith("group:")) return m.groups.find((r) => groupKey(r.id) === key) ?? null;
   if (key.startsWith("plugin:")) return m.plugins.find((r) => pluginKey(r.id) === key) ?? null;
   return m.agents.find((r) => r.id === key) ?? m.teams.flatMap((t) => t.rows).find((r) => r.id === key) ?? null;
+}
+
+/**
+ * Agents New agent made that agents.json does not list yet (the tab's background `aos agents sync` lists them): each is
+ * in the list at once, in AGENTS by its id when it has no row yet, so its chat can be selected before its first message
+ * is sent, and a row it has (its thread, a seat in the Chief of Staff's team) is never called gone. Changes `m` in place.
+ */
+export function withMade(m: ListModel, made: ReadonlySet<string>): void {
+  if (!made.size) return;
+  const rows = [...m.agents, ...m.teams.flatMap((t) => t.rows)];
+  for (const r of rows) if (r.noAgent && made.has(r.id)) r.noAgent = false;
+  for (const id of made) {
+    if (rows.some((r) => r.id === id)) continue;
+    m.agents.push({
+      id, name: id, about: "", colour: colourOf({ id }), status: "idle", needs: null, since: null, last: null, lastKind: null, lastTs: null,
+      cards: 0, gates: 0, host: null, held: false, queued: 0, readOnly: false, noAgent: false, lead: false,
+    });
+  }
 }
 
 /** A team's fold and the fold of every team above it, the team's own first. */
@@ -111,8 +132,9 @@ function working(m: ListModel): ListRow[] {
   });
 }
 
-/** One stop of the keyboard walk: the hero, a row or a fold, with its key and where it sits. */
-interface Stop { el: HTMLElement; key: string; level: number; fold: boolean; open: boolean; expandable: boolean }
+/** One stop of the keyboard walk: the hero, a row or a fold, with its key and where it sits; `activate` is what Enter
+ *  does on a stop that is no chat (a broken team's Open TEAM.md). */
+interface Stop { el: HTMLElement; key: string; level: number; fold: boolean; open: boolean; expandable: boolean; activate?: () => void }
 
 export function renderList(host: HTMLElement, ctx: AgentsCtx): void {
   host.empty();
@@ -196,7 +218,8 @@ function walk(e: KeyboardEvent, stops: Stop[], ctx: AgentsCtx): void {
       break;
     case "Enter":
     case " ":
-      if (!s.fold) ctx.select(s.key);
+      if (s.activate) s.activate();
+      else if (!s.fold) ctx.select(s.key);
       else if (s.expandable) ctx.toggle(s.key);
       break;
     default: return;
@@ -206,7 +229,9 @@ function walk(e: KeyboardEvent, stops: Stop[], ctx: AgentsCtx): void {
 
 /** An avatar (D5): the agent's colour, its initial (the Chief of Staff's star), the ring its status lights. */
 function avatar(host: HTMLElement, colour: string, text: string, status: ListRow["status"], chief = false): void {
-  const av = host.createSpan({ cls: `aos-ag-avatar is-${status}${chief ? " is-chief" : ""}`, text, attr: { "aria-hidden": "true" } });
+  // Which accent it is (--udx-chart-N), so the stylesheet can pick initials that read on it in each theme.
+  const accent = /--udx-chart-(\d)\b/.exec(colour)?.[1];
+  const av = host.createSpan({ cls: `aos-ag-avatar is-${status}${chief ? " is-chief" : ""}`, text, attr: { "aria-hidden": "true", ...(accent ? { "data-accent": accent } : {}) } });
   av.style.setProperty("--aos-ag-colour", colour);
 }
 
@@ -318,14 +343,22 @@ function teams(host: HTMLElement, ctx: AgentsCtx, stops: Stop[]): void {
     const up = above(g);
     if (up.some((x) => !ctx.open.has(teamFold(x.team.id)))) continue;
     const subs = groups.some((x) => x !== g && above(x)[0] === g);
+    const file = g.team.errorFile ?? "TEAM.md";
     fold(host, ctx, {
-      key: teamFold(g.team.id), name: g.team.name || g.team.id, depth: up.length, rows: g.rows, keyOf: (r) => r.id, expandable: g.rows.length > 0 || subs,
-      broken: g.team.error ? `${g.team.errorFile ?? "TEAM.md"}: ${g.team.error}` : null,
+      key: teamFold(g.team.id), name: g.team.name || g.team.id, depth: up.length, rows: g.rows, keyOf: (r) => r.id,
+      // A broken team opens to its repair: the bad line and Open TEAM.md.
+      expandable: g.rows.length > 0 || subs || !!g.team.error,
+      broken: g.team.error ? `${file}: ${g.team.error}` : null,
+      repair: g.team.error ? { team: g.team.id, file } : undefined,
     }, stops);
   }
 }
 
-interface FoldSpec { key: string; name: string; depth: number; rows: ListRow[]; keyOf: (r: ListRow) => string; expandable: boolean; broken?: string | null }
+interface FoldSpec {
+  key: string; name: string; depth: number; rows: ListRow[]; keyOf: (r: ListRow) => string; expandable: boolean; broken?: string | null;
+  /** A team whose file could not be read: the file to open to repair it. */
+  repair?: { team: string; file: string };
+}
 
 /** A fold: its name, how many wait on you inside it, its count; open, its rows under it, lead first. */
 function fold(host: HTMLElement, ctx: AgentsCtx, f: FoldSpec, stops: Stop[]): void {
@@ -344,5 +377,23 @@ function fold(host: HTMLElement, ctx: AgentsCtx, f: FoldSpec, stops: Stop[]): vo
   el.createSpan({ cls: "aos-ag-count", text: String(f.rows.length), attr: { "aria-hidden": "true" } });
   el.addEventListener("click", () => { if (f.expandable) ctx.toggle(f.key); });
   stops.push({ el, key: f.key, level: f.depth + 1, fold: true, open, expandable: f.expandable });
+  if (open && f.repair && f.broken) repairRow(host, ctx, f.broken, f.repair, f.depth + 2, stops);
   if (open) for (const r of f.rows) row(host, ctx, r, f.keyOf(r), f.depth + 2, stops);
+}
+
+/** A broken team's one row (the retired team pane's error card, in the tree): why its file could not be read, and Open
+ *  <file>, a treeitem that opens it by click, Enter or Space; never a button inside the tree. */
+function repairRow(host: HTMLElement, ctx: AgentsCtx, why: string, r: { team: string; file: string }, level: number, stops: Stop[]): void {
+  const path = `${TEAMS_DIR}/${r.team}/${r.file}`;
+  const el = host.createDiv({
+    cls: "aos-ag-row aos-ag-brokenrow",
+    attr: { role: "treeitem", "data-key": `broken:${r.team}`, "data-walk": "1", "aria-level": String(level), "aria-label": `${why}. Open ${r.file}`, title: `Open ${path}` },
+  });
+  el.style.setProperty("--aos-ag-depth", String(level - 1));
+  const body = el.createDiv({ cls: "aos-ag-rowbody" });
+  body.createDiv({ cls: "aos-ag-brokenwhy", text: why });
+  body.createSpan({ cls: "aos-ag-brokenopen", text: `Open ${r.file}` });
+  const open = (): void => ctx.openFile?.(path);
+  el.addEventListener("click", open);
+  stops.push({ el, key: `broken:${r.team}`, level, fold: false, open: false, expandable: false, activate: open });
 }

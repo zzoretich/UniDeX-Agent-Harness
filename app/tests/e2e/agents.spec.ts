@@ -15,8 +15,8 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  FX, appEnv, badge, chatReply, claudeCalls, content, guardWrites, installChatStubs, openTab, pulseArea, rail, shareBothHosts, terminalText, useApp,
-  type AppHandle,
+  FX, appEnv, badge, chatReply, claudeCalls, closeNotes, content, guardWrites, installChatStubs, notePath, openTab, pulseArea, rail, shareBothHosts,
+  terminalText, useApp, type AppHandle,
 } from "./harness";
 import { NEW_AGENT_HELLO, NO_AGENT_NEW, NO_PERSONA_ON } from "../../../hud/src/data/agentWriter";
 
@@ -197,6 +197,21 @@ test.describe("Agents", () => {
     await expect(fold("team:broken")).toHaveClass(/is-broken/);
     await expect(fold("team:broken").locator(".aos-ag-broken")).toHaveText("!");
     await expect(fold("team:broken")).toHaveAttribute("title", /TEAM\.md: unsupported TEAM\.md line/);
+    // It stays repairable (C5): open, it shows the bad line and Open TEAM.md, which opens the file as a note.
+    await fold("team:broken").click();
+    const repair = list().locator(".aos-ag-brokenrow[data-key='broken:broken']");
+    await expect(repair).toHaveAttribute("role", "treeitem");
+    await expect(repair.locator(".aos-ag-brokenwhy")).toContainText("TEAM.md: unsupported TEAM.md line");
+    await expect(repair.locator(".aos-ag-brokenopen")).toHaveText("Open TEAM.md");
+    await repair.click();
+    await expect(notePath(win)).toHaveText("persona/teams/broken/TEAM.md");
+    await closeNotes(win);
+    // And by the keyboard: Enter on it opens the file too.
+    await repair.focus();
+    await win.keyboard.press("Enter");
+    await expect(notePath(win)).toHaveText("persona/teams/broken/TEAM.md");
+    await closeNotes(win);
+    await fold("team:broken").click();
     // Example opens to its lead first, its seats and Survey under it; Survey opens to its own.
     await expect(fold("team:example").locator(".aos-ag-count")).toHaveText("3");
     await fold("team:example").click();
@@ -437,6 +452,25 @@ test.describe("Agents", () => {
     await expect(s.locator(".aos-aw-sec[data-sec='hosts'] .aos-aw-hostrow[data-host='claude'] .aos-aw-hostvia")).toHaveText("original");
     await expect(panel().locator(".aos-aw-runtext").first()).toHaveText("Example · harbor-02 · ok · claude · $2.40");
     await expect(panel().locator("input[type='text'], input[type='search'], input:not([type])")).toHaveCount(0);
+    // With the Agent Teams surface off (this app writes nothing), a seat pick is refused: the seat says why, and TEAM.md,
+    // the board and the channel stay as they were.
+    const h = app();
+    const dir = FX.v("persona/teams/example");
+    const files = () => ["board.jsonl", "channel.jsonl", "TEAM.md"].map((f) => fs.readFileSync(`${dir}/${f}`, "utf8"));
+    const before = files();
+    const effort = s.locator(".aos-aw-seat[data-team='example'] .aos-aw-pick-effort select");
+    await effort.selectOption("low");
+    await expect(s.locator(".aos-aw-seat[data-team='example'] .aos-at-error")).toContainText("refused; no write surface that allows it is on");
+    await expect.poll(async () => (await h.guard()).filter((e) => e.kind === "spawn" && / set /.test(e.what)).map((e) => e.what))
+      .toEqual([expect.stringMatching(/\/team\.js set example builder effort low$/)]);
+    expect(files()).toEqual(before);
+    await expect(effort).toHaveValue("high");
+    await h.win.evaluate(() => { (window as unknown as { aosHost: { guard: { log: unknown[] } } }).aosHost.guard.log.length = 0; });
+    // RUNS: Runs → opens the Runs tab.
+    await panel().locator("a.aos-aw-runslink").click();
+    await expect(rail(win, "runs")).toHaveClass(/is-active/);
+    await openTab(win, "agent-teams");
+    await expect(main()).toHaveAttribute("data-key", "team-builder");
     await s.locator("button.aos-aw-run").click();
     await expect(rail(win, "term")).toHaveClass(/is-active/);
     await expect.poll(() => terminalText(win), { timeout: 10_000 }).toContain("[fixture claude stub] --agent team-builder");
@@ -520,20 +554,26 @@ test.describe("Agents", () => {
   test("a hidden Agents tab reads nothing; shown, one thread write is one tail read and one redraw", async () => {
     const { win } = app();
     await show("assistant");
-    // Count what the tab and the view's chat store do: the tab's reads, redraws and live asks, the store's tail reads.
+    // Count what the tab and the view's chat store do: the tab's reads, redraws and live asks, the store's tail reads. The
+    // originals are kept on the page and put back at the end.
     await win.evaluate(() => {
-      type Tab = { refresh(): Promise<void>; render(): void; fetchLive(): Promise<void> };
+      type Tab = { refresh(): Promise<void>; render(): void; fetchLive(): Promise<void>; schedule(ms?: number): void };
       const view = (window as unknown as { aosHost: { app: { workspace: { getLeavesOfType(t: string): Array<{ view: { getTab(id: string): Tab; agentChats: { read(p?: unknown): void } } }> } } } })
         .aosHost.app.workspace.getLeavesOfType("agentic-os-workbench")[0].view;
       const tab = view.getTab("agent-teams");
       const n = { refresh: 0, render: 0, live: 0, reads: 0 };
-      (window as unknown as { __agN: typeof n }).__agN = n;
-      // The tab's own work counts only while it is shown (a hidden tab returns from each at once); the store's tail reads
-      // always count, so a full read by a hidden tab would show there.
+      const undo: Array<() => void> = [];
+      (window as unknown as { __agN: typeof n; __agUndo: typeof undo }).__agN = n;
+      (window as unknown as { __agUndo: typeof undo }).__agUndo = undo;
+      // The tab's own work counts only while it is shown (hidden, the redraw and the live ask return at once); the
+      // store's tail reads always count, so a full read by a hidden tab shows there.
       const shown = () => (view as unknown as { isTabActive(id: string): boolean }).isTabActive("agent-teams");
       const wrap = <T extends object>(o: T, k: keyof T & string, c: keyof typeof n, always = false) => {
-        const f = (o as Record<string, (...a: unknown[]) => unknown>)[k].bind(o);
+        const own = Object.prototype.hasOwnProperty.call(o, k);
+        const was = (o as Record<string, unknown>)[k];
+        const f = (was as (...a: unknown[]) => unknown).bind(o);
         (o as Record<string, unknown>)[k] = (...a: unknown[]) => { if (always || shown()) n[c]++; return f(...a); };
+        undo.push(() => { if (own) (o as Record<string, unknown>)[k] = was; else delete (o as Record<string, unknown>)[k]; });
       };
       wrap(tab, "refresh", "refresh");
       wrap(tab, "render", "render");
@@ -543,31 +583,45 @@ test.describe("Agents", () => {
     const counts = () => win.evaluate(() => ({ ...(window as unknown as { __agN: Record<string, number> }).__agN }));
     const zero = () => win.evaluate(() => { const n = (window as unknown as { __agN: Record<string, number> }).__agN; for (const k of Object.keys(n)) n[k] = 0; });
     const append = (text: string) => fs.appendFileSync(thread("assistant"), `${JSON.stringify({ schema: 1, id: `r_x${Date.now()}`, ts: new Date().toISOString(), kind: "text", from: "assistant", text })}\n`);
+    /** Runs one of the tab's own steps in the page: a read asked of it, its clock stopped, or mounted again. */
+    const onTab = (step: "refresh" | "schedule" | "stop-clock" | "mount") => win.evaluate(async (what) => {
+      type TabHandle = { refresh(): Promise<void>; schedule(ms?: number): void; tick: number | null; host: HTMLElement; mount(h: HTMLElement): void };
+      const tab = (window as unknown as { aosHost: { app: { workspace: { getLeavesOfType(t: string): Array<{ view: { getTab(id: string): TabHandle } }> } } } })
+        .aosHost.app.workspace.getLeavesOfType("agentic-os-workbench")[0].view.getTab("agent-teams");
+      if (what === "refresh") await tab.refresh();
+      else if (what === "schedule") tab.schedule(0);
+      else if (what === "stop-clock") { if (tab.tick !== null) { window.clearInterval(tab.tick); tab.tick = null; } }
+      else tab.mount(tab.host);
+    }, step);
+    try {
+      // Hidden: a write reaches the rail's badge (the view's one tail read), and the tab reads and draws nothing; a read
+      // asked of it while hidden (as a sweep or a sync that ends late asks) reads nothing either.
+      await openTab(win, "todo");
+      await win.waitForTimeout(1_500);
+      await zero();
+      append("Written while you were on To-Do.");
+      await expect.poll(async () => (await counts()).reads, { timeout: 5_000 }).toBe(1);
+      await onTab("refresh");
+      await onTab("schedule");
+      await win.waitForTimeout(1_500);
+      expect(await counts()).toEqual({ refresh: 0, render: 0, live: 0, reads: 1 });
 
-    // Hidden: a write reaches the rail's badge (the view's one tail read), and the tab reads and draws nothing.
-    await openTab(win, "todo");
-    await win.waitForTimeout(1_500);
-    await zero();
-    append("Written while you were on To-Do.");
-    await expect.poll(async () => (await counts()).reads, { timeout: 5_000 }).toBe(1);
-    await win.waitForTimeout(1_500);
-    expect(await counts()).toEqual({ refresh: 0, render: 0, live: 0, reads: 1 });
-
-    // Shown, settled: one write is one tail read and one redraw (the live ask that follows changes nothing shown). The
-    // tab's own 30 s clock (a full read) may land in a window: that window is measured again.
-    await openTab(win, "agent-teams");
-    await expect(log().locator(".aos-ag-msg").last()).toHaveText(/Written while you were on To-Do\./);
-    let n: Record<string, number> = {};
-    for (let i = 1; i <= 3; i++) {
+      // Shown, settled, the tab's 30 s clock stopped for the measurement: one write is one tail read and one redraw (the
+      // live ask that follows changes nothing shown).
+      await openTab(win, "agent-teams");
+      await expect(log().locator(".aos-ag-msg").last()).toHaveText(/Written while you were on To-Do\./);
+      await onTab("stop-clock");
       await win.waitForTimeout(4_000);
       await zero();
-      append(`Written while you watch (${i}).`);
-      await expect(log().locator(".aos-ag-msg").last()).toHaveText(new RegExp(`Written while you watch \\(${i}\\)\\.`));
+      append("Written while you watch.");
+      await expect(log().locator(".aos-ag-msg").last()).toHaveText(/Written while you watch\./);
       await win.waitForTimeout(4_000);
-      n = await counts();
-      if (n.refresh === 0) break;
+      expect(await counts()).toEqual({ refresh: 0, render: 1, live: 1, reads: 1 });
+    } finally {
+      // The tab's clock back (mount starts it when it is not running), and every wrapped method as it was.
+      await onTab("mount");
+      await win.evaluate(() => { for (const u of (window as unknown as { __agUndo: Array<() => void> }).__agUndo.splice(0)) u(); });
     }
-    expect(n).toEqual({ refresh: 0, render: 1, live: 1, reads: 1 });
   });
 
   // Last in this block: it adds a gate to the board the tests above count.
@@ -585,41 +639,44 @@ test.describe("Agents", () => {
   });
 });
 
-test.describe("Agents: the avatars in the dark theme", () => {
+test.describe("Agents: the avatars in both themes", () => {
   const app = useApp({ prepare: agentsFixture });
   const theme = (h: AppHandle, s: string) => h.app.evaluate((_e, v) => { (globalThis as unknown as { __aosMain: { setTheme(s: string): unknown } }).__aosMain.setTheme(v); }, s);
 
-  test("every avatar colour carries its initials at 4.5:1 or more in the dark theme (agents-chat D5)", async () => {
+  test("every avatar colour carries its initials at 4.5:1 or more, in the light theme and in the dark (agents-chat D5; C1)", async () => {
     const h = app();
-    await theme(h, "dark");
+    await openTab(h.win, "agent-teams");
     try {
-      await expect(h.win.locator("body")).toHaveClass(/theme-dark/);
-      await openTab(h.win, "agent-teams");
-      // The six accents an avatar takes (--udx-chart-1…6) under the initials' colour (--udx-inv-text), as the theme sets them.
-      const ratios = await h.win.evaluate(() => {
-        const rgb = (c: string): number[] => {
-          const probe = document.createElement("span");
-          probe.style.color = c;
-          document.body.appendChild(probe);
-          const m = getComputedStyle(probe).color.match(/\d+(\.\d+)?/g)!.map(Number);
-          probe.remove();
-          return m.slice(0, 3);
-        };
-        const lum = ([r, g, b]: number[]) => [r, g, b].map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; })
-          .reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
-        const ratio = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-        const ink = rgb("var(--udx-inv-text)");
-        const accents = [1, 2, 3, 4, 5, 6].map((i) => ratio(rgb(`var(--udx-chart-${i})`), ink));
-        // And each avatar drawn in the list now, as the page computes it.
-        const drawn = Array.from(document.querySelectorAll<HTMLElement>(".aos-ag-avatar:not(.is-chief)")).map((el) => {
-          const cs = getComputedStyle(el);
-          return ratio(rgb(cs.backgroundColor), rgb(cs.color));
+      for (const t of ["light", "dark"]) {
+        await theme(h, t);
+        await expect(h.win.locator("body")).toHaveClass(new RegExp(`\\btheme-${t}\\b`));
+        // Each of the six accents as an avatar would take it (a probe in the list, so the list's rules apply), and every
+        // avatar drawn in the list now, each its background against its initials as the page computes them.
+        const ratios = await h.win.evaluate(() => {
+          const rgb = (c: string): number[] => c.match(/\d+(\.\d+)?/g)!.map(Number).slice(0, 3);
+          const lum = ([r, g, b]: number[]) => [r, g, b].map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; })
+            .reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+          const ratio = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+          const of = (el: HTMLElement) => { const cs = getComputedStyle(el); return ratio(rgb(cs.backgroundColor), rgb(cs.color)); };
+          const list = document.querySelector<HTMLElement>(".aos-ag-list")!;
+          const accents = [1, 2, 3, 4, 5, 6].map((i) => {
+            const probe = document.createElement("span");
+            probe.className = "aos-ag-avatar is-idle";
+            probe.dataset.accent = String(i);
+            probe.style.setProperty("--aos-ag-colour", `var(--udx-chart-${i})`);
+            probe.textContent = "A";
+            list.appendChild(probe);
+            const r = of(probe);
+            probe.remove();
+            return r;
+          });
+          const drawn = Array.from(document.querySelectorAll<HTMLElement>(".aos-ag-list .aos-ag-avatar:not(.is-chief)")).map(of);
+          return { accents, drawn };
         });
-        return { accents, drawn };
-      });
-      for (const r of ratios.accents) expect(r).toBeGreaterThanOrEqual(4.5);
-      expect(ratios.drawn.length).toBeGreaterThan(0);
-      for (const r of ratios.drawn) expect(r).toBeGreaterThanOrEqual(4.5);
+        for (const [i, r] of ratios.accents.entries()) expect(r, `${t}: --udx-chart-${i + 1}`).toBeGreaterThanOrEqual(4.5);
+        expect(ratios.drawn.length).toBeGreaterThan(0);
+        for (const r of ratios.drawn) expect(r, t).toBeGreaterThanOrEqual(4.5);
+      }
     } finally {
       await theme(h, "light");
     }

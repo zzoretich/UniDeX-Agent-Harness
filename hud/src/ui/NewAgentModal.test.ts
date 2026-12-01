@@ -66,19 +66,19 @@ M._resolveFilename = function (request: string, ...rest: unknown[]) {
 class Stub {}
 require.cache[STUB] = { id: STUB, filename: STUB, loaded: true, exports: { Modal: FakeModal, FuzzySuggestModal: Stub, App: Stub } } as unknown as NodeJS.Module;
 
-const { NewAgentModal, newAgentCheck } = require("./NewAgentModal") as typeof NewAgent;
+const { NewAgentModal, newAgentCheck, afterNewAgent } = require("./NewAgentModal") as typeof NewAgent;
 
 const flush = async (): Promise<void> => { for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r)); };
 type Host = "claude" | "codex";
 
 /** Opens the dialog; `verdicts` answers each Create in turn. */
-function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[]; taken?: string[] } = {}) {
+function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[]; taken?: string[]; chief?: boolean } = {}) {
   body.kids = [];
   doc.activeElement = null;
   const calls: { args: string[]; id: string }[] = [];
   let release: (() => void) | null = null;
   const m = new NewAgentModal({} as never, {
-    hosts: o.hosts ?? ["claude"], taken: new Set(o.taken ?? ["assistant"]),
+    hosts: o.hosts ?? ["claude"], taken: new Set(o.taken ?? ["assistant"]), chief: o.chief,
     onCreate: async (args, id) => {
       calls.push({ args, id });
       await new Promise<void>((r) => { release = r; });
@@ -172,4 +172,32 @@ test("New agent: a name gives an id; Create runs new (with a host only when both
   // Typing again clears the refusal.
   refused.type("Penny Lane");
   assert.equal(refused.modal.one("aos-ag-newerror").text, "");
+});
+
+test("after Create: the new agent is selected before its first message is sent, and a refused send leaves it selected (C4)", async () => {
+  const run = async (sent: boolean) => {
+    const order: string[] = [];
+    let release: ((ok: boolean) => void) | null = null;
+    const done = afterNewAgent("penny", {
+      made: (id) => { order.push(`made ${id}`); },
+      sync: () => { order.push("sync"); },
+      select: (id) => { order.push(`select ${id}`); },
+      send: (id) => { order.push(`send ${id}`); return new Promise<boolean>((r) => { release = r; }); },
+    });
+    // While the hello is on its way, the new agent's chat is already the one shown.
+    assert.deepEqual(order, ["made penny", "select penny", "sync", "send penny"]);
+    release!(sent);
+    assert.equal(await done, sent);
+    return order;
+  };
+  // A refused send selects nothing else: the refusal shows under the new agent's composer (the tab's send:<id> error).
+  assert.deepEqual(await run(false), ["made penny", "select penny", "sync", "send penny"]);
+  assert.deepEqual(await run(true), ["made penny", "select penny", "sync", "send penny"]);
+});
+
+test("New agent's line says it reports to the Chief of Staff only when there is one set up (review M5)", () => {
+  const sub = (chief?: boolean) => open([], { chief }).modal.one("aos-ag-newsub").text;
+  assert.match(sub(true), /It reports to your Chief of Staff\.$/);
+  assert.doesNotMatch(sub(false), /Chief of Staff/);
+  assert.doesNotMatch(sub(undefined), /Chief of Staff/);
 });

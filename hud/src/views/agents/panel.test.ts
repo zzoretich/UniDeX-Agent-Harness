@@ -838,6 +838,18 @@ test("settings: a disabled ❯_ says sync now copies the agent only for one of y
   for (const status of ["invalid", "edited", "differs", "error", "listed"]) assert.equal(title({ ...agentRow("scout"), status }, true), "scout has no Codex file", status);
 });
 
+test("a just-made agent (New agent, not in agents.json yet) shows Setting up…, never the no-agent note (C2)", async () => {
+  const { ctx } = await harness("gone", { agent: null, settingUp: true });
+  const root = draw(ctx);
+  assert.deepEqual(sections(root), ["settings"]);
+  assert.equal(root.one("aos-ag-settingup").text, "Setting up… its agent file is made, and the agents list is catching up.");
+  assert.equal(root.find("aos-aw-noagentnote").length, 0);
+  assert.doesNotMatch(root.text, /no agent/);
+  // Once listed (or never made here), the panel is the usual one.
+  const { ctx: after } = await harness("gone", { agent: null });
+  assert.ok(draw(after).find("aos-aw-noagentnote").length > 0);
+});
+
 test("settings: a seat whose agent is missing says so, and never calls it missing before the agents list was scanned", async () => {
   const teams = await fixture();
   const p = profile(null, teams, { id: "ops-scout" });

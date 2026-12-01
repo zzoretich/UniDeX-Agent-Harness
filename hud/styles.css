@@ -5445,6 +5445,9 @@ button.aos-aw-danger:not(.clickable-icon):hover:not(:disabled) { background: var
 .aos-ag-avatar.is-needs { --aos-ag-ring: var(--udx-gate-dot); }
 .aos-ag-avatar.is-error { --aos-ag-ring: var(--udx-danger-dot); }
 .aos-ag-row.is-selected .aos-ag-avatar { box-shadow: 0 0 0 2px var(--udx-raised-2), 0 0 0 4px var(--aos-ag-ring); }
+/* In the light theme white initials read below 4.5:1 on the green, amber and cyan accents: those take dark initials
+   (--udx-inv is dark there). The dark theme's dark initials read on all six. */
+body.theme-light .aos-ag-avatar[data-accent="3"], body.theme-light .aos-ag-avatar[data-accent="4"], body.theme-light .aos-ag-avatar[data-accent="6"] { color: var(--udx-inv); }
 
 /* The Chief of Staff's hero card (D4): name and tag, what it does, what it needs from you or its last line. */
 .aos-ag-hero {
@@ -5510,6 +5513,10 @@ button.aos-ag-chip.is-active:not(.clickable-icon) { border-color: var(--udx-text
 .aos-ag-foldname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aos-ag-fold.is-broken .aos-ag-foldname, .aos-ag-broken { color: var(--udx-danger); }
 .aos-ag-broken { flex: none; font-weight: 700; }
+/* A broken team's one row: why its file could not be read, and Open TEAM.md. */
+.aos-ag-brokenrow { min-height: 0; padding-top: 6px; padding-bottom: 6px; }
+.aos-ag-brokenwhy { overflow-wrap: anywhere; color: var(--udx-danger); font-size: 12px; }
+.aos-ag-brokenopen { color: var(--udx-text); font-size: 12px; font-weight: 600; text-decoration: underline; }
 .aos-ag-foldneeds { flex: none; padding: 0 5px; border-radius: 8px; background: var(--udx-gate-bg); color: var(--udx-gate); font-family: var(--udx-mono); font-size: 10.5px; }
 .aos-ag-count { margin-left: auto; color: var(--udx-text-3); font-family: var(--udx-mono); font-size: 11px; font-weight: 400; }
 .aos-ag-listacts { flex: none; display: flex; gap: 6px; margin: 12px 8px 0; }

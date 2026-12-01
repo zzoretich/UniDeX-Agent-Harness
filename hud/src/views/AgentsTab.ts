@@ -5,7 +5,7 @@ import type AgenticOSPlugin from "../../main";
 import type { RevealTarget, WorkbenchView } from "./WorkbenchView";
 import { ConfirmModal } from "../ui/ConfirmModal";
 import { NewTeamModal } from "../ui/NewTeamModal";
-import { NewAgentModal } from "../ui/NewAgentModal";
+import { NewAgentModal, afterNewAgent } from "../ui/NewAgentModal";
 import { PERSONA_IDENTITY_PATH, readAgenticosJson, sessionHosts, SessionHost, claudeConfigDir as envClaudeConfigDir } from "../data/aosConfig";
 import { AgentsCache, AGENTS_PATH, emptyAgents, readAgents, agentsStale } from "../data/agents";
 import type { AgentRow } from "../data/agents";
@@ -23,7 +23,7 @@ import { TODO_PATH } from "../data/todos";
 import { NOTIFICATIONS_DIR } from "../data/notifications";
 import { env, fs as hostFs, shell } from "../host";
 import { TeamsCtx, TeamsUiState, Confirm } from "./teams/ui";
-import { AgentsCtx, ListFilter, findRow, linkTarget, renderList, teamFold } from "./agents/List";
+import { AgentsCtx, ListFilter, findRow, linkTarget, renderList, teamFold, withMade } from "./agents/List";
 import { ChatCtx, openWhy, renderChat } from "./agents/Chat";
 import { openInCode } from "./agents/Cards";
 import { PanelCtx, PanelUi, renderPanel } from "./agents/Panel";
@@ -437,24 +437,25 @@ export class AgentsTab {
   private newAgent(): void {
     const taken = new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? [])]);
     new NewAgentModal(this.plugin.app, {
-      hosts: this.hosts, taken,
+      hosts: this.hosts, taken, chief: this.persona.setUp,
       onCreate: async (args, id) => {
         const ok = await this.agentAct(NEW_AGENT_KEY, args, { verb: "new" });
-        if (ok) void this.afterNew(id);
+        if (ok) {
+          void afterNewAgent(id, {
+            made: (a) => { this.made.add(a); },
+            select: (a) => this.select(a),
+            sync: () => this.syncAgents(),
+            send: (a) => {
+              let sa: string[];
+              try { sa = sendArgs(a, NEW_AGENT_HELLO); } catch (e) { this.errors.set(`send:${a}`, e instanceof Error ? e.message : String(e)); this.render(); return Promise.resolve(false); }
+              return this.agentAct(`send:${a}`, sa);
+            },
+          });
+        }
         return ok;
       },
       failure: () => this.errors.get(NEW_AGENT_KEY) ?? null,
     }).open();
-  }
-
-  /** After New agent made `id`: its first message, then its chat shown, the agents list synced in the background. */
-  private async afterNew(id: string): Promise<void> {
-    this.made.add(id);
-    this.syncAgents();
-    let args: string[];
-    try { args = sendArgs(id, NEW_AGENT_HELLO); } catch { return; }
-    await this.agentAct(`send:${id}`, args);
-    this.select(id);
   }
 
   /** The hero's Turn on (D19): `aos persona on`, its verdict under PERSONA_ON_KEY, then a full read. */
@@ -485,11 +486,11 @@ export class AgentsTab {
     if (!findRow(m, this.selected)) { this.selected = PERSONA_ID; this.focus = null; }
   }
 
-  /** An agent New agent just made is not gone while agents.json does not list it yet; once it does, it is forgotten. */
+  /** An agent New agent just made is listed and not gone while agents.json does not list it yet (List.ts withMade); once
+   *  it does, it is forgotten. */
   private unmade(m: ListModel): void {
-    if (!this.made.size) return;
     for (const id of [...this.made]) if (this.agents.agents.some((a) => a.id === id)) this.made.delete(id);
-    for (const r of [...m.agents, ...m.teams.flatMap((t) => t.rows)]) if (r.noAgent && this.made.has(r.id)) r.noAgent = false;
+    withMade(m, this.made);
   }
 
   /** Opens another agent's chat (an Asked pill, D8), its folds opened, at a handoff's ref read back to if it must be. */
@@ -536,6 +537,7 @@ export class AgentsTab {
       toggle: (k) => { if (this.open.has(k)) this.open.delete(k); else this.open.add(k); this.render(); },
       newTeam: () => this.newTeam(),
       newAgent: () => this.newAgent(),
+      openFile: (p) => this.openFile(p),
       persona: {
         busy: this.busyKeys.has(PERSONA_ON_KEY), error: this.errors.get(PERSONA_ON_KEY) ?? null,
         on: () => void this.personaOn(),
@@ -600,6 +602,7 @@ export class AgentsTab {
       openPath: (p) => shell.openPath(p),
       openTab: (tab) => this.wb.setTab(tab),
       render: () => this.render(),
+      settingUp: this.made.has(id) && !agent,
     };
   }
 

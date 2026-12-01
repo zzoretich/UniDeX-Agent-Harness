@@ -7,7 +7,7 @@ import { readAgents, parseAgents } from "../../data/agents";
 import { readTeams, diskAdapter } from "../../data/teams";
 import { agentsBadge, touchesBadges } from "../../data/badges";
 import { PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND } from "../../data/agentWriter";
-import { renderList, AgentsCtx, ListFilter } from "./List";
+import { renderList, withMade, findRow, AgentsCtx, ListFilter } from "./List";
 
 // The Agents tab's list (spec 2026-11-29-agents-chat D4, D5, D17): the Chief of Staff's hero card, the All · Needs you ·
 // Working chips, a row per agent with its colour, its ring and its last line, and the keyboard; drawn into a small fake
@@ -176,6 +176,76 @@ test("+ New agent sits at the list's foot beside + New team, under every chip, a
   assert.equal(teams, 0);
   // A tab that offers neither draws no foot.
   assert.equal(draw(harness(m).ctx).find("aos-ag-listacts").length, 0);
+});
+
+test("light-theme initials: an avatar names its accent (data-accent), so the theme can give green, amber and cyan dark initials (C1)", async () => {
+  const m = listModel(await input());
+  const nav = draw(harness(m, { open: ["team:dev"] }).ctx);
+  const av = (k: string) => nav.find("aos-ag-row").find((r) => r.attrs.get("data-key") === k)!.one("aos-ag-avatar");
+  assert.equal(av("assistant").attrs.get("data-accent"), "3", "green: --udx-chart-3");
+  assert.equal(av("dev-lead").attrs.get("data-accent"), "2", "purple: --udx-chart-2");
+  // The Chief of Staff's ink takes no accent: its star keeps the inverse colours.
+  assert.equal(nav.one("aos-ag-hero").one("aos-ag-avatar").attrs.get("data-accent"), undefined);
+  // The stylesheet: dark initials (--udx-inv, dark in the light theme) on accents 3, 4 and 6, in the light theme only.
+  const css = fs.readFileSync(path.join(HUD, "styles.css"), "utf8");
+  const rule = /body\.theme-light \.aos-ag-avatar\[data-accent="3"\],\s*body\.theme-light \.aos-ag-avatar\[data-accent="4"\],\s*body\.theme-light \.aos-ag-avatar\[data-accent="6"\]\s*\{\s*color: var\(--udx-inv\);\s*\}/;
+  assert.match(css, rule);
+  assert.doesNotMatch(css, /body\.theme-dark \.aos-ag-avatar\[data-accent/, "the dark theme keeps its initials");
+});
+
+test("New agent's agent is listed and never called gone before agents.json lists it (C2, C4)", async () => {
+  // Made, with no thread or agents.json row yet: a row in AGENTS by its id, on, with no "no agent" mark.
+  const m = listModel(await input());
+  withMade(m, new Set(["penny", "gone"]));
+  const penny = findRow(m, "penny");
+  assert.ok(penny, "listed at once, so it can be selected before its first message is sent");
+  assert.equal(penny.noAgent, false);
+  assert.equal(penny.name, "penny");
+  assert.equal(m.agents.filter((r) => r.id === "penny").length, 1);
+  // A thread already there (its first message landed) is kept, and not dim.
+  assert.equal(findRow(m, "gone")!.noAgent, false);
+  assert.equal(m.agents.filter((r) => r.id === "gone").length, 1);
+  // Nothing made: nothing changes.
+  const plain = listModel(await input());
+  withMade(plain, new Set());
+  assert.equal(findRow(plain, "gone")!.noAgent, true);
+  assert.equal(findRow(plain, "penny"), null);
+});
+
+test("a broken team's fold opens to its reason and Open TEAM.md: a treeitem that opens the file by click and by Enter (C5)", async () => {
+  const inp = await input();
+  const dev = inp.teams.find((t) => t.id === "dev")!;
+  const broken: typeof dev = { ...dev, id: "broken", name: "", lead: "x", members: [], board: [], error: "unsupported TEAM.md line 4: - one", errorFile: "TEAM.md" };
+  const m = listModel({ ...inp, teams: [...inp.teams, broken] });
+  const opened: string[] = [];
+  const h = harness(m);
+  const folded = draw({ ...h.ctx, openFile: (p) => { opened.push(p); } });
+  const fold = folded.find("aos-ag-fold").find((f) => f.attrs.get("data-key") === "team:broken")!;
+  assert.ok(fold.cls.has("is-broken"));
+  assert.equal(fold.attrs.get("aria-expanded"), "false", "a broken team folds and opens like any other");
+  assert.equal(folded.find("aos-ag-brokenrow").length, 0);
+  fold.fire("click");
+  assert.deepEqual(h.toggles, ["team:broken"]);
+  // Open: one treeitem under it (never a button inside the tree) naming the bad line and Open TEAM.md.
+  const nav = draw({ ...harness(m, { open: ["team:broken"] }).ctx, openFile: (p) => { opened.push(p); } });
+  const item = nav.one("aos-ag-brokenrow");
+  assert.equal(item.attrs.get("role"), "treeitem");
+  assert.equal(item.attrs.get("aria-level"), "2");
+  assert.equal(item.attrs.get("aria-label"), "TEAM.md: unsupported TEAM.md line 4: - one. Open TEAM.md");
+  assert.equal(item.one("aos-ag-brokenwhy").text, "TEAM.md: unsupported TEAM.md line 4: - one");
+  assert.equal(item.one("aos-ag-brokenopen").text, "Open TEAM.md");
+  assert.equal(nav.one("aos-ag-rows").all().filter((e) => e.tag === "button").length, 0);
+  item.fire("click");
+  assert.deepEqual(opened, ["persona/teams/broken/TEAM.md"]);
+  // The keyboard walks to it, and Enter or Space opens the file too (never selects a chat).
+  const sel = harness(m, { open: ["team:broken"] });
+  const nav2 = draw({ ...sel.ctx, openFile: (p) => { opened.push(p); } });
+  const item2 = nav2.one("aos-ag-brokenrow");
+  assert.equal(item2.attrs.get("data-walk"), "1");
+  nav2.fire("keydown", { key: "Enter", target: item2 });
+  nav2.fire("keydown", { key: " ", target: item2 });
+  assert.deepEqual(opened, ["persona/teams/broken/TEAM.md", "persona/teams/broken/TEAM.md", "persona/teams/broken/TEAM.md"]);
+  assert.deepEqual(sel.selects, []);
 });
 
 test("chips All · Needs you · Working filter the rows", async () => {
