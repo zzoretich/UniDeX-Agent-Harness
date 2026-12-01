@@ -7,6 +7,15 @@
  *
  *   send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
  *        append the input row and start the agent's background worker, or queue it behind the running turn
+ *   send --group <g> [--from user|routine:<slug>] -- <text>
+ *        a message to a group chat (lib/agent-groups.js): its row in the group's thread, then each member it @mentions
+ *        (@everyone: all, the lead too; nobody: the Chief of Staff, the group's lead) takes it in its group session; with
+ *        the Chief of Staff off, a message for the lead gets a "no lead" row. An agent's post in a group wakes nobody
+ *   send <member> --group <g> [--from …] [--ref <r>] -- <text>
+ *        that one member (or the lead) takes it in the group, as the lead's handoffs do; refused for a non-member
+ *   group new <g> --name <text> [--members <a,b>]   a group chat the Chief of Staff leads, its members agents.json ids
+ *   group add <g> <member>  ·  group remove <g> <member>
+ *        who is in it; the lead is never added or removed. All three refused headless
  *   decide <id> <card> allow|deny
  *   decide <id> <card> always --rule <the rule the card shows>
  *   decide <id> <card> allow --expect <sha256 of the text the card shows>
@@ -23,19 +32,25 @@
  *   attach <id>                   Open in Code: the agent's session in this terminal; its turns come into the chat when it
  *                                 exits, and messages sent meanwhile wait for it. Refused headless
  *   stop <id>                     drop the queue and stop the running turn (its run row ends `killed`)
- *   list [--json]                 each agent: running, held, queued, workdirs, its session's host, last row
+ *   list [--json]                 each agent: running, held, queued, workdirs, its session's host, last row; each group:
+ *                                 its name, members, last row and the members running a turn in it
  *   note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
  *        a row that starts no turn: a routine's result, a seat run or channel post for a team lead (D22)
  *   --worker <id>                 the detached worker `send` starts (not for people)
  *
- * Exit 0 on success, 1 when the request is refused (no such agent, the Chief of Staff is off; a card that is unknown,
- * answered or expired, or instructions that could not be written; decide, new, set or attach headless), 2 on a usage error.
+ * Exit 0 on success, 1 when the request is refused (no such agent or group, the Chief of Staff is off; a card that is
+ * unknown, answered or expired, or instructions that could not be written; decide, new, set, attach or a group verb
+ * headless), 2 on a usage error.
  */
 const T = require('./lib/teams.js');
 const AR = require('./lib/agent-run.js');
 const AM = require('./lib/agent-manage.js');
 
 const USAGE = `usage: aos agent send <id> [--from user|agent:<id>|routine:<slug>] [--ref <r>] -- <text>
+       aos agent send --group <g> [--from user|routine:<slug>] -- <text>
+       aos agent send <member> --group <g> [--from …] [--ref <r>] -- <text>
+       aos agent group new <g> --name <text> [--members <a,b>]
+       aos agent group add|remove <g> <member>
        aos agent decide <id> <card> allow|deny
        aos agent decide <id> <card> always --rule <rule>
        aos agent decide <id> <card> allow --expect <sha256>
@@ -47,7 +62,7 @@ const USAGE = `usage: aos agent send <id> [--from user|agent:<id>|routine:<slug>
        aos agent note <id> --kind routine|team [--slug <s>] [--status <s>] -- <text>
 `;
 const BOOL = new Set(['json']);
-const VALUE = new Set(['from', 'ref', 'kind', 'slug', 'status', 'worker', 'rule', 'expect', 'name', 'host', 'workdirs']);
+const VALUE = new Set(['from', 'ref', 'kind', 'slug', 'status', 'worker', 'rule', 'expect', 'name', 'host', 'workdirs', 'group', 'members']);
 
 /** { flags, positional, text }: `text` is everything after the first `--`, joined (null when there is no `--`). */
 function parseArgs(argv) {
@@ -67,6 +82,17 @@ function parseArgs(argv) {
     flags[k] = v;
   }
   return { flags, positional, text };
+}
+
+/** What a group send did, in one line (agent-groups.js sendGroup's result). */
+function groupSent(r) {
+  const parts = [];
+  if (r.started.length) parts.push(`sent to ${r.started.join(', ')}`);
+  if (r.queued.length) parts.push(`queued behind the current turn of ${r.queued.join(', ')}`);
+  if (r.held.length) parts.push(`waiting while ${r.held.join(', ')} ${r.held.length === 1 ? 'is' : 'are'} open in Code`);
+  if (r.noLead) parts.push(`no lead: ${r.noLead}`);
+  for (const f of r.failed) parts.push(`${f.id} did not get it: ${f.why}`);
+  return parts.join('; ') || 'nobody took it';
 }
 
 /** → exit code. Every dependency is injectable so tests run in-process: `spawn` starts the worker, `deps` reach runWorker. */
@@ -98,8 +124,15 @@ async function main(argv, {
       }
       return 0;
     }
+    if (flags.group !== undefined && verb !== 'send') throw new T.UsageError('--group goes with send');
+    if (flags.members !== undefined && !(verb === 'group' && id === 'new')) throw new T.UsageError('--members goes with group new');
     switch (verb) {
       case 'send': {
+        if (flags.group !== undefined) {
+          const r = require('./lib/agent-groups.js').sendGroup(v, flags.group, { text: needText(), from: flags.from || 'user', ref: flags.ref, only: id || null }, { env, spawn, ...(cfg ? { cfg } : {}) });
+          say(`posted in ${flags.group}: ${groupSent(r)}`);
+          return 0;
+        }
         needId();
         const r = AR.startTurn(v, id, { kind: 'user', from: flags.from || 'user', ref: flags.ref, text: needText() }, { env, spawn, ...(cfg ? { cfg } : {}) });
         say(r.started ? `sent to ${id}` : r.held ? `queued: ${id}'s session is open in Code` : `queued behind ${id}'s current turn`);
@@ -160,13 +193,32 @@ async function main(argv, {
         else say(r.dropped ? `${id} had no turn running${dropped}` : `${id} is not running`);
         return 0;
       }
+      case 'group': {
+        const GR = require('./lib/agent-groups.js');
+        const [, sub, g, member] = positional;
+        if (!g) throw new T.UsageError(`group ${sub || '<new|add|remove>'} needs <g>`);
+        if (sub === 'new') {
+          if (flags.name === undefined) throw new T.UsageError('group new needs --name <text>');
+          const r = GR.newGroup(v, g, { name: flags.name, members: flags.members, env, ...(cfg ? { cfg } : {}), ...(deps.dirs ? { dirs: deps.dirs } : {}) });
+          say(`made the group ${r.id} ("${r.name}"): the Chief of Staff leads it; ${r.members.length ? `members: ${r.members.join(', ')}` : 'no members yet'}`);
+          return 0;
+        }
+        if (sub !== 'add' && sub !== 'remove') throw new T.UsageError(`group takes new, add or remove, not ${sub}`);
+        if (!member) throw new T.UsageError(`group ${sub} needs <g> <member>`);
+        if (sub === 'add') { GR.addMember(v, g, member, { env }); say(`${member} joined ${g}`); } else { GR.removeMember(v, g, member, { env }); say(`${member} left ${g}`); }
+        return 0;
+      }
       case 'list': {
         // { id, running, run, held, queued, workdirs, sessionHost, last, weekUsd, weekRuns }: the HUD reads this, never the
-        // config home (weekUsd / weekRuns: its last 7 days of runs.jsonl, agent-run.js weekSpend)
+        // config home (weekUsd / weekRuns: its last 7 days of runs.jsonl, agent-run.js weekSpend); each group's { id, name,
+        // members, last, running } (agent-groups.js listGroups)
         const rows = AR.listThreads(v, { env });
-        if (flags.json) { out(`${JSON.stringify({ schema: 1, agents: rows }, null, 2)}\n`); return 0; }
-        if (!rows.length) { say('No agent chats yet. `aos agent send <id> -- <text>` starts one.'); return 0; }
-        say(rows.map((r) => `${r.id}  ${r.running ? 'working' : 'idle'}${r.queued ? ` · ${r.queued} queued` : ''}${r.held ? ' · open in Code' : ''}${r.last ? ` · last ${r.last.kind} ${r.last.ts}` : ''}`).join('\n'));
+        const groups = require('./lib/agent-groups.js').listGroups(v, { env });
+        if (flags.json) { out(`${JSON.stringify({ schema: 1, agents: rows, groups }, null, 2)}\n`); return 0; }
+        if (!rows.length && !groups.length) { say('No agent chats yet. `aos agent send <id> -- <text>` starts one.'); return 0; }
+        const lines = rows.map((r) => `${r.id}  ${r.running ? 'working' : 'idle'}${r.queued ? ` · ${r.queued} queued` : ''}${r.held ? ' · open in Code' : ''}${r.last ? ` · last ${r.last.kind} ${r.last.ts}` : ''}`);
+        for (const g of groups) lines.push(`group ${g.id}  ${g.members.length} member${g.members.length === 1 ? '' : 's'} · ${g.running.length ? `working: ${g.running.join(', ')}` : 'idle'}${g.last ? ` · last ${g.last.kind} ${g.last.ts}` : ''}`);
+        say(lines.join('\n'));
         return 0;
       }
       case 'note': {

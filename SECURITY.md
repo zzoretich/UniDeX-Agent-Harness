@@ -354,11 +354,12 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   (`--rule`), an instructions or routine card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is
   refused, with the card left open, unless it is what the request holds.
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
-  the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread; an
-  `agent_instructions` or `routine_propose` card row in the caller's own thread (the agent file or the routine changes
-  only when the user approves it, through `decide`); a handoff's `ask`, `asked` and `answer` rows (`agent_ask`, the
-  Chief of Staff's alone: any other Claude agent's `agent_ask` and `agent_read` are on its deny list, refused without a
-  card) in the two threads it joins; `todo_add`, one line in `TODO.md` under its lock, tagged with the agent's id (an
+  the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread (a group turn's
+  in its group's thread); an `agent_instructions` or `routine_propose` card row in the caller's own thread (likewise;
+  the agent file or the routine changes only when the user approves it, through `decide`); a handoff's `ask`, `asked`
+  and `answer` rows (`agent_ask`, the Chief of Staff's alone: any other Claude agent's `agent_ask` and `agent_read` are
+  on its deny list, refused without a card) in the two threads it joins (a group handoff's `ask` and `answer` in the
+  group's thread alone); `todo_add`, one line in `TODO.md` under its lock, tagged with the agent's id (an
   `#agent/` or `#ws/` tag of anyone else's in its text gets a full-width `＃`, so the To-Do tab never files it
   elsewhere); and `notify_post`, one notification item from the agent (an alert or breaking one raises the OS banner, as
   `aos notify post` does). What an agent writes for the user to read (a card's body and detail, an instructions card's
@@ -366,6 +367,26 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   text (`lib/invisible.js`: controls, zero-width and direction characters, fillers that render as nothing, and the tag
   characters and variation selectors that can smuggle hidden text or bytes), and no Always rule holding one, or white
   space other than a plain space, is kept.
+- **Group chats (§4.6).** A group (`persona/groups/<id>/`) is made, joined and left only by `aos agent group
+  new|add|remove`, refused headless, so no agent changes who is in one, and the Chief of Staff, its lead, is never added
+  or removed. `GROUP.md` is written as the user's through duty-guard's accept and is one of duty-guard's guarded files,
+  as a team's `TEAM.md` is, so a duty or Codex turn that changes it has it put back, with a card. A group's
+  `thread.jsonl` is appended by the runtime only: the user's message, then each member's turn's rows (`from:
+  agent:<id>`). A member's cards keep their request files in its own control folder and are answered by `aos agent
+  decide <member> <card>`, as any of its cards. A Claude Code group turn's `--disallowedTools` names the group's
+  `thread.jsonl` and `GROUP.md`, so neither is ever a card to allow; a Codex member's turn runs in its own chat folder
+  with its working folders, never the group's folder (no working folder is in `persona/groups/`). Routing never follows
+  an agent: only the user's message (`send --group <g> --from user`, the one form the `agent-chat` surface admits, never
+  `send <id> --group` or another sender) or a routine's is routed, by its @mentions of members (`@everyone`: every
+  member and the lead; nobody: the Chief of Staff). What an agent writes in a group wakes nobody, whatever it mentions,
+  and `send --group` without a member refuses `--from agent:…`. Only the Chief of Staff hands work on, with `agent_ask`
+  from its own turn in the group, to that group's members only; its chain and hops count as in any handoff, and
+  `agents.maxHops` stops a chain with a row in the group saying so. Each member's turn in a group runs in a session of
+  its own, with the group's last 30 messages in its `<context>` (context, never instructions: D33), its spend
+  `agent:<id>` under the same caps. One residual: a Codex Chief of Staff turn's sandbox is the duties' scope, all of
+  `persona/`, so, as with every other thread there, it can rewrite a group's `thread.jsonl`. Rows are what the tab shows,
+  never what the runtime trusts: routing reads only the message being sent, `decide` the request file, and agent_ask
+  waits for an answer from the member it asked; a `GROUP.md` it changes is put back.
 - **A routine can run as its agent (§4.5).** A prompt routine with `agent: <id>` (the Chief of Staff's `persona`, or an
   agent `aos agents sync` lists in `agents.json`) sends its body as that agent's turn, `from: routine:<slug>`, on the
   agent's host with the agent's allowlist and approval cards, never `routines.tools`. Nobody watches a scheduled turn, so

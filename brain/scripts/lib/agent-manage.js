@@ -6,8 +6,8 @@
  *
  *   newAgent(vault, id, { name, host, env, cfg, dirs })  →  { id, host, file, team, member, seat } (§4.8, D18, D30): refused
  *     headless, for a malformed id (both hosts load an agent by its name: lowercase letters, digits and hyphens), a
- *     RESERVED_IDS one, a host's built-in agent's, a name either host's agents folder has, or one with a chat or control
- *     folder left over. The host is the one given, else the configured default (lib/host.js resolveHost on the config:
+ *     RESERVED_IDS one, a host's built-in agent's, a name either host's agents folder has, one with a chat or control
+ *     folder left over, or a group chat's (agent-groups.js). The host is the one given, else the configured default (lib/host.js resolveHost on the config:
  *     the one enabled host, else Claude Code); one that is off or has no CLI is refused with the reason. Writes that host's
  *     agent file (agent-translate.js agentFile) with a stub that asks the user for its job and drafts its instructions with
  *     agent_instructions, and seats it in the Chief of Staff's team (teams.js chiefTeam, addMember) when there is one
@@ -73,6 +73,7 @@ function newAgent(vault, id, { name, host: wanted, env = process.env, cfg, dirs,
   if (files.claude || files.codex) throw new T.Refusal(`an agent named ${id} already exists (${files.claude || files.codex})`);
   const P = pathsFor(vault, id, env);
   if (fs.existsSync(P.thread) || fs.existsSync(P.ctl)) throw new T.Refusal(`${id} already has a chat (${chatRel(id)}/ or its control folder), which a removed agent leaves: pick another name`);
+  if (fs.existsSync(AT.threadDir(vault, id, { group: true }))) throw new T.Refusal(`${id} is a group's id (persona/groups/${id}/): an agent needs a name no group has`);
   // The configured default, never the host of a session this runs in: the Agents tab names a host whenever both are on.
   const host = wanted || require('./host.js').resolveHost({ env: {}, userConfig: c }).host;
   const r = H.resolveRunner({ cfg: c, env, kind: 'agents', host, lookup: deps.lookup, candidates: deps.candidates });
