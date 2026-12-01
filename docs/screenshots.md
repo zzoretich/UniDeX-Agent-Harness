@@ -20,8 +20,8 @@ UniDeX on a demo vault, in its light theme with one picture in dark. Everything 
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="assets/screens/agent-workspace.png" width="100%" alt="Agent Workspace: the tree of teams and their members on the left, Needs you on the right with two gates waiting" />
-      <br /><sub><b>Agent Workspace.</b> Your agents and your teams in one tab: on the left a tree of each team and its members, then the bench and plugin agents; on the right Needs you, every gate waiting on you with the lead's case and a budget.</sub>
+      <img src="assets/screens/agents.png" width="100%" alt="Agents: the Chief of Staff on top of the list, its chat with two team gates waiting, and its side panel" />
+      <br /><sub><b>Agents.</b> A chat with each of your agents, your Chief of Staff on top: messages run in the background, anything outside an agent's folders asks first on a card, team gates wait in the Chief of Staff's chat, and each agent has a side panel.</sub>
     </td>
     <td width="50%" valign="top">
       <img src="assets/screens/notifications.png" width="100%" alt="Notifications: an edition from an agent, with its sections and buttons" />

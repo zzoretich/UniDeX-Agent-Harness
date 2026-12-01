@@ -66,13 +66,30 @@ test.describe("the Workbench", () => {
   test.afterAll(async () => { await h?.close(); });
 
   // Each tab as it first draws, after its reads settle.
-  for (const tab of ["pulse", "todo", "proposals", "routines", "skills", "agent-teams", "settings"]) {
+  for (const tab of ["pulse", "todo", "proposals", "routines", "skills", "settings"]) {
     test(tab, async () => {
       await openTab(h.win, tab);
       await h.win.waitForTimeout(1500);
-      await shot(h.win, tab === "agent-teams" ? "agent-workspace" : tab);  // the tab id stays agent-teams; the picture is Agent Workspace
+      await shot(h.win, tab);
     });
   }
+
+  test("agents, the Chief of Staff's chat with the team gates waiting in it", async () => {
+    // A short exchange in the Chief of Staff's chat, as the runtime writes one (spec 2026-11-29-agents-chat §4.1): the
+    // fixture's teams' two pending gates are drawn after it. The tab's id stays agent-teams.
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const file = FX.v("persona/agents/persona/thread.jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, [
+      { id: "r_s1", ts: at(42), kind: "user", from: "user", text: "What needs me today?" },
+      { id: "r_s2", ts: at(41), kind: "text", from: "persona", text: "Two gates wait on you: the tide table parser's discuss gate on Example, and the survey sites' plan gate. The tile cache is with the builder, and the offline sync is blocked on a guard for an empty cache." },
+    ].map((r) => `${JSON.stringify({ schema: 1, ...r })}\n`).join(""));
+    await openTab(h.win, "agent-teams");
+    await content(h.win).locator(".aos-ag-hero").click();
+    await expect(content(h.win).locator(".aos-ag-main .aos-ag-gate")).toHaveCount(2);
+    await h.win.waitForTimeout(1500);
+    await shot(h.win, "agents");
+  });
 
   test("spaces, on a workspace with a thread to pick up, a history and linked work", async () => {
     // Selected by name, not left to the list's first row: the picture does not move with the fixture's sort order.
