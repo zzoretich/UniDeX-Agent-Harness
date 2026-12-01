@@ -304,25 +304,24 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   `persona/groups/` is kept for any agent, one with such a name included. An agent's own `persona/<name>/` is allowed,
   but not the instruction files in it, which instruction-guard also denies a headless turn. A Codex turn runs with
   `--approve-for-me` in a sandbox rooted at the chat folder, plus `--add-dir` per working folder; Codex cannot route a
-  prompt out, so a refusal ends the turn with a card that continues it in Code. The
-  Chief of Staff's turns get the duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty
-  does: a working folder like `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell
-  command only by heuristics, so an instruction or trust file the turn changed is put back and the run fails with a card.
-  The check runs however the turn ends, and `aos agent stop` kills only the turn's host, never the worker, so the worker
-  still runs it. Turns and duties overlap, so a later snapshot inherits the baseline of the live snapshots taken before
-  it (a path one of them recorded otherwise than the disk now has is recorded as the oldest one did, the ledger
-  likewise): overlapping turns and duties cannot reinstate one another's tampering, whichever check ends first. A
-  snapshot names its owner (the worker or `run-duty.sh`, by pid and process start, as the one-turn lock does), so one a
-  run that died left behind (a worker killed with `kill -9`, a reboot) is dead: the reaper that closes the dead worker's
-  run checks it, and so does the next snapshot or user write, which restores its tamper (with the turn's card, a
-  `STATE.md` flag and a notification) and removes it, and no later snapshot inherits from it. A snapshot written before
-  owners were recorded counts as dead too. Inheritance never copies beneath a path already recorded, nor through a link
-  in the snapshot folder. Each stored copy and its recorded entry come from one read of the file, and that read is the
-  one compared with the earlier snapshots, so a write racing the snapshot can neither make them disagree nor slip in as
-  its baseline. A live snapshot whose stored copies or ledger copy are missing, unreadable or not what its manifest
-  records (which only damage in the config home causes) is moved aside to
-  `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths are taken from disk, instead of stopping
-  every later run.
+  prompt out, so a refusal ends the turn with a card that continues it in Code. The Chief of Staff's turns get the
+  duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty does: a working folder like
+  `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell command only by heuristics, so an
+  instruction or trust file the turn changed is put back and the run fails with a card. The check runs however the turn
+  ends, and `aos agent stop` kills only the turn's host, never the worker, so the worker still runs it. Turns and duties
+  overlap, so a later snapshot inherits the baseline of the live snapshots taken before it (a path one of them recorded
+  otherwise than the disk now has is recorded as the oldest one did, the ledger likewise): overlapping turns and duties
+  cannot reinstate one another's tampering, whichever check ends first. A snapshot names its owner (the worker or
+  `run-duty.sh`, by pid and process start, as the one-turn lock does), so one a run that died left behind (a worker
+  killed with `kill -9`, a reboot) is dead: the reaper that closes the dead worker's run checks it, and so does the next
+  snapshot or user write, which restores its tamper (with the turn's card, a `STATE.md` flag and a notification) and
+  removes it, and no later snapshot inherits from it. A snapshot written before owners were recorded counts as dead too.
+  Inheritance never copies beneath a path already recorded, nor through a link in the snapshot folder. Each stored copy
+  and its recorded entry come from one read of the file, and that read is the one compared with the earlier snapshots,
+  so a write racing the snapshot can neither make them disagree nor slip in as its baseline. A live snapshot whose
+  stored copies or ledger copy are missing, unreadable or not what its manifest records (which only damage in the config
+  home causes) is moved aside to `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths are taken
+  from disk, instead of stopping every later run.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode

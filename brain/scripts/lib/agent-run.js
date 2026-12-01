@@ -412,8 +412,9 @@ function starting(s) {
 }
 
 /** Whether state.held is a live Open in Code terminal: attachAgent's process, by its pid and the start time it recorded
- *  (by its pid alone when ps could not tell the start). A hold whose process is gone (a killed terminal) is dropped, so its
- *  agent's turns run again. Call it under the state lock. */
+ *  (by its pid alone when ps could not tell the start). A hold whose process is gone (a killed terminal) is dropped from
+ *  `s`, so its agent's turns run again. Call it under the state lock when `s` is written back; listThreads calls it on an
+ *  unlocked read copy, which is fine because nothing is written back. */
 function liveHold(s) {
   const h = s.held;
   if (!h) return false;
