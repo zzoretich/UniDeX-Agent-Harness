@@ -15,12 +15,13 @@
  *        -C root), created when missing (not on --dry-run). A file entry grants its folder: Codex roots are directories.
  *        A built-in file entry whose folder is refused (MEMORY.md: its folder is the vault) is left out without a
  *        refusal line; `check` backfills its index lines instead.
- *   node duty-guard.js snapshot <slug>
+ *   node duty-guard.js snapshot <slug> --owner <pid>
  *        copies the guarded persona files (D6) to <config home>/agenticos-duty-guard/<slug>/ (D7: outside every duty's
  *        reach — Codex's sandbox can write $TMPDIR, neither host's duty can write the config home). Exit 0, or 1.
  *        The manifest names its owner, the run that took it ({ pid, start }: its process start, as the one-turn lock
- *        records one; the CLI's caller, run-duty.sh, or agent-run.js's worker for a Codex turn), and a sequence number
- *        one past every live snapshot's. Runs overlap (duties, and every Codex agent turn), so a snapshot inherits the
+ *        records one; for the CLI the pid --owner names, run-duty.sh's own, or agent-run.js's worker for a Codex turn),
+ *        and a sequence number one past every live snapshot's. An owner whose process start ps cannot read takes none
+ *        (exit 1): its snapshot would look dead while its run lives. Runs overlap (duties, and every Codex agent turn), so a snapshot inherits the
  *        baseline of the live snapshots of the vault taken before it (by sequence): a path one of them recorded otherwise
  *        than the disk now has (one read of it, which is also what is recorded otherwise) is recorded as the oldest such
  *        one recorded it (its copy, or absent; never beneath a parent
@@ -246,7 +247,7 @@ function readEntry(root, rel) {
     const bytes = fs.readFileSync(abs);
     return { entry: `sha256:${sha(bytes)}`, bytes, mode: st.mode & 0o777 };
   } catch (e) {
-    if (e.code === 'ENOENT') return null;
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; // ENOTDIR: a folder on the way is a file now
     throw e;
   }
 }
@@ -484,6 +485,11 @@ function settle(root, vault, { now = new Date(), notify } = {}) {
 }
 
 function takeSnapshot({ vault, slug, dir, now, hostRoots, owner, notify }) {
+  // An owner whose start is unknown would make a live run's snapshot look dead (ownerAlive), so that the next snapshot or
+  // accept() checks it away mid-run: fail closed, before anything is settled or written.
+  if (!owner || !Number.isInteger(owner.pid) || owner.pid <= 0 || !Number.isFinite(owner.start)) {
+    throw new Error(`cannot tell when the snapshot's owner (pid ${owner && owner.pid}) started, so no snapshot was taken: ps could not read its process start`);
+  }
   const live = settle(path.dirname(dir), vault, { now, notify }); // this slug's own leftover from a dead run is checked here
   const older = live.filter((x) => path.resolve(x.dir) !== path.resolve(dir));
   const seq = live.reduce((n, x) => Math.max(n, Number.isFinite(x.manifest.seq) ? x.manifest.seq : 0), 0) + 1;
@@ -837,7 +843,8 @@ function parseArgs(argv) {
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,60}$/;
-const USAGE = 'usage: duty-guard.js scope --host claude|codex [--duty <slug>] [--tools <list>] [--writes <list>] [--dry-run] | snapshot <slug> | check <slug> [--keep <dir>]\n';
+const OWNER_RE = /^[1-9][0-9]{0,9}$/;
+const USAGE = 'usage: duty-guard.js scope --host claude|codex [--duty <slug>] [--tools <list>] [--writes <list>] [--dry-run] | snapshot <slug> --owner <pid> | check <slug> [--keep <dir>]\n';
 
 function main(argv, { stdout = (s) => process.stdout.write(s), stderr = (s) => process.stderr.write(s), env = process.env, now = new Date() } = {}) {
   const { flags, positional } = parseArgs(argv);
@@ -864,8 +871,13 @@ function main(argv, { stdout = (s) => process.stdout.write(s), stderr = (s) => p
     }
     if ((verb === 'snapshot' || verb === 'check') && !SLUG_RE.test(String(slug || ''))) { stderr(USAGE); return 2; }
     const dir = guardDir(slug, configHome(env));
-    // The snapshot belongs to the caller (run-duty.sh, which runs the duty and its check), not this short-lived process.
-    if (verb === 'snapshot') { stdout(JSON.stringify(snapshot({ vault, slug, dir, now, hostRoots: hostInstructionRoots(vault, env), owner: selfOwner(process.ppid) })) + '\n'); return 0; }
+    // The snapshot belongs to the caller that names itself (run-duty.sh's --owner "$$": it runs the duty and its check),
+    // never this short-lived process nor its parent (a node shim that spawns node would be that parent).
+    if (verb === 'snapshot') {
+      if (!OWNER_RE.test(String(flags.owner || ''))) { stderr(USAGE); return 2; }
+      stdout(JSON.stringify(snapshot({ vault, slug, dir, now, hostRoots: hostInstructionRoots(vault, env), owner: selfOwner(Number(flags.owner)) })) + '\n');
+      return 0;
+    }
     if (verb === 'check') {
       const r = check({ vault, slug, dir, keepRoot: flags.keep || undefined, now });
       stdout(JSON.stringify(r) + '\n');

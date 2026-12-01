@@ -180,7 +180,7 @@ test('main: scope prints two lines for claude and folders for codex; check witho
   assert.equal(G.main(['scope', '--host', 'codex'], io), 0);
   assert.ok(out.join('').split('\n').filter(Boolean).every((d) => d.startsWith(v)));
   assert.equal(G.main(['check', 'tick'], io), G.EXIT_NO_SNAPSHOT);
-  assert.equal(G.main(['snapshot', 'tick'], io), 0);
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(process.pid)], io), 0);
   assert.ok(fs.existsSync(path.join(home, 'agenticos-duty-guard', 'tick', 'manifest.json')), 'the snapshot lives in the config home (D7)');
   assert.equal(G.main(['check', 'tick'], io), 0);
   assert.equal(G.main(['snapshot', '../x'], io), 2);
@@ -368,11 +368,52 @@ test('a snapshot records its owner and a sequence number that orders snapshots t
   const { owner } = manifestOf(dir('a'));
   assert.equal(owner.pid, process.pid);
   assert.ok(Number.isFinite(owner.start), 'its process start, as ps tells it');
-  // the CLI's snapshot belongs to its caller (run-duty.sh), which outlives the node process that took it
+});
+
+// PR 1 hardening part 4 (G1): an owner whose process start cannot be read would make a live run's snapshot look dead (a
+// concurrent snapshot or accept would check it away mid-run), so no snapshot is taken. The CLI's snapshot belongs to the
+// pid its caller names (run-duty.sh passes its own, $$), never to the CLI's parent: a node shim that spawns node instead
+// of exec'ing it would make that a process gone a moment later.
+test('a snapshot fails closed when its owner\'s process start cannot be read; the CLI\'s owner is --owner (G1)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  assert.throws(() => G.snapshot({ vault: v, slug: 'tick', dir: path.join(root, 'tick'), now: NOW, owner: { pid: process.pid, start: null } }),
+    /cannot tell when the snapshot's owner \(pid \d+\) started, so no snapshot was taken/);
+  assert.equal(fs.existsSync(path.join(root, 'tick')), false, 'nothing was taken');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-cfg-'));
-  const io = { stdout: () => {}, stderr: () => {}, env: { AOS_VAULT: vault(), AOS_CONFIG: path.join(home, 'agenticos.json') }, now: NOW };
-  assert.equal(G.main(['snapshot', 'tick'], io), 0);
-  assert.equal(manifestOf(path.join(home, 'agenticos-duty-guard', 'tick')).owner.pid, process.ppid);
+  const snap = path.join(home, 'agenticos-duty-guard', 'tick');
+  const err = [];
+  const io = { stdout: () => {}, stderr: (s) => err.push(s), env: { AOS_VAULT: vault(), AOS_CONFIG: path.join(home, 'agenticos.json') }, now: NOW };
+  const gone = require('child_process').spawnSync(process.execPath, ['-e', '']).pid; // exited: ps cannot read its start
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(gone)], io), 1);
+  assert.match(err.join(''), /^duty-guard snapshot: cannot tell when the snapshot's owner \(pid \d+\) started/);
+  assert.equal(fs.existsSync(snap), false, 'the duty does not run without its snapshot');
+  for (const owner of [[], ['--owner', ''], ['--owner', '12x'], ['--owner', '0']]) {
+    assert.equal(G.main(['snapshot', 'tick', ...owner], io), 2, `no owner it can name: ${owner.join(' ') || '(none)'}`);
+  }
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(process.pid)], io), 0);
+  const { owner } = manifestOf(snap);
+  assert.equal(owner.pid, process.pid, 'the pid it was given, not its parent');
+  assert.ok(Number.isFinite(owner.start));
+});
+
+// PR 1 hardening part 4 (G8): a running turn that replaces a guarded folder with a file makes a later snapshot's one read
+// of a path under it fail with ENOTDIR; that is nothing there (the older's copy is taken), never a throw that stops every
+// later run until the turn's own check.
+test('a guarded folder replaced by a file never makes a later snapshot throw: it takes the older\'s copy (G8)', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const duties = path.join(v, 'persona', 'duties');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW }); // records persona/duties/tick.md
+    fs.rmSync(duties, { recursive: true });
+    fs.writeFileSync(duties, 'a file where the folder was\n'); // run a's turn
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    assert.equal(manifestOf(dir('b')).files['persona/duties/tick.md'], manifestOf(dir('a')).files['persona/duties/tick.md'], 'b records a\'s entry');
+    for (const slug of order) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+    assert.equal(fs.readFileSync(path.join(duties, 'tick.md'), 'utf8'), 'tick duty\n', `${order.join(' then ')}: the folder is back`);
+  }
 });
 
 test('a leftover snapshot whose owner is gone is checked and removed by the next snapshot, and a later edit is kept (A1, A8)', () => {

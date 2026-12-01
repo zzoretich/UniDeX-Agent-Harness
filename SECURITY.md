@@ -315,7 +315,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   `run-duty.sh`, by pid and process start, as the one-turn lock does), so one a run that died left behind (a worker
   killed with `kill -9`, a reboot) is dead: the reaper that closes the dead worker's run checks it, and so does the next
   snapshot or user write, which restores its tamper (with the turn's card, a `STATE.md` flag and a notification) and
-  removes it, and no later snapshot inherits from it. A snapshot written before owners were recorded counts as dead too.
+  removes it, and no later snapshot inherits from it. A snapshot written before owners were recorded counts as dead too,
+  and a run whose process start cannot be read takes none and does not start (its live snapshot would look dead).
   Inheritance never copies beneath a path already recorded, nor through a link in the snapshot folder. Each stored copy
   and its recorded entry come from one read of the file, and that read is the one compared with the earlier snapshots,
   so a write racing the snapshot can neither make them disagree nor slip in as its baseline. A live snapshot whose
