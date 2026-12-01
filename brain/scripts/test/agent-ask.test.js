@@ -185,8 +185,10 @@ test('a target already in the chain is refused; hops past maxHops are refused', 
 test('past askTimeoutSec: started, then the late answer starts a report-back turn for persona', async () => {
   const w = chiefWorld({ cfg: { agents: { askTimeoutSec: 1 } } });
   on(w);
-  // the Chief of Staff's session is open in Code (D29), so the report-back input waits in its queue where we can see it
-  AT.updateState(w.ctl('persona'), (s) => { s.held = { by: 'test', at: Date.now() }; });
+  // the Chief of Staff's session is open in Code (D29), so the report-back input waits in its queue where we can see it: a
+  // live hold, this process standing in for the terminal (liveHold lets go of a hold whose process is gone, and then the
+  // late answer starts a detached worker that races this test's own runWorker for the input)
+  AT.updateState(w.ctl('persona'), (s) => { s.held = { at: new Date().toISOString(), pid: process.pid }; });
   let ref;
   await withClient(w, { ...CHIEF_TURN, FAKE_SLEEP_MS: '3000' }, async (client) => {
     const res = await call(client, 'agent_ask', { to: 'assistant', task: 'a slow job' });
@@ -201,7 +203,9 @@ test('past askTimeoutSec: started, then the late answer starts a report-back tur
 
   const queued = await waitFor(() => w.state('persona').queue.find((q) => q.ref === ref), 'the report-back input in persona\'s queue');
   assert.deepEqual([queued.kind, queued.from, queued.text, queued.status, queued.via], ['answer', 'agent:assistant', 'done', 'ok', 'turn']);
-  assert.equal(w.state('persona').asks[ref], undefined, 'the late mark is cleared');
+  const held = w.state('persona');
+  assert.deepEqual([!!held.held, held.spawning, AT.lockInfo(w.ctl('persona'))], [true, undefined, null], 'the hold stands: no worker of persona\'s starts and takes the input first');
+  assert.equal(held.asks[ref], undefined, 'the late mark is cleared');
   const mine = w.rows('persona');
   assert.deepEqual(mine.map((r) => r.kind), ['ask', 'answer'], 'no user row');
   assert.equal(queued.row, mine[1].id, 'the answer row is the queued input');
