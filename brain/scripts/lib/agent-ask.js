@@ -46,6 +46,7 @@ const AT = require('./agent-threads.js');
 const AR = require('./agent-run.js');
 const T = require('./teams.js');
 const fsx = require('./fsx.js');
+const I = require('./invisible.js');
 
 const TASK_MAX = 4000;
 const READ_MAX = 50;
@@ -262,7 +263,7 @@ function addTodo({ vault, caller, text } = {}) {
   const raw = typeof text === 'string' ? text : '';
   if (raw.length > TODO_MAX) throw new T.Refusal(`the to-do is ${raw.length} characters; todo_add takes at most ${TODO_MAX}`);
   const own = `agent/${caller.id}`.toLowerCase();
-  const body = require('./invisible.js').strip(raw.replace(/\s+/g, ' ')).replace(/ {2,}/g, ' ').trim()
+  const body = I.strip(raw.replace(/\s+/g, ' ')).replace(/ {2,}/g, ' ').trim()
     .replace(FILING_TAG, (tag, before, name) => (tagName(name) === own ? tag : `${before}\uFF03${name}`));
   if (!body) throw new T.Refusal('todo_add needs text');
   const line = `- [ ] ${body} #agent/${caller.id}`;

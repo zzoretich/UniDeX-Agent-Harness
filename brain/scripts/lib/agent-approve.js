@@ -436,13 +436,11 @@ function keepRule(id, rule, env) {
  *  visible; each run of other whitespace is one space; invisible characters (invisible.js) are dropped, so nothing hides
  *  behind blank space or reordered text. Each line break counts, so a call padded with blank lines grows past BODY_MAX. */
 function shown(text) {
-  return String(text)
+  const flat = String(text)
     .replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, '\n')
     .replace(/[^\S\n]+/g, ' ')
-    .replace(/\n/g, ' ⏎ ')
-    .replace(I.INVISIBLE, '')
-    .replace(/ {2,}/g, ' ')
-    .trim();
+    .replace(/\n/g, ' ⏎ ');
+  return I.strip(flat).replace(/ {2,}/g, ' ').trim();
 }
 
 /** The card's body: the whole call, shown. Bash: the command; a file tool: the path and how much new text it writes;

@@ -342,7 +342,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   else's in its text gets a full-width `＃`, so the To-Do tab never files it elsewhere); and `notify_post`, one
   notification item from the agent (an alert or breaking one raises the OS banner, as `aos notify post` does). What an
   agent writes for the user to read (a card's body and detail, an instructions card's text, a to-do) first loses every
-  character that could hide or reorder text (`lib/invisible.js`: controls, zero-width and direction characters), and no
+  character that could hide or reorder text (`lib/invisible.js`: controls, zero-width and direction characters, fillers
+  that render as nothing, and the tag characters and variation selectors that can smuggle hidden text or bytes), and no
   Always rule holding one, or white space other than a plain space, is kept.
 - **The Codex residual.** A Codex agent's sandbox includes its own chat folder, `thread.jsonl` with it (Codex has no
   per-file deny), so it can rewrite or forge rows in its own thread, and only there. Rows are what the tab shows, never

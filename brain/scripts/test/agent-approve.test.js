@@ -330,7 +330,7 @@ test('one set of invisible characters (B3): cards and instructions drop them, to
 
   // rules: a hidden character, or any white space but U+0020, refuses the rule; a plain space does not
   const refused = (rule) => AA.ruleRefusal(rule, { vault: w.vault, id: 'assistant', env: w.env });
-  for (const ch of [...hidden, '\t', ' ', ' ', '　', '\u000B']) {
+  for (const ch of [...hidden, '\t', '\u00A0', '\u2003', '\u3000', '\u000B']) {
     const u = `U+${ch.codePointAt(0).toString(16)}`;
     assert.ok(AA.commandRefusal(`ls${ch}-la`), `command ${u}`);
     assert.ok(refused(`Bash(ls${ch}-la)`), `Bash rule ${u}`);
@@ -346,6 +346,28 @@ test('one set of invisible characters (B3): cards and instructions drop them, to
   for (const ch of hidden) assert.equal(I.hasInvisible(`a${ch}b`), true, `U+${ch.codePointAt(0).toString(16)}`);
   assert.equal(I.hasInvisible('a\nb'), false, 'a line break is no hidden character');
   assert.deepEqual([I.strip(`a\t${all}\nb`), I.strip(`a\t${all}\nb`, { keepTab: true })], ['a\nb', 'a\t\nb']);
+});
+
+test('the set holds tag characters, variation selectors and the fillers that render as nothing (J8); no global regex is shared (J7)', async () => {
+  const I = require('../lib/invisible.js');
+  const w = world();
+  // one of each: a tag character (U+E0000-U+E007F), a variation selector of each block (U+FE00-U+FE0F, U+E0100-U+E01EF),
+  // the combining grapheme joiner, the Hangul fillers, the Mongolian vowel separator
+  const more = ['\u{E0041}', '\u{E007F}', '\uFE0F', '\u{E0100}', '\u034F', '\u115F', '\u1160', '\u3164', '\uFFA0', '\u180E'];
+  for (const ch of more) {
+    const u = `U+${ch.codePointAt(0).toString(16).toUpperCase()}`;
+    assert.equal(I.hasInvisible(`a${ch}b`), true, u);
+    assert.equal(I.strip(`a${ch}b`), 'ab', u);
+    assert.ok(AA.commandRefusal(`ls${ch} -la`), `a rule holding ${u}`);
+  }
+  assert.equal(I.strip('\u{E0068}\u{E0069}ok'), 'ok', 'tag text is dropped whole, never left as half a surrogate pair');
+  const a = await ask(w, 'Bash', { command: `ls ${more.join('')}-la` });
+  assert.equal(a.row.body, 'ls -la');
+  AA.decide(w.vault, 'assistant', a.card, 'deny', { env: w.env });
+  await a.p;
+  // only the two functions: no caller can .test() a shared global regex and carry its lastIndex between calls
+  assert.deepEqual(Object.keys(I).sort(), ['hasInvisible', 'strip']);
+  for (let i = 0; i < 3; i++) assert.equal(I.hasInvisible('a\u200Bb'), true, `call ${i + 1}`);
 });
 
 test('the card shows the whole call; one too long to review is denied with no card', async () => {
