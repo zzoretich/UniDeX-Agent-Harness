@@ -18,10 +18,12 @@ export const EFFORTS = ["low", "medium", "high"] as const;
 /** Where a prompt routine runs (local-first A6): the local agent runner, or one host's CLI. */
 export const ENGINES = ["local", "claude", "codex"] as const;
 export const MAX_TURNS_LIMIT = 200;
+/** An agent id (brain/scripts/lib/teams.js AGENT_RE): the runtime also checks it against agents.json, or persona. */
+export const AGENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/;
 export type RoutineKind = typeof KINDS[number];
 export type Effort = typeof EFFORTS[number];
 export type RoutineEngine = typeof ENGINES[number];
-export const KEY_ORDER = ["schema", "name", "kind", "schedule", "enabled", "guarded", "engine", "model", "effort", "budgetUsd", "maxTurns", "tools", "writes", "output", "argv", "timeoutSec", "tags"];
+export const KEY_ORDER = ["schema", "name", "kind", "schedule", "enabled", "guarded", "engine", "agent", "model", "effort", "budgetUsd", "maxTurns", "tools", "writes", "output", "argv", "timeoutSec", "tags"];
 
 export type Scalar = string | number | boolean | null;
 export type Frontmatter = Record<string, Scalar | Scalar[]>;
@@ -36,6 +38,8 @@ export interface Routine {
   guarded?: boolean;
   // prompt only (local-first A6): local | claude | codex. Absent: routines.runner decides, as before.
   engine?: RoutineEngine | string;
+  // prompt only (agents-chat D13, §4.5): the agent it runs as (persona, or an id agents.json lists), on that agent's host.
+  agent?: string;
   // prompt and duty: the model and the effort for that routine's run; on a duty they override the schedule's. The model
   // is one of the routine's engine, and a Claude model when it names none.
   model?: string;
@@ -176,6 +180,12 @@ export function validateRoutine(r: Partial<Routine>): string[] {
   if (r.engine !== undefined) {
     if (r.kind !== "prompt") errors.push("engine is for prompt routines only");
     else if (!(ENGINES as readonly string[]).includes(String(r.engine)) || typeof r.engine !== "string") errors.push(`engine must be one of ${ENGINES.join(", ")}`);
+  }
+  // The runtime's validate also checks the id against agents.json (read, list, write); here only its shape.
+  if (r.agent !== undefined) {
+    if (r.kind !== "prompt") errors.push("agent is for prompt routines only");
+    else if (typeof r.agent !== "string" || !AGENT_ID_RE.test(r.agent)) errors.push("agent must be an agent id");
+    else if (r.engine !== undefined) errors.push("engine and agent do not go together: an agent routine runs on its agent's host");
   }
   if (r.kind === "prompt") {
     if (typeof r.body !== "string" || !r.body.trim()) errors.push("a prompt routine needs a body");

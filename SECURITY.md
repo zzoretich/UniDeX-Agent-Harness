@@ -362,13 +362,21 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   character that could hide or reorder text (`lib/invisible.js`: controls, zero-width and direction characters, fillers
   that render as nothing, and the tag characters and variation selectors that can smuggle hidden text or bytes), and no
   Always rule holding one, or white space other than a plain space, is kept.
+- **A routine can run as its agent (§4.5).** A prompt routine with `agent: <id>` (the Chief of Staff's `persona`, or an
+  agent `aos agents sync` lists in `agents.json`) sends its body as that agent's turn, `from: routine:<slug>`, on the
+  agent's host with the agent's allowlist and approval cards, never `routines.tools`. Nobody watches a scheduled turn, so
+  its card lives `agents.cardTtlMin` (30 minutes) and then expires as a deny, and the routine records failed. Its spend is
+  `routine:<slug>` under `routines.perDayUsd`, checked before the routine sends its turn and again when the turn starts,
+  so a routine never spends the agents' daily budget, nor an agent's chat the routines'. The worker writes the routine's
+  result row in the agent's thread once, however the turn ends (a reaped run's `killed`, a stopped one's `stopped`).
 - **The Codex residual.** A Codex agent's sandbox includes its own chat folder, `thread.jsonl` with it (Codex has no
   per-file deny), so it can rewrite or forge rows in its own thread, and only there. Rows are what the tab shows, never
   what the runtime trusts: the queue, sessions, working folders, cards and allow list live in the control folder, the
   runtime never appends through a thread swapped for a link (a symlink, or a hard link that would make it write another
   agent's thread), and `decide` acts on the request file alone, and only when the rule or text the user saw is the one
   requested: an agent that rewrites its card row gets that answer refused. A handoff's answer counts only from its
-  receiver (`from: agent:<id>`), so an answer row with the ref from anyone else is not taken as it.
+  receiver (`from: agent:<id>`), so an answer row with the ref from anyone else is not taken as it. A routine's result
+  row is read back the same way, only as the record of that routine's run (its status and text), never as a permission.
 - **Codex forwards the agent's identity, and fails closed.** The agenticos MCP server learns whose turn calls it from the
   worker's `AOS_AGENT_*` variables. Codex starts the server with only the variables its config names, so the plugin's
   `.mcp.json` and the direct-mode registration forward exactly those and say so with `AOS_MCP_IDENTITY=1`. The

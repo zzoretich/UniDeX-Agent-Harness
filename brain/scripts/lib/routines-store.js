@@ -6,8 +6,10 @@
  * A routine file is YAML-ish frontmatter plus a body:
  *   schema: 1 · name · kind (duty|prompt|command) · schedule (5-field cron, see lib/cron.js) · enabled
  *   guarded (bool) · engine (prompt; local|claude|codex, local-first A6: where it runs — without it, routines.runner
- *   decides as before) · model, effort (prompt, duty; `model` names a model of the routine's engine, and a Claude model
- *   when it has none) · budgetUsd (prompt, duty) · maxTurns (prompt; the local agent's turn limit, default 24) · tools
+ *   decides as before) · agent (prompt; agents-chat D13, §4.5: the agent it runs as, `persona` or an id agents.json lists;
+ *   its turn runs on the agent's host, so never with engine) · model, effort (prompt, duty; `model` names a model of the
+ *   routine's engine, and a Claude model when it has none) · budgetUsd (prompt, duty) · maxTurns (prompt; the local
+ *   agent's turn limit, default 24) · tools
  *   (duty; the PERSONA_TOOLS allowlist, `{{NODE}}`/`{{VAULT}}` expanded by the runner) · writes (duty: flow array of
  *   vault-relative paths the duty may write on top of the default scope, persona/duty-guard.js; prompt: the paths or
  *   globs the local agent's write_file may write, and nothing else, lib/local-agent.js) · output (prompt; where the
@@ -33,7 +35,10 @@ const EFFORTS = ['low', 'medium', 'high'];
 /** Where a prompt routine runs (local-first A6): the local agent runner, or one host's CLI. */
 const ENGINES = ['local', 'claude', 'codex'];
 const MAX_TURNS_LIMIT = 200;
-const KEY_ORDER = ['schema', 'name', 'kind', 'schedule', 'enabled', 'guarded', 'engine', 'model', 'effort', 'budgetUsd', 'maxTurns', 'tools', 'writes', 'output', 'argv', 'timeoutSec', 'tags'];
+const KEY_ORDER = ['schema', 'name', 'kind', 'schedule', 'enabled', 'guarded', 'engine', 'agent', 'model', 'effort', 'budgetUsd', 'maxTurns', 'tools', 'writes', 'output', 'argv', 'timeoutSec', 'tags'];
+/** An agent id (teams.js AGENT_RE), and the Chief of Staff's, which agents.json never lists (agent-threads.js PERSONA_ID). */
+const AGENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/;
+const PERSONA_ID = 'persona';
 const STATE_SCHEMA = 1;
 
 function defaultDir() { return require('./paths.js').PATHS.ROUTINES; }
@@ -126,8 +131,12 @@ function isVaultRel(p) {
   return !!s && !s.startsWith('/') && !s.startsWith('~') && !s.includes('\\') && !s.split('/').includes('..');
 }
 
-/** Returns an array of human-readable problems; empty means valid. */
-function validate(routine) {
+/**
+ * Returns an array of human-readable problems; empty means valid. `agents`: the agent ids an `agent:` may name besides
+ * persona (agents.json's: read, list and write pass them); without it only the id's shape is checked, as the HUD's
+ * mirror does.
+ */
+function validate(routine, { agents } = {}) {
   const errors = [];
   const r = routine || {};
   if (!SLUG_RE.test(String(r.slug || ''))) errors.push('slug must be 2-41 chars of a-z, 0-9 and "-" and start with a letter or digit');
@@ -147,6 +156,14 @@ function validate(routine) {
   if (r.engine !== undefined) {
     if (r.kind !== 'prompt') errors.push('engine is for prompt routines only');
     else if (!ENGINES.includes(r.engine)) errors.push(`engine must be one of ${ENGINES.join(', ')}`);
+  }
+  if (r.agent !== undefined) {
+    if (r.kind !== 'prompt') errors.push('agent is for prompt routines only');
+    else if (typeof r.agent !== 'string' || !AGENT_ID_RE.test(r.agent)) errors.push('agent must be an agent id');
+    else if (r.engine !== undefined) errors.push('engine and agent do not go together: an agent routine runs on its agent\'s host');
+    else if (Array.isArray(agents) && r.agent !== PERSONA_ID && !agents.includes(r.agent)) {
+      errors.push(`agent ${r.agent} is neither persona nor an agent in brain/_index/agents.json (aos agents sync refreshes it)`);
+    }
   }
   if (r.kind === 'prompt') {
     if (typeof r.body !== 'string' || !r.body.trim()) errors.push('a prompt routine needs a body');
@@ -170,10 +187,27 @@ function validate(routine) {
   return errors;
 }
 
-function fromFile(slug, content) {
+/** The agents.json beside a routines folder (<vault>/brain/_index/agents.json for <vault>/brain/routines). */
+function defaultAgentsFile(dir) { return path.join(dir, '..', '_index', 'agents.json'); }
+
+/** The agent ids agents.json lists (lib/agents.js writes it on `aos agents sync`); none when it is missing or unreadable. */
+function agentIds(file) {
+  try {
+    const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return c && c.schema === 1 && Array.isArray(c.agents) ? c.agents.map((a) => a && a.id).filter((id) => typeof id === 'string') : [];
+  } catch { return []; }
+}
+
+/** validate's options for `routine`: agents.json's ids (`agentsFile`), read only when it names an agent. */
+function knownAgents(routine, agentsFile) {
+  return agentsFile && routine && routine.agent !== undefined ? { agents: agentIds(agentsFile) } : {};
+}
+
+/** `agentsFile`: the agents.json an `agent:` is checked against (list and read pass the one beside their folder). */
+function fromFile(slug, content, { agentsFile } = {}) {
   const { frontmatter, body, hasFrontmatter } = parseFrontmatter(content);
   const routine = { slug, ...frontmatter, body };
-  const errors = hasFrontmatter ? validate(routine) : ['no frontmatter block'];
+  const errors = hasFrontmatter ? validate(routine, knownAgents(routine, agentsFile)) : ['no frontmatter block'];
   return { ...routine, errors };
 }
 
@@ -184,27 +218,28 @@ function toFile(routine) {
 }
 
 /** Every *.md in the routines dir, sorted by slug; invalid files are returned with `errors` so a UI can show them. */
-function list({ dir = defaultDir() } = {}) {
+function list({ dir = defaultDir(), agentsFile = defaultAgentsFile(dir) } = {}) {
   let names = [];
   try { names = fs.readdirSync(dir).filter(f => f.endsWith('.md') && !f.startsWith('.') && f.toLowerCase() !== 'readme.md'); } catch { return []; }
   return names.sort().map(f => {
     const slug = f.slice(0, -3);
     let content;
     try { content = fs.readFileSync(path.join(dir, f), 'utf8'); } catch (e) { return { slug, errors: [`unreadable: ${e.message}`] }; }
-    return fromFile(slug, content);
+    return fromFile(slug, content, { agentsFile });
   });
 }
 
-function read(slug, { dir = defaultDir() } = {}) {
+function read(slug, { dir = defaultDir(), agentsFile = defaultAgentsFile(dir) } = {}) {
   if (!SLUG_RE.test(String(slug))) return null;
   let content;
   try { content = fs.readFileSync(path.join(dir, `${slug}.md`), 'utf8'); } catch { return null; }
-  return fromFile(slug, content);
+  return fromFile(slug, content, { agentsFile });
 }
 
-/** Validates, then writes atomically (tmp + rename). Throws on a validation error. */
-function write(routine, { dir = defaultDir() } = {}) {
-  const errors = validate(routine);
+/** Validates (an `agent:` against agentsFile, as read does), then writes atomically (tmp + rename). Throws on a
+ *  validation error. */
+function write(routine, { dir = defaultDir(), agentsFile = defaultAgentsFile(dir) } = {}) {
+  const errors = validate(routine, knownAgents(routine, agentsFile));
   if (errors.length) { const e = new Error(`invalid routine: ${errors.join('; ')}`); e.errors = errors; throw e; }
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${routine.slug}.md`);
@@ -326,9 +361,9 @@ function mergeDutyLog(routine, entry, { logDir } = {}) {
 /** The reader-side view shared by `aos routines list`, the MCP tool, doctor and the HUD: every routine with its
  *  state entry, the next three fire times (ISO) and the health word. Invalid files are included (health "invalid").
  *  A duty's entry is merged with persona/journal/logs/duty-<slug>.log first (mergeDutyLog; `logDir` overrides the location). */
-function overview({ dir = defaultDir(), file = defaultStateFile(), logDir, now = new Date() } = {}) {
+function overview({ dir = defaultDir(), file = defaultStateFile(), logDir, now = new Date(), agentsFile } = {}) {
   const state = readState({ file });
-  return list({ dir }).map((r) => {
+  return list({ dir, agentsFile }).map((r) => {
     const entry = mergeDutyLog(r, state.routines[r.slug] || null, { logDir });
     const valid = r.errors.length === 0;
     const nextRuns = valid && r.enabled ? cron.next(r.schedule, now, 3) : [];

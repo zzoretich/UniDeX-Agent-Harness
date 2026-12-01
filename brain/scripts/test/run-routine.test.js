@@ -597,3 +597,168 @@ test('engine local: a local-agent run that turns its routine off takes its sched
   assert.equal(await runRoutine('wind-down', { deps: down }), 0);
   assert.equal(taken.length, 1);
 });
+
+// ── agents-chat §4.5, D13: a prompt routine with `agent:` runs as that agent's turn (agent-run startTurn) and waits for it ──
+
+const AR = require('../lib/agent-run.js');
+const AT = require('../lib/agent-threads.js');
+const AA = require('../lib/agent-approve.js');
+const { world, harness, waitFor, flag } = require('./agent-world.js');
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+/**
+ * The routine `routine` (slug brief, agent assistant unless it says) in agent-world vault `w`'s brain/routines, with
+ * agents.json beside it listing the world's agents, and run-routine deps whose agent turns run through a harness (the
+ * worker in this process; FAKE_* from w.env). One ledger for both, so plan's cap and the turn see the same rows.
+ */
+function agentRoutine(w, routine = {}, { ledger = [] } = {}) {
+  const dir = path.join(w.vault, 'brain', 'routines');
+  const file = path.join(w.vault, 'brain', '_index', 'routines.json');
+  const ids = [w.claudeDir, w.codexDir].flatMap((d) => fs.readdirSync(path.join(d, 'agents'))).map((f) => f.replace(/\.(md|toml)$/, ''));
+  fs.writeFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), JSON.stringify({ schema: 1, agents: [...new Set(ids)].map((id) => ({ id })) }));
+  store.write({ slug: 'brief', ...base, kind: 'prompt', agent: 'assistant', body: 'Write the morning brief.', ...routine }, { dir });
+  const sum = (re) => () => ledger.filter((r) => re.test(r.feature)).reduce((s, r) => s + r.usd, 0);
+  const recordSpend = (row) => { ledger.push(row); return row; };
+  const h = harness(w, { recordSpend, spentToday: sum(/^agent:/), routineSpendToday: sum(/^routine:/) });
+  const d = deps({
+    vault: w.vault, config: () => w.cfg, recordSpend, routineSpendToday: sum(/^routine:/), env: w.env, logDir: path.join(w.root, 'logs'),
+    store: { read: (slug) => store.read(slug, { dir }), patchState: (slug, m) => store.patchState(slug, m, { file }) },
+    turn: { env: w.env, spawn: h.spawn, dirs: w.dirs, pollMs: 10 },
+  });
+  return { h, d, ledger, st: (slug = 'brief') => store.readState({ file }).routines[slug] };
+}
+
+test('an agent routine runs through aos agent and its result is a routine row in the thread (fake host)', async () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'codex' } });
+  const { h, d, st } = agentRoutine(w, { model: 'sonnet', budgetUsd: 0.5 });
+  assert.equal(await runRoutine('brief', { deps: d, dryRun: true }), 0);
+  assert.equal(d.out, 'aos agent send assistant --from routine:brief\nmodel=sonnet budget=0.5\n<brief body>\n');
+  assert.deepEqual([w.rows(), d.calls], [[], []], 'a dry run sends nothing');
+
+  assert.equal(await runRoutine('brief', { deps: d }), 0, d.err);
+  await h.settle();
+  const rows = w.rows();
+  assert.deepEqual(rows.map((r) => r.kind), ['user', 'run', 'step', 'text', 'run', 'routine']);
+  assert.deepEqual([rows[0].from, rows[0].text], ['routine:brief', 'Write the morning brief.']);
+  assert.deepEqual([rows[4].status, rows[4].usd], ['ok', 0.05]);
+  const r = rows[5];
+  assert.deepEqual([r.from, r.slug, r.status, r.text, r.run], ['routine:brief', 'brief', 'ok', 'hello', rows[1].run], 'its result, from its turn');
+  assert.match(r.ref, /^rt_[0-9a-z]+$/);
+  const call = w.log()[0];
+  assert.equal(call.bin, 'claude');
+  assert.equal(flag(call.args, '--agent'), 'assistant');
+  assert.equal(flag(call.args, '--model'), 'sonnet', 'the routine\'s model');
+  assert.equal(flag(call.args, '--max-budget-usd'), '0.50', 'the routine\'s budget');
+  assert.equal(flag(call.args, '--permission-prompt-tool'), 'mcp__plugin_agenticos_agenticos__approve', 'the agent\'s allowlist and cards, not routines.tools');
+  assert.match(call.args[1], /From routine:brief \(ref rt_[0-9a-z]+\):\n\nWrite the morning brief\./);
+  assert.equal(call.env.from, 'routine:brief');
+  assert.deepEqual([st().lastExit, st().lastCostUsd, st().lastError], [0, 0.05, null]);
+  assert.match(fs.readFileSync(path.join(w.root, 'logs', 'routine-brief.log'), 'utf8'), /routine=brief kind=prompt agent=assistant trigger=scheduled exit=0 usd=0\.05\n[^]*hello/);
+  assert.equal(d.calls.length, 0, 'no claude -p of its own');
+
+  // On a Codex agent: its host runs it, and a Claude model the routine names is not one of Codex's, so the agent's is used
+  const c = agentRoutine(w, { slug: 'digest', agent: 'researcher', model: 'sonnet' });
+  assert.equal(await runRoutine('digest', { deps: c.d }), 0, c.d.err);
+  await c.h.settle();
+  const codex = w.log().pop();
+  assert.equal(codex.bin, 'codex');
+  assert.equal(codex.args.includes('sonnet'), false);
+  assert.match(codex.stdin, /From routine:digest \(ref rt_[0-9a-z]+\):\n\nWrite the morning brief\./);
+  const done = w.rows('researcher').pop();
+  assert.deepEqual([done.kind, done.slug, done.status, done.text], ['routine', 'digest', 'ok', 'hello']);
+  assert.equal(c.st('digest').lastExit, 0);
+});
+
+test('its spend is routine:<slug> and counts against routines.perDayUsd, not agents.perDayUsd', async () => {
+  const w = world({ cfg: { agents: { perDayUsd: 1 }, routines: { perDayUsd: 0.08 } } });
+  const ledger = [{ feature: 'agent:assistant', provider: 'claude', usd: 5 }]; // the agents' day is spent
+  const { h, d, st } = agentRoutine(w, {}, { ledger });
+  assert.equal(await runRoutine('brief', { deps: d }), 0, d.err);
+  await h.settle();
+  assert.deepEqual(ledger.slice(1).map((r) => [r.feature, r.provider, r.usd]), [['routine:brief', 'claude', 0.05]], 'ledgered as the routine, never agent:assistant');
+  assert.equal(await runRoutine('brief', { deps: d }), 0, d.err);
+  await h.settle();
+  assert.equal(ledger.length, 3);
+  // $0.10 of $0.08: plan skips before any turn starts
+  assert.equal(await runRoutine('brief', { deps: d }), 0);
+  assert.match(st().lastSkipReason, /^daily cap reached \(0\.10 of 0\.08 USD\)$/);
+  assert.equal(w.log().length, 2, 'no third turn');
+  assert.deepEqual(w.rows().filter((r) => r.kind === 'routine').map((r) => r.status), ['ok', 'ok']);
+  // The turn applies the routine cap too (a routine input that waited in the queue meanwhile): a cap card and its routine
+  // row, no host. A chat turn is still under agents.perDayUsd.
+  h.send('assistant', 'one more', { from: 'routine:brief', ref: 'rt_cap' });
+  await h.settle();
+  const [card, row] = w.rows().slice(-2);
+  assert.deepEqual([card.kind, card.type], ['card', 'cap']);
+  assert.match(card.body, /\$0\.10 of \$0\.08 today \(routines\.perDayUsd\)/);
+  assert.deepEqual([row.kind, row.ref, row.status], ['routine', 'rt_cap', 'failed']);
+  assert.match(row.text, /routines\.perDayUsd/);
+  h.send('assistant', 'are you there?');
+  await h.settle();
+  assert.match(w.rows().pop().body, /agents\.perDayUsd/);
+  assert.equal(w.log().length, 2, 'neither ran a host');
+});
+
+test('a card from a routine turn expires as a deny and the routine records failed', async () => {
+  const w = world();
+  Object.assign(w.env, { FAKE_MODE: 'approve', FAKE_APPROVE: require.resolve('../lib/agent-approve.js') });
+  const { h, d, st } = agentRoutine(w);
+  const run = runRoutine('brief', { deps: d });
+  const card = await waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the routine turn\'s card');
+  const req = JSON.parse(fs.readFileSync(path.join(w.ctl(), 'cards', `${card.card}.request.json`), 'utf8'));
+  assert.equal(req.from, 'routine:brief');
+  assert.equal(Date.parse(req.expiresAt) - Date.parse(req.started), 30 * 60 * 1000, 'an unattended turn\'s card: agents.cardTtlMin');
+  // Nobody answers it: the sweep a send or decide runs (or the tool's own clock) finds it expired.
+  assert.deepEqual(AA.expireCards(w.vault, 'assistant', { env: w.env, cfg: w.cfg, now: Date.parse(req.expiresAt) }), [card.card]);
+  assert.equal(await run, 1, d.err);
+  await h.settle();
+  const rows = w.rows();
+  assert.deepEqual(rows.filter((r) => r.kind === 'decision').map((r) => [r.card, r.choice, r.by]), [[card.card, 'deny', 'expired']]);
+  assert.equal(rows.find((r) => r.kind === 'run' && r.phase === 'end').status, 'ok', 'the turn itself ended');
+  const r = rows.pop();
+  assert.deepEqual([r.kind, r.slug, r.status], ['routine', 'brief', 'failed']);
+  assert.match(r.text, /^Bash was denied: its approval card expired with no answer\. /);
+  assert.match(r.text, /The approval card for Bash expired after 30 min/, 'and the agent\'s reply');
+  assert.equal(st().lastExit, 1);
+  assert.match(st().lastError, /Bash was denied: its approval card expired/);
+});
+
+test('a routine whose worker dies mid-turn records the turn killed, never a hang', async () => {
+  const w = world();
+  const pidfile = path.join(w.root, 'fake.pid');
+  Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+  const { d, st } = agentRoutine(w);
+  d.turn = { env: w.env, dirs: w.dirs, pollMs: 20 }; // a real detached worker
+  const run = runRoutine('brief', { deps: d });
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the worker and its hanging host');
+  const host = Number(fs.readFileSync(pidfile, 'utf8'));
+  try {
+    process.kill(lock.pid, 'SIGKILL'); // its host lives on until the reaper the routine's wait runs kills it
+    assert.equal(await run, 1, d.err);
+  } finally { if (alive(host)) process.kill(host, 'SIGKILL'); }
+  assert.equal(alive(host), false, 'the reaper killed the orphaned host');
+  const rows = w.rows();
+  assert.equal(rows.find((r) => r.kind === 'run' && r.phase === 'end' && r.run === lock.run).status, 'killed');
+  assert.deepEqual(rows.filter((r) => r.kind === 'routine').map((r) => [r.status, r.run, r.text]), [['killed', lock.run, 'The agent\'s turn ended before it answered.']]);
+  assert.deepEqual([st().lastExit, st().lastError], [1, 'The agent\'s turn ended before it answered.']);
+});
+
+test('a routine that outlives its timeout records failed with the reason; its turn goes on and still posts its row', async () => {
+  const w = world();
+  const pidfile = path.join(w.root, 'fake.pid');
+  Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+  const { h, d, st } = agentRoutine(w, { timeoutSec: 1 });
+  assert.equal(await runRoutine('brief', { deps: d }), 124, d.err);
+  assert.match(st().lastError, /^timed out after 1s waiting for assistant's turn; the turn goes on, and its result lands in assistant's thread$/);
+  await waitFor(() => fs.existsSync(pidfile) && (AT.lockInfo(w.ctl()) || {}).child, 'the fake to start');
+  assert.equal(AT.lockInfo(w.ctl()).alive, true, 'the turn is not stopped');
+  assert.equal(w.rows().some((r) => r.kind === 'routine'), false);
+  h.send('assistant', 'the next brief', { from: 'routine:brief', ref: 'rt_queued' }); // waits behind it
+  await AR.stopAgent(w.vault, 'assistant', { env: w.env });
+  await h.settle();
+  assert.deepEqual(w.rows().filter((r) => r.kind === 'routine').map((r) => [r.ref === 'rt_queued', r.status, r.text]), [
+    [true, 'stopped', 'The user stopped this agent before it answered.'], // the dropped one, first: stop drops the queue first
+    [false, 'stopped', 'The user stopped this agent before it answered.'],
+  ]);
+});

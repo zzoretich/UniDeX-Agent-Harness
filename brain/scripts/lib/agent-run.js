@@ -25,7 +25,8 @@
  *     a turn). deniedFor(id) is the --disallowedTools list: the chat folder's thread.jsonl, which only the runtime writes,
  *     and for any other agent agent_ask and agent_read, denied outright rather than sent to a card.
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
- *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops }. Under
+ *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops, model,
+ *     budget }; model and budget only on a routine input (run-routine: the routine's own, for its turn: §4.5). Under
  *     the state lock: reap a dead worker's lock, append the row, queue the input, and start a worker only when no live one
  *     holds the lock, none is starting (state.spawning, set here, cleared by the worker, by a spawn that failed or by a
  *     worker that broke before it took an input; ignored after STALE_LOCK_MS, or when stamped in the future) and the
@@ -35,26 +36,28 @@
  *     answered (agent-approve.js expireCards), answered cards past a week are pruned (pruneCards), and a `user` input
  *     denies every open card (D28, moveOn: the user moved on), so its decision rows come before the new message.
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
- *     Each turn: the daily cap (agents.perDayUsd over agent:* rows), the host (a disabled or missing one, or a saved
- *     session of the other host, is a `cap` card and no spawn), then the host with headlessEnv plus AOS_AGENT_ID,
- *     AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and AOS_AGENT_HOST
- *     (the turn's host: approve answers only claude, agent-tools.js), and for Claude
+ *     Each turn: the daily cap (agents.perDayUsd over agent:* rows; a routine input's, routines.perDayUsd over routine:*
+ *     rows), the host (a disabled or missing one, or a saved session of the other host, is a `cap` card and no spawn; a
+ *     routine input's model when it is one of that host's, and its budget), then the host with headlessEnv plus
+ *     AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and
+ *     AOS_AGENT_HOST (the turn's host: approve answers only claude, agent-tools.js), and for Claude
  *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h) and
  *     CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 (every Bash call starts at the vault root, where no agent writes, so an
  *     exact Always rule never runs a file the agent wrote by its bare name, agent-approve.js). A row that cannot be
  *     written (a thread.jsonl swapped for a symlink) stops the host and fails the run; runs.jsonl, outside the vault,
  *     still records it. Rows: `run` start, `text`, `step` (a tool call or a Codex patch),
  *     one `codex-blocked` card when Codex's automatic review declined an action (D12), `run` end; the ledger row
- *     agent:<id> from the host's cost; a runs.jsonl row. Every Codex turn runs between duty-guard's snapshot and check, as a
- *     duty does (its own snapshot, agents-chat-<id>): its sandbox holds its working folders (the Chief of Staff's, all of
- *     persona/), and a persona/<name>/ one holds instruction files instruction-guard may not see a shell write; a restored
- *     trust file fails the run with a `cap` card. The check runs however the turn ends (a finally), and the snapshot is
- *     the worker's: one a killed worker leaves is checked by the reaper. The host leads its own process group, and once it
- *     has closed, however the turn ended, the worker empties that group before the check and before it lets the lock go
- *     (SIGTERM, a wait of at most KILL_WAIT_MS, SIGKILL, the same wait), so a command the host left running cannot write
- *     after the check; one still there after that gets a `cap` card, and the check runs anyway. The snapshot records the
- *     host when it starts (duty-guard hostStarted), and a Codex turn whose snapshot cannot (the guard lock, a failed write,
- *     a start ps cannot read) has its host's group killed at once and fails with a `cap` card.
+ *     agent:<id> (a routine input's routine:<slug>) from the host's cost; a runs.jsonl row. Every Codex turn runs
+ *     between duty-guard's snapshot and check, as a duty does (its own snapshot, agents-chat-<id>): its sandbox holds
+ *     its working folders (the Chief of Staff's, all of persona/), and a persona/<name>/ one holds instruction files
+ *     instruction-guard may not see a shell write; a restored trust file fails the run with a `cap` card. The check
+ *     runs however the turn ends (a finally), and the snapshot is the worker's: one a killed worker leaves is checked
+ *     by the reaper. The host leads its own process group, and once it has closed, however the turn ended, the worker
+ *     empties that group before the check and before it lets the lock go (SIGTERM, a wait of at most KILL_WAIT_MS,
+ *     SIGKILL, the same wait), so a command the host left running cannot write after the check; one still there after
+ *     that gets a `cap` card, and the check runs anyway. The snapshot records the host when it starts (duty-guard
+ *     hostStarted), and a Codex turn whose snapshot cannot (the guard lock, a failed write, a start ps cannot read) has
+ *     its host's group killed at once and fails with a `cap` card.
  *     A handoff (an input from agent:<asker> with a ref, not itself an answer) owes an answer (D8): when its turn ends,
  *     however it ends, an `answer` row { ref, from: agent:<id>, text: the turn's final text or why it failed, status, via }
  *     goes in this thread and the asker's. When agent_ask stopped waiting first (it marked the ref late in the asker's
@@ -67,7 +70,11 @@
  *     SIGTERM, a SIGHUP, a host that crashed: the run row says `killed`, `ended by <signal>`). Only a turn the user's
  *     `stop` ends answers `stopped`, and so does every queued handoff `stop` drops ("The user stopped this agent before
  *     it answered."). The receiver's row goes in under its state lock; the asker's, and any report-back, after it is
- *     released. A failure the worker cannot put in a row (an answer it could not deliver, a crash at startup, an uncaught
+ *     released. A routine's input (from routine:<slug>, with a ref) owes its thread a `routine` row the same way (§4.5):
+ *     { slug, ref, run, status, text: the turn's final text or why it failed }, once, however the turn ends (a reaped run's
+ *     `killed`, a stopped or dropped one's `stopped`); a turn that ended ok with an approval card no one answered (expired,
+ *     or passed over by a new message) failed, its text naming the call. run-routine waits for that row (routineIn).
+ *     A failure the worker cannot put in a row (an answer it could not deliver, a crash at startup, an uncaught
  *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
  *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped, finishing }>: drops the
  *     queue (each dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards
@@ -99,7 +106,8 @@
  *     agent_ask calls it for the receiver at each look (agent-ask.js), so a receiver whose worker died answers `killed`,
  *     and a handoff queued behind it runs, while the asker waits.
  *   answerIn(thread, ref, id)  →  agent `id`'s `answer` row to handoff `ref` in the thread's tail, or null (a row with
- *     the ref from anyone else is not it); agent_ask looks for its answer with it.
+ *     the ref from anyone else is not it); agent_ask looks for its answer with it. routineIn(thread, ref, from) is the
+ *     same for a routine's row (from routine:<slug>).
  *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22).
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
@@ -156,6 +164,8 @@ const RESERVED_IDS = ['persona', 'duties', 'routines', 'skills', 'identity.md', 
 const NAME_MAX = 60;
 const FROM_RE = /^(user|agent:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}|routine:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80})$/;
 const REF_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+/** A routine input's own model (run-routine's), a model id as both hosts spell one. */
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const STATUS_RE = /^[a-z][a-z-]{0,30}$/;
 const NOTE_KINDS = ['routine', 'team'];
@@ -557,6 +567,9 @@ function reapIfDead(P, { now = Date.now(), notify, killWaitMs = KILL_WAIT_MS, en
       if (!have) info.owed = [{ input, row: AT.appendRow(P.thread, answerRow(id, input, ENDED)) }];
       else if (P.vault && !delivered(P.vault, id, input)) info.owed = [{ input, row: have }];
     } catch { /* the thread cannot take the row: agent_ask times out */ }
+  } else if (owesRoutine(input)) {
+    // So is a routine's row, which its run-routine waits for.
+    try { if (!routineIn(P.thread, input.ref, input.from)) AT.appendRow(P.thread, routineRow(input, ENDED, info.run)); } catch { /* run-routine times out */ }
   }
   AT.releaseLock(P.ctl);
   return info;
@@ -642,6 +655,11 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   if (given(input.hops) && !(Number.isInteger(input.hops) && input.hops >= 0)) throw new T.UsageError(`bad hops: ${input.hops}`);
   const hops = relay ? (given(input.hops) ? input.hops : (Number(env.AOS_AGENT_HOPS) || 0) + 1) : 0;
   const extra = { ...(given(input.via) ? { via: input.via } : {}), ...(given(input.status) ? { status: String(input.status) } : {}) };
+  // A routine's own model and budget (run-routine: the routine file's) ride in the queue to its turn, never on the row.
+  const routine = from.startsWith('routine:');
+  if (given(input.model) && !(routine && typeof input.model === 'string' && MODEL_RE.test(input.model))) throw new T.UsageError(`bad model: ${input.model} (only a routine input carries one)`);
+  if (given(input.budget) && !(routine && money(input.budget, null) !== null)) throw new T.UsageError(`bad budget: ${input.budget} (only a routine input carries one)`);
+  const own = { ...(given(input.model) ? { model: input.model } : {}), ...(given(input.budget) ? { budget: input.budget } : {}) };
   const why = missingAgent(vault, id, dirs || dirsFor(env, cfg || defaultConfig()));
   if (why) throw new T.Refusal(why);
   const P = pathsFor(vault, id, env);
@@ -660,7 +678,7 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
     AA.pruneCards(id, { env });
     if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
     row = AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}), ...extra });
-    s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ts: row.ts });
+    s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ...own, ts: row.ts });
     held = liveHold(s);
     started = !held && !starting(s) && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: marker };
@@ -717,6 +735,41 @@ function delivered(vault, id, input) {
 function answerRow(id, input, outcome) {
   const text = String(outcome.text || '').trim() ? String(outcome.text) : '(the turn ended with no reply)';
   return { kind: 'answer', from: `agent:${id}`, ref: input.ref, text, status: outcome.status, ...(input.via ? { via: input.via } : {}) };
+}
+
+/** Whether a turn's input is a routine's run that owes its thread a `routine` row (spec §4.5): from routine:<slug>, with
+ *  the ref run-routine waits on. */
+function owesRoutine(input) {
+  return !!input && !!input.ref && typeof input.from === 'string' && input.from.startsWith('routine:');
+}
+
+/** The approval cards of turn `run` that closed with no answer from the user (expired, or passed over by a new message,
+ *  D28), from the decision rows in the thread's tail: [{ tool, by }]. */
+function unanswered(thread, run) {
+  try {
+    return AT.readRows(thread, { last: REAP_SCAN_ROWS }).rows
+      .filter((r) => r.kind === 'decision' && r.run === run && (r.by === 'expired' || r.by === 'moved-on'))
+      .map((r) => ({ tool: r.tool || 'a call', by: r.by }));
+  } catch { return []; }
+}
+
+/** The `routine` row a routine's turn owes (its result: { slug, ref, run, status, text }), from an outcome { status, text }.
+ *  A turn that ended ok with a card no one answered (`missed`, unanswered's) failed: the call it needed was denied, which
+ *  its text says before the agent's reply. */
+function routineRow(input, outcome, run, missed = []) {
+  let status = outcome.status;
+  let text = String(outcome.text || '').trim() ? String(outcome.text) : '(the turn ended with no reply)';
+  if (status === 'ok' && missed.length) {
+    status = 'failed';
+    const why = missed.map((m) => `${m.tool} was denied: its approval card ${m.by === 'expired' ? 'expired with no answer' : 'was passed over by a new message'}.`);
+    text = `${why.join(' ')} ${text}`;
+  }
+  return { kind: 'routine', from: input.from, slug: input.from.slice('routine:'.length), ref: input.ref, run: run || null, status, text };
+}
+
+/** The `routine` row to ref `ref` from `from` (routine:<slug>) in the thread's tail, or null: what run-routine waits for. */
+function routineIn(thread, ref, from) {
+  return AT.readRows(thread, { last: REAP_SCAN_ROWS }).rows.find((r) => r.kind === 'routine' && r.ref === ref && r.from === from) || null;
 }
 
 /** A `worker-error` row in the control folder's runs.jsonl: a failure no thread row records (the thread may be what
@@ -811,6 +864,17 @@ function recordSpend(row, deps) {
 function spentToday(deps) {
   try { return Number((deps.spentToday || require('../sdk/lib/spend-ledger.js').agentSpendToday)()) || 0; } catch { return 0; }
 }
+function routineSpent(deps) {
+  try { return Number((deps.routineSpendToday || require('../sdk/lib/spend-ledger.js').routineSpendToday)()) || 0; } catch { return 0; }
+}
+
+/** A routine input's own model (run-routine: the routine file's) when it is a model of the turn's host (a Codex model on
+ *  Codex, any other on Claude Code: resolveAgent's rule for a seat's), else the agent's. */
+function withOwnModel(who, input) {
+  const m = input.model;
+  if (!who.host || typeof m !== 'string' || !m || (who.host === 'codex') !== require('./settings-schema.js').CODEX_MODELS.includes(m)) return who;
+  return { ...who, model: m };
+}
 
 /** duty-guard around agent `id`'s Codex turn, as run-duty.sh does around a duty: snapshot() → { check() → result,
  *  host(pid, start) }. The snapshot is this worker's (its owner), so if the worker dies before check(), the reaper checks
@@ -857,12 +921,24 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   /** A turn that does not run: a cap card saying why, and the same words as its outcome. */
   const capped = (title, body) => { card('cap', title, body); return { status: 'failed', text: `${title}: ${body}` }; };
 
-  const perDay = money(agents.perDayUsd, 10);
-  const spent = spentToday(deps);
-  if (spent >= perDay) {
-    return capped('Today\'s agent budget is spent', `Agent turns have spent $${spent.toFixed(2)} of $${perDay} today (agents.perDayUsd), so ${label} did not take this message. Raise the cap or send it again tomorrow.`);
+  // A routine's turn is the routine's spend (§4.2): routine:<slug> rows under routines.perDayUsd, which run-routine checked
+  // before it sent it, checked again for one that waited in the queue. Any other turn: agent:<id> rows, agents.perDayUsd.
+  const routine = String(input.from || '').startsWith('routine:');
+  const feature = routine ? input.from : `agent:${id}`;
+  if (routine) {
+    const perDay = money(((cfg && cfg.routines) || {}).perDayUsd, 6);
+    const spent = routineSpent(deps);
+    if (spent >= perDay) {
+      return capped('Today\'s routine budget is spent', `Prompt routines have spent $${spent.toFixed(2)} of $${perDay} today (routines.perDayUsd), so ${label} did not run ${input.from}. Raise the cap or let it run tomorrow.`);
+    }
+  } else {
+    const perDay = money(agents.perDayUsd, 10);
+    const spent = spentToday(deps);
+    if (spent >= perDay) {
+      return capped('Today\'s agent budget is spent', `Agent turns have spent $${spent.toFixed(2)} of $${perDay} today (agents.perDayUsd), so ${label} did not take this message. Raise the cap or send it again tomorrow.`);
+    }
   }
-  const who = await resolveAgent(vault, id, { cfg, env, dirs, deps });
+  const who = withOwnModel(await resolveAgent(vault, id, { cfg, env, dirs, deps }), input);
   if (!who.host) return capped(`${label} cannot run`, who.reason);
   const saved = AT.readState(P.ctl).sessions[DIRECT];
   const savedHost = saved && H.HOSTS.includes(saved.host) ? saved.host : null;
@@ -884,7 +960,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     else if (!claude && !session) system = require('./team-run.js').agentBody(id, dirs, 'codex'); // codex exec has no agent flag
     built = H.agentArgs(who.host, {
       agent: who.agent, persona: who.persona, system, prompt: promptFor(input), context, session, newSession, model: who.model, effort: who.effort,
-      budget: claude ? money(agents.perTurnUsd, 1) : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
+      budget: claude ? money(input.budget, money(agents.perTurnUsd, 1)) : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
       disallowed: claude ? deniedFor(id) : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
     });
   } catch (e) {
@@ -1003,7 +1079,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     card('codex-blocked', 'Codex stopped at an action that needs you', `Codex's automatic review declined: ${seen.declined.join('; ')}. Continue in Code${sid ? ` (codex resume ${sid})` : ''} to run it with your approval.`, sid ? { session: sid } : {});
   }
   if (usd !== null) {
-    recordSpend({ feature: `agent:${id}`, provider: who.host, model: who.model || null, usd, inputTokens: usage.in === undefined ? null : usage.in, outputTokens: usage.out === undefined ? null : usage.out, ms }, deps);
+    recordSpend({ feature, provider: who.host, model: who.model || null, usd, inputTokens: usage.in === undefined ? null : usage.in, outputTokens: usage.out === undefined ? null : usage.out, ms }, deps);
   }
   say({ kind: 'run', phase: 'end', run, host: who.host, model: who.model, session: seen.session, usd, status, error, ms });
   T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), {
@@ -1059,10 +1135,14 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
           }
         }
       }
-      // Under the lock still, so the answer follows this turn's end row (D8, D25).
+      // Under the lock still, so the answer (or a routine's row) follows this turn's end row (D8, D25, §4.5).
       if (owesAnswer(input)) {
         try { answerHandoff(vault, id, input, outcome || { status: 'failed', text: null }, { env, deps }); } catch (e) {
           workerError(P.ctl, id, `the answer to ${input.ref} was not delivered: ${e.message}`, run); // agent_ask times out
+        }
+      } else if (owesRoutine(input)) {
+        try { AT.appendRow(P.thread, routineRow(input, outcome || { status: 'failed', text: null }, run, unanswered(P.thread, run))); } catch (e) {
+          workerError(P.ctl, id, `the result of ${input.from} was not written: ${e.message}`, run); // run-routine times out
         }
       }
     } finally {
@@ -1087,6 +1167,7 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   AT.updateState(P.ctl, (s) => {
     dropped = s.queue.length;
     for (const q of s.queue) {
+      if (owesRoutine(q)) { try { AT.appendRow(P.thread, routineRow(q, STOPPED, null)); } catch { /* run-routine times out */ } }
       if (!owesAnswer(q)) continue;
       try { owed.push({ input: q, row: AT.appendRow(P.thread, answerRow(id, q, STOPPED)) }); } catch { /* the thread cannot take it */ }
     }
@@ -1161,7 +1242,7 @@ function listThreads(vault, { env = process.env } = {}) {
 }
 
 module.exports = {
-  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, noteRow, listThreads,
+  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, routineIn, noteRow, listThreads,
   nativeHosts, workerFailed,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,
