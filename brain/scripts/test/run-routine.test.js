@@ -704,13 +704,14 @@ test('its spend is routine:<slug> and counts against routines.perDayUsd, not age
 // 30 min); the card's life shortened through agents.cardTtlMin (its least, 1 min): it expires on its own clock.
 test('a card from a routine turn expires as a deny and the routine records failed', async () => {
   const w = world({ cfg: { agents: { cardTtlMin: 1, askTimeoutSec: 30 } } });
-  Object.assign(w.env, { FAKE_MODE: 'approve', FAKE_APPROVE: require.resolve('../lib/agent-approve.js') });
+  // the card's lifetime is a test's 1.5 s (agents.cardTtlMin's minimum is a minute): it still expires on its own clock
+  Object.assign(w.env, { FAKE_MODE: 'approve', FAKE_APPROVE: require.resolve('../lib/agent-approve.js'), FAKE_CARD_TTL_MS: '1500' });
   const { h, d, st } = agentRoutine(w);
   const run = runRoutine('brief', { deps: d });
   const card = await waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the routine turn\'s card');
   const req = JSON.parse(fs.readFileSync(path.join(w.ctl(), 'cards', `${card.card}.request.json`), 'utf8'));
   assert.equal(req.from, 'routine:brief');
-  assert.equal(Date.parse(req.expiresAt) - Date.parse(req.started), 60 * 1000, 'an unattended turn\'s card: agents.cardTtlMin');
+  assert.equal(Date.parse(req.expiresAt) - Date.parse(req.started), 1500, 'an unattended turn\'s lifetime, never a user-started turn\'s 24 h');
   assert.equal(await run, 1, d.err); // nobody answers it
   await h.settle();
   const rows = w.rows();
@@ -719,7 +720,7 @@ test('a card from a routine turn expires as a deny and the routine records faile
   const r = rows.pop();
   assert.deepEqual([r.kind, r.slug, r.status], ['routine', 'brief', 'failed']);
   assert.match(r.text, /^Bash was denied: its approval card expired with no answer\. /);
-  assert.match(r.text, /The approval card for Bash expired after 1 min/, 'and the agent\'s reply');
+  assert.match(r.text, /The approval card for Bash expired after \d+ min with no answer/, 'and the agent\'s reply');
   assert.equal(st().lastExit, 1, 'failed, not timed out (124)');
   assert.match(st().lastError, /^Bash was denied: its approval card expired with no answer\. /);
   assert.match(fs.readFileSync(path.join(w.root, 'logs', 'routine-brief.log'), 'utf8'), /exit=1 usd=0\.05\n[^]*Bash was denied/);

@@ -20,11 +20,13 @@
  *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on|stopped, at }. Whoever creates it
  *                        first decides the card, so it is answered once; a waiting tool allows only `by: user` allow/always.
  *
- *   requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env, now, pollMs, cfg })
+ *   requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env, now, pollMs, cfg, cardTtlMs })
  *     → Promise<{ behavior: 'allow', updatedInput } | { behavior: 'deny', message }>, Claude Code's prompt-tool answer.
  *     `from` is the turn's input (AOS_AGENT_FROM): a user-started turn's card lives 24 h, any other's (a routine's, a
  *     handoff's, or one that does not say) agents.cardTtlMin minutes (D28). `now` is the clock (a function, or ms),
- *     `started` the card's start (now by default). On expiry it answers the card itself and appends a decision row. The
+ *     `started` the card's start (now by default); `cardTtlMs`, a test's, replaces agents.cardTtlMin's lifetime for a card
+ *     that is not a user-started turn's (the approve tool never passes it). On expiry it answers the card itself and
+ *     appends a decision row. The
  *     card's body is the whole call as shown (shown(): runs of spaces and tabs collapsed, each line break shown as ⏎,
  *     invisible characters dropped, invisible.js); a call whose shown body passes BODY_MAX is denied with no card, as
  *     too long to review. A Bash call's description (the model's words) goes in the row's `detail`, shown the same way
@@ -275,9 +277,11 @@ function closeCard(vault, id, dir, req, by, t) {
   return true;
 }
 
-/** D28: how long a card lives. A user-started turn's 24 h; any other's agents.cardTtlMin minutes (1-1440, else 30). */
-function cardTtlMs(from, cfg) {
+/** D28: how long a card lives. A user-started turn's 24 h; any other's agents.cardTtlMin minutes (1-1440, else 30), or
+ *  `unattendedMs` when a test gives one (requestApproval's cardTtlMs: a card that expires in seconds, on its own clock). */
+function cardTtlMs(from, cfg, unattendedMs) {
   if (from === 'user') return USER_TTL_MS;
+  if (typeof unattendedMs === 'number' && Number.isFinite(unattendedMs) && unattendedMs > 0) return unattendedMs;
   const m = cfg && cfg.agents && cfg.agents.cardTtlMin;
   return (Number.isInteger(m) && m >= 1 && m <= 1440 ? m : DEFAULT_TTL_MIN) * 60 * 1000;
 }
@@ -504,7 +508,7 @@ function answerFor(a, req, input) {
 }
 
 /** See the module comment. Throws only on a bad agent id. */
-async function requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env = process.env, now = Date.now, pollMs = 500, cfg } = {}) {
+async function requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env = process.env, now = Date.now, pollMs = 500, cfg, cardTtlMs: unattendedMs } = {}) {
   checkId(id);
   const tool = typeof toolName === 'string' ? toolName.trim() : '';
   if (!tool || tool.length > 200) return deny('approve needs the tool_name of the call to approve');
@@ -516,7 +520,7 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   const detail = said ? (said.length > DETAIL_MAX ? `${said.slice(0, DETAIL_MAX - 1)}…` : said) : null;
   const turnFrom = typeof from === 'string' && AR.FROM_RE.test(from) ? from : null;
   const t0 = toMs(started, clock(now));
-  const expiresAt = t0 + cardTtlMs(turnFrom, cfg || defaultConfig());
+  const expiresAt = t0 + cardTtlMs(turnFrom, cfg || defaultConfig(), unattendedMs);
   const card = AR.newCardId();
   const made = ruleFor(tool, inp, vault);
   const rule = made && !ruleRefusal(made, { vault, id, env }) ? made : null; // the exact rule Always keeps, or none
