@@ -1,0 +1,139 @@
+// agentChats.ts — every chat's tail, read once per change and shared (spec 2026-11-29-agents-chat §4.7, D17): the rail's
+// Agents badge counts the open cards in each tail whichever tab is shown, and the Agents tab draws the list and the chat
+// from the same rows. WorkbenchView owns the one store and reads it when a chat file changes; the tab only listens, so a
+// row a turn streams is read once, and a hidden tab reads nothing. A chat is read backwards for its last rows the first
+// time (tailThread), then from where that read stopped with a CacheTail, so a new row costs the bytes it adds; a file
+// that shrank (rewritten) is read backwards again. Pure over an injected HostFs.
+import * as path from "path";
+import type { HostFs } from "../host";
+import { CacheTail } from "./codeChat";
+import { AGENTS_DIR, AGENT_ID_RE, CHAT_WINDOW, THREAD_FILE, ThreadRow, rowFrom, tailThread, threadPath } from "./agentThreads";
+
+/** What a vault event on `p` asks of the chats: every chat (the agents folder itself), one agent's (its folder or its
+ *  thread file), or nothing (any other file in an agent's folder, or outside them). */
+export function threadOf(p: string): "all" | { id: string } | null {
+  if (p === AGENTS_DIR || p === `${AGENTS_DIR}/`) return "all";
+  if (!p.startsWith(`${AGENTS_DIR}/`)) return null;
+  const rest = p.slice(AGENTS_DIR.length + 1).split("/");
+  const id = rest[0];
+  if (!AGENT_ID_RE.test(id)) return null;
+  if (rest.length === 1 || (rest.length === 2 && rest[1] === THREAD_FILE)) return { id };
+  return null;
+}
+
+interface Tail { rows: ThreadRow[]; more: boolean; keep: number; tail: CacheTail }
+
+export class ChatTails {
+  private tails = new Map<string, Tail>();
+  private listeners = new Set<() => void>();
+  private root: string | null = null;
+
+  constructor(private readonly hfs: HostFs, private readonly vaultRoot: () => string, private readonly window = CHAT_WINDOW) {}
+
+  /**
+   * Reads what changed and tells every listener once: with `paths` (vault-relative, from vault events), only the chats
+   * they name; with none, every chat folder (new ones read, gone ones dropped). A chat already read costs one stat when
+   * nothing was added.
+   */
+  read(paths?: readonly string[] | null): void {
+    const root = this.vaultRoot();
+    if (root !== this.root) { this.root = root; this.tails.clear(); paths = null; }
+    const ids = paths ? this.named(paths) : "all";
+    if (ids === "all") {
+      const now = new Set(this.folders(root));
+      for (const id of [...this.tails.keys()]) if (!now.has(id)) this.tails.delete(id);
+      for (const id of now) this.update(root, id);
+    } else {
+      for (const id of ids) this.update(root, id);
+    }
+    this.tell();
+  }
+
+  /** A chat's rows as last read, oldest first (at most its window). */
+  rows(id: string): readonly ThreadRow[] { return this.tails.get(id)?.rows ?? []; }
+  /** Whether rows came before the ones kept ("older"). */
+  more(id: string): boolean { return this.tails.get(id)?.more ?? false; }
+  /** Every chat's rows by agent id, in id order. */
+  all(): ReadonlyMap<string, readonly ThreadRow[]> {
+    return new Map([...this.tails.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, t]) => [id, t.rows]));
+  }
+
+  /** Older: keeps `by` more of a chat's rows, read backwards again, and tells the listeners. */
+  older(id: string, by = this.window): void {
+    const t = this.tails.get(id);
+    if (!t || !t.more || !this.root) return;
+    this.tails.set(id, this.load(this.root, id, t.keep + Math.max(1, by)));
+    this.tell();
+  }
+
+  /** Reads further back in a chat until a row `match` names is in (a handoff opened at its ref), or nothing is left;
+   *  true when it is in. Tells the listeners when it read. */
+  reveal(id: string, match: (r: ThreadRow) => boolean): boolean {
+    let t = this.tails.get(id);
+    if (!t || !this.root) return false;
+    let grew = false;
+    while (!t.rows.some(match) && t.more) {
+      t = this.load(this.root, id, t.keep * 2);
+      this.tails.set(id, t);
+      grew = true;
+    }
+    if (grew) this.tell();
+    return t.rows.some(match);
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+
+  private tell(): void { for (const fn of [...this.listeners]) fn(); }
+
+  /** The agent ids a batch of vault paths names, or "all". */
+  private named(paths: readonly string[]): string[] | "all" {
+    const out = new Set<string>();
+    for (const p of paths) {
+      const t = threadOf(p);
+      if (t === "all") return "all";
+      if (t) out.add(t.id);
+    }
+    return [...out];
+  }
+
+  private folders(root: string): string[] {
+    try {
+      return this.hfs.readdirSync(path.join(root, AGENTS_DIR), { withFileTypes: true }).filter((e) => e.isDirectory() && AGENT_ID_RE.test(e.name)).map((e) => e.name);
+    } catch { return []; }
+  }
+
+  private folderThere(root: string, id: string): boolean {
+    try { return this.hfs.statSync(path.join(root, AGENTS_DIR, id)).isDirectory(); } catch { return false; }
+  }
+
+  /** New rows of a chat already read, or its tail when it is new or its file shrank; a folder with no chat file yet reads
+   *  empty, and one that is gone leaves. */
+  private update(root: string, id: string): void {
+    let there = true;
+    try { this.hfs.statSync(path.join(root, threadPath(id))); } catch { there = false; }
+    if (!there) {
+      if (this.folderThere(root, id)) this.tails.set(id, this.load(root, id, this.tails.get(id)?.keep ?? this.window));
+      else this.tails.delete(id);
+      return;
+    }
+    const t = this.tails.get(id);
+    if (!t) { this.tails.set(id, this.load(root, id, this.window)); return; }
+    let added: unknown[];
+    try { added = t.tail.read(); } catch { return; }
+    if (t.tail.truncated) { this.tails.set(id, this.load(root, id, t.keep)); return; }
+    if (!added.length) return;
+    for (const e of added) { const r = rowFrom(e); if (r) t.rows.push(r); }
+    if (t.rows.length > t.keep) { t.rows = t.rows.slice(-t.keep); t.more = true; }
+  }
+
+  /** A chat's last `keep` rows, read backwards, and a CacheTail from just past its last complete line. */
+  private load(root: string, id: string, keep: number): Tail {
+    const file = path.join(root, threadPath(id));
+    let tail = { rows: [] as ThreadRow[], more: false, end: 0 };
+    try { tail = tailThread(this.hfs, file, keep, { complete: true }); } catch { /* unreadable now: empty until it reads */ }
+    return { rows: tail.rows, more: tail.more, keep, tail: new CacheTail(this.hfs, file, tail.end) };
+  }
+}

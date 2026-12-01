@@ -515,6 +515,8 @@ export const SURFACES: readonly Surface[] = [
       { script: "agent.js", args: argv("decide", AGENT, CARD, "always", "--rule", RULE) },
       // An instructions card's Allow names the SHA-256 of the text the page rendered: the runtime refuses it unless that is
       // the text the request holds, since an agent can rewrite the row the page shows.
+      // The page waits up to agentWriter DECIDE_TIMEOUT_MS (10 min) for any decide: a routine card's Create runs aos routines
+      // sync inside it (launchctl or crontab, no limit of their own), and main sets no limit on a spawn.
       { script: "agent.js", args: argv("decide", AGENT, CARD, "allow", "--expect", HEX64) },
       { script: "agent.js", args: argv("set", AGENT, "--workdirs", REL_LIST) },
       { script: "agent.js", args: argv("stop", AGENT) },

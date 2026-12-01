@@ -22,8 +22,10 @@ import { agentsBadge, badgeText, needsYouBadge, proposalBadge, todoBadge, touche
 import { statusInput } from "../data/termGroups";
 import { listen } from "../data/listen";
 import { TODO_PATH, localDay } from "../data/todos";
-import { readTeams, diskAdapter } from "../data/teams";
-import { CHAT_WINDOW, readThread, threadIds, touchesThreads } from "../data/agentThreads";
+import { readTeams, diskAdapter, type Team } from "../data/teams";
+import { touchesThreads } from "../data/agentThreads";
+import { ChatTails } from "../data/agentChats";
+import { fs as hostFs } from "../host";
 import { TRAIL_PATH } from "../data/promoteTrail";
 import { pendingReview, readTrailRows, touchesBrain, trailSince, type BrainMode, type ReviewQueue } from "../data/brainModel";
 import { readAgenticosJson, sessionHosts } from "../data/aosConfig";
@@ -144,6 +146,15 @@ export class WorkbenchView extends ItemView {
   private agentsBadgeTimer: number | null = null;
   private agentsReads = 0;
   private agentsShown = 0;
+  /** The teams' boards as the Agents badge last read them: a chat's write recounts with these (they did not change). */
+  private agentsTeams: { root: string; teams: Team[] } | null = null;
+  /** The chat files vault events named since the Agents badge last counted. */
+  private agentsPaths = new Set<string>();
+  /**
+   * Every chat's tail (agents-chat D17), read once per chat write and shared: the Agents badge counts its open cards
+   * whichever tab is shown, and the Agents tab draws from the same rows and only listens (a hidden tab draws nothing).
+   */
+  readonly agentChats = new ChatTails(hostFs, () => this.plugin.vaultRoot());
   private tabs: Partial<Record<string, WorkbenchTab>> = {};
   private activeTab = "pulse";
   private unwatchTheme: (() => void) | null = null;
@@ -235,7 +246,11 @@ export class WorkbenchView extends ItemView {
         this.brainEpoch++;
       }
       if (hit(f.path) || (oldPath !== undefined && hit(oldPath))) this.scheduleBadges();
-      else if (touchesThreads(f.path) || (oldPath !== undefined && touchesThreads(oldPath))) this.scheduleAgentsBadge();
+      else if (touchesThreads(f.path) || (oldPath !== undefined && touchesThreads(oldPath))) {
+        this.agentsPaths.add(f.path);
+        if (oldPath !== undefined) this.agentsPaths.add(oldPath);
+        this.scheduleAgentsBadge();
+      }
     };
     this.registerEvent(this.app.vault.on("create", (f) => onPath(f)));
     this.registerEvent(this.app.vault.on("modify", (f) => onPath(f)));
@@ -325,9 +340,15 @@ export class WorkbenchView extends ItemView {
     this.badgeTimer = window.setTimeout(() => { this.badgeTimer = null; void this.refreshBadges(); }, 250);
   }
 
+  /** A chat's write: the chats it named are read once (ChatTails, which tells the Agents tab) and the badge recounted. */
   private scheduleAgentsBadge(): void {
     if (this.agentsBadgeTimer !== null) window.clearTimeout(this.agentsBadgeTimer);
-    this.agentsBadgeTimer = window.setTimeout(() => { this.agentsBadgeTimer = null; void this.refreshAgentsBadge(); }, 250);
+    this.agentsBadgeTimer = window.setTimeout(() => {
+      this.agentsBadgeTimer = null;
+      const paths = [...this.agentsPaths];
+      this.agentsPaths.clear();
+      void this.refreshAgentsBadge(paths);
+    }, 250);
   }
 
   async refreshBadges(): Promise<void> {
@@ -441,14 +462,26 @@ export class WorkbenchView extends ItemView {
   }
 
   /** What waits on the user in Agents (spec 2026-11-29-agents-chat D17): the pending gates across every team (agent-teams
-   *  D12, read from boards only) plus the cards open in every chat (each thread's tail), in the vault `aos team` and
-   *  `aos agent` write: the plugin's vault root, which need not be the open Obsidian vault. */
-  private async refreshAgentsBadge(): Promise<void> {
+   *  D12, read from boards only) plus the cards open in every chat (each thread's tail, agentChats), in the vault
+   *  `aos team` and `aos agent` write: the plugin's vault root, which need not be the open Obsidian vault. With `paths`
+   *  (a chat's write), only those chats are read and the boards are kept as last read; with none, everything. */
+  private async refreshAgentsBadge(paths?: string[]): Promise<void> {
     const seq = this.nextAgentsRead();
     try {
-      const vault = this.plugin.vaultRoot();
-      const teams = await readTeams(diskAdapter(vault), { boardOnly: true });
-      this.setAgentsBadge(agentsBadge(teams, threadIds(vault).map((id) => readThread(vault, id, { last: CHAT_WINDOW }).rows)), seq);
+      const root = this.plugin.vaultRoot();
+      if (!paths || this.agentsTeams?.root !== root) this.agentsTeams = { root, teams: await readTeams(diskAdapter(root), { boardOnly: true }) };
+      this.agentChats.read(paths ?? null);
+      this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.all().values()), seq);
+    } catch { /* unreadable: no badge */ }
+  }
+
+  /** The Agents tab wrote through `aos agent`: the chats are read (one stat each for those unchanged) and the badge
+   *  recounted, without waiting for a vault event that may lag, or never come for a vault outside the open one. */
+  readAgentChats(): void {
+    const seq = this.nextAgentsRead();
+    try {
+      this.agentChats.read();
+      if (this.agentsTeams?.root === this.plugin.vaultRoot()) this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.all().values()), seq);
     } catch { /* unreadable: no badge */ }
   }
 

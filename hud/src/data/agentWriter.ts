@@ -15,14 +15,45 @@ import { shq } from "./teams";
 export const AGENT_CLI = "brain/scripts/agent.js";
 
 export interface AgentRunner {
-  run(args: string[]): Promise<AosResult>;
+  /** `o.timeoutMs`: how long to wait before the child is stopped, when not runAos's 60 s (decide's DECIDE_TIMEOUT_MS). */
+  run(args: string[], o?: { timeoutMs?: number }): Promise<AosResult>;
   json<T>(args: string[]): Promise<AosJsonResult<T>>;
 }
 
 /** Runs agent.js in the vault (or `o.cli`, for tests) with AOS_VAULT and AOS_CONFIG pinned, as runAos does. */
 export function agentRunner(o: AosRunOptions, spawnFn?: SpawnFn): AgentRunner {
   const opts = { ...o, cli: o.cli ?? path.join(o.vault, AGENT_CLI) };
-  return { run: (args) => runAos(args, opts, spawnFn), json: <T>(args: string[]) => runAosJson<T>(args, opts, spawnFn) };
+  return {
+    run: (args, ro) => runAos(args, ro?.timeoutMs ? { ...opts, timeoutMs: ro.timeoutMs } : opts, spawnFn),
+    json: <T>(args: string[]) => runAosJson<T>(args, opts, spawnFn),
+  };
+}
+
+/**
+ * How long a card's answer may take before the page stops waiting (and stops the child). A routine card's Create runs
+ * `aos routines new` and then a whole `aos routines sync` inside `decide` (lib/agent-approve.js decideRoutine), whose
+ * launchctl or crontab calls have no time limit of their own, and an instructions card's waits for duty-guard's lock
+ * (applyInstructions): runAos's 60 s could stop either half-way, after the card is answered. The app's main process sets
+ * no limit on a spawn, so this is the one that counts.
+ */
+export const DECIDE_TIMEOUT_MS = 10 * 60_000;
+
+/** The one line to show for a failed `aos agent` run: its own `agent: …` message (a refusal's reason), else why it did
+ *  not run; a vault whose runtime has no agent.js yet asks for aos upgrade. */
+export function agentFailure(r: AosResult): string {
+  if (r.timedOut) return "aos agent did not answer in time";
+  if (r.error) return `could not run aos agent: ${r.error}`;
+  if (/Cannot find module|MODULE_NOT_FOUND/.test(r.stderr)) return "This vault's runtime has no aos agent yet: run aos upgrade";
+  const lines = r.stderr.split("\n").map((l) => l.trim()).filter(Boolean);
+  const own = lines.find((l) => /^agent: /.test(l));
+  return (own ?? lines[0] ?? `aos agent exited ${r.code}`).replace(/^agent: (refused: )?/, "");
+}
+
+/** The lowercase hex SHA-256 of a card's body exactly as the row holds it and the card renders it: its UTF-8 bytes, no
+ *  trimming or normalising (Web Crypto). What an instructions or routine card's Allow names as --expect. */
+export async function bodyHash(body: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ── the surface's argument kinds (surfaces.ts AGENT, MSG, CARD, RULE, HEX64, NAME, WORKDIR) ──

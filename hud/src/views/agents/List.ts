@@ -51,6 +51,49 @@ export function findRow(m: ListModel, key: string): ListRow | null {
   return m.agents.find((r) => r.id === key) ?? m.teams.flatMap((t) => t.rows).find((r) => r.id === key) ?? null;
 }
 
+/** A team's fold and the fold of every team above it, the team's own first. */
+function teamFolds(m: ListModel, id: string): string[] {
+  const byId = new Map(m.teams.map((g) => [g.team.id, g.team]));
+  const out: string[] = [];
+  for (let t = byId.get(id); t && !out.includes(teamFold(t.id)); t = t.parent ? byId.get(t.parent) : undefined) out.push(teamFold(t.id));
+  return out;
+}
+
+/** What a link selects: the row's key (null keeps the one shown), the folds to open so it is in view, and a chip. */
+export interface LinkTarget { key: string | null; open: string[]; filter?: ListFilter }
+
+/** A team's row: the Chief of Staff for its own team (D30), else its lead's seat with its fold and those above it open
+ *  (D16: a team's work lives in its lead's chat and panel). */
+function teamTarget(m: ListModel, id: string): LinkTarget {
+  if (m.hero.team === id) return { key: PERSONA_ID, open: [] };
+  const g = m.teams.find((x) => x.team.id === id);
+  if (!g) return { key: null, open: [] };
+  return { key: g.rows.find((r) => r.lead)?.id ?? null, open: teamFolds(m, id) };
+}
+
+/**
+ * The row a link asks for (WorkbenchView.open's node and pane): "agent:<id>" that agent, its team's folds opened when it
+ * sits only in a folded team; "team:<id>" the team's lead (teamTarget); "needs" the Needs you chip and the agent that has
+ * waited longest; a tour step's pane by kind; a link that names nothing (a gate in the status bar) the agent that has
+ * waited longest on you (D17).
+ */
+export function linkTarget(m: ListModel, want: { node: string | null; pane: string | null }): LinkTarget {
+  const oldest = needsYou(m)[0];
+  const { node, pane } = want;
+  if (node?.startsWith("agent:")) {
+    const id = node.slice("agent:".length);
+    if (!findRow(m, id)) return { key: null, open: [] };
+    if (id === PERSONA_ID || m.agents.some((r) => r.id === id)) return { key: id, open: [] };
+    const g = m.teams.find((x) => x.rows.some((r) => r.id === id));
+    return { key: id, open: g ? teamFolds(m, g.team.id) : [] };
+  }
+  if (node?.startsWith("team:")) return teamTarget(m, node.slice("team:".length));
+  if (node === "needs" || pane === "needs") return { key: oldest ? rowKey(m, oldest) : null, open: [], filter: "needs" };
+  if (pane === "team") return m.teams[0] ? teamTarget(m, m.teams[0].team.id) : { key: PERSONA_ID, open: [] };
+  if (pane === "agent") return { key: m.agents[0]?.id ?? null, open: [] };
+  return { key: !node && !pane && oldest ? rowKey(m, oldest) : null, open: [] };
+}
+
 /** The agents whose turn runs now, each once, in list order. */
 function working(m: ListModel): ListRow[] {
   const seen = new Set<string>();

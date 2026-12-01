@@ -8,8 +8,9 @@
 // only readThread, threadIds and readPersona touch the filesystem.
 import * as path from "path";
 import { fs, utf8 } from "../host";
+import type { HostFs } from "../host";
 import { AgentRow, AgentHost, AgentsCache, isYours } from "./agents";
-import { Team, Member, gateCards, orderTeams } from "./teams";
+import { Team, Member, GateCard, gateCards, orderTeams } from "./teams";
 import { PERSONA_IDENTITY_PATH, personaName } from "./aosConfig";
 import { DONUT_COLORS } from "./donut";
 
@@ -46,8 +47,9 @@ export interface ThreadRow {
    *  schedule and agent; an instructions card's target; a codex-blocked card's session. */
   card?: string; type?: CardType; title?: string; body?: string; detail?: string; actions?: Choice[]; expiresAt?: string;
   rule?: string | null; target?: string; slug?: string; name?: string; schedule?: string; agent?: string;
-  /** decision: the card it answers (by card id), the choice, and who made it. */
-  choice?: Choice; by?: DecidedBy;
+  /** decision: the card it answers (by card id), the choice, and who made it; `note` says what did not go as asked (an
+   *  Always whose rule was not kept, a routine written but not scheduled). */
+  choice?: Choice; by?: DecidedBy; note?: string;
   /** run: its start or end, id, host, model and session; at its end the spend, status, error and duration. */
   phase?: "start" | "end"; run?: string | null; host?: string; model?: string; session?: string | null;
   usd?: number | null; error?: string | null; ms?: number | null;
@@ -56,7 +58,7 @@ export interface ThreadRow {
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const among = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === "string" && (list as readonly string[]).includes(v);
-const TEXT_FIELDS = ["text", "tool", "toolKind", "summary", "to", "task", "ref", "via", "status", "title", "body", "detail", "expiresAt", "target", "slug", "name", "schedule", "agent", "host", "model"] as const;
+const TEXT_FIELDS = ["text", "tool", "toolKind", "summary", "to", "task", "ref", "via", "status", "title", "body", "detail", "expiresAt", "target", "slug", "name", "schedule", "agent", "host", "model", "note"] as const;
 const NULLABLE_TEXT = ["filePath", "rule", "run", "session", "error"] as const;
 const NUMBERS = ["usd", "ms"] as const;
 
@@ -114,9 +116,43 @@ const BLOCK = 64 * 1024;
 const NL = 0x0a;
 const EMPTY = (): ParsedThread => ({ rows: [], torn: 0, skipped: 0 });
 
+/** A thread's last rows, and where that read stopped: `end` is the byte offset just past its last complete line (where a
+ *  CacheTail picks up what is appended next), `more` that rows came before the ones kept. */
+export interface ThreadTail extends ParsedThread { end: number; more: boolean }
+
 /**
- * A thread from the vault at `vaultRoot`; with `last`, only its last rows, read backwards from the end of the file in
- * blocks (the list's tail of a 50,000-row chat). Missing, unreadable or a bad id reads as empty.
+ * The last `last` rows of the thread file at `file`, read backwards from its end in blocks (the tail of a 50,000-row
+ * chat), through `hfs`. With `complete`, a last line with no newline yet (an append in flight, which the runtime ends
+ * with one) is left for the next read rather than parsed; without it, it is parsed and counted torn when it does not
+ * parse, as readThread always did. A missing file is an empty tail at 0; a read that fails throws.
+ */
+export function tailThread(hfs: HostFs, file: string, last: number, o: { complete?: boolean } = {}): ThreadTail {
+  let size: number;
+  try { size = hfs.statSync(file).size; } catch { return { ...EMPTY(), end: 0, more: false }; }
+  const want = Math.max(1, Math.floor(last));
+  let pos = size;
+  const chunks: Uint8Array[] = [];
+  let newlines = 0;
+  while (pos > 0 && newlines <= want) {
+    const len = Math.min(BLOCK, pos);
+    pos -= len;
+    const b = hfs.readBytesSync(file, pos, len);
+    for (let i = 0; i < b.length; i++) if (b[i] === NL) newlines++;
+    chunks.unshift(b);
+  }
+  const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.length; }
+  // Read from inside the file: its first piece is the end of a line, cut on the byte before any character is decoded.
+  const start = pos > 0 ? bytes.indexOf(NL) + 1 : 0;
+  const stop = bytes.lastIndexOf(NL) + 1;
+  const p = parseThread(utf8(bytes.subarray(start, o.complete ? Math.max(start, stop) : bytes.length)));
+  return { ...p, rows: p.rows.slice(-want), end: pos + Math.max(start, stop), more: pos > 0 || p.rows.length > want };
+}
+
+/**
+ * A thread from the vault at `vaultRoot`; with `last`, only its last rows (tailThread). Missing, unreadable or a bad id
+ * reads as empty.
  */
 export function readThread(vaultRoot: string, id: string, o: { group?: boolean; last?: number } = {}): ParsedThread {
   if (!AGENT_ID_RE.test(id)) return EMPTY();
@@ -124,23 +160,8 @@ export function readThread(vaultRoot: string, id: string, o: { group?: boolean; 
   try {
     const last = o.last && o.last > 0 ? Math.floor(o.last) : 0;
     if (!last) return parseThread(fs.readFileSync(file, "utf8"));
-    let pos = fs.statSync(file).size;
-    const chunks: Uint8Array[] = [];
-    let newlines = 0;
-    while (pos > 0 && newlines <= last) {
-      const len = Math.min(BLOCK, pos);
-      pos -= len;
-      const b = fs.readBytesSync(file, pos, len);
-      for (let i = 0; i < b.length; i++) if (b[i] === NL) newlines++;
-      chunks.unshift(b);
-    }
-    const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
-    let at = 0;
-    for (const c of chunks) { bytes.set(c, at); at += c.length; }
-    // Read from inside the file: its first piece is the end of a line, cut on the byte before any character is decoded.
-    const start = pos > 0 ? bytes.indexOf(NL) + 1 : 0;
-    const p = parseThread(utf8(bytes.subarray(start)));
-    return { ...p, rows: p.rows.slice(-last) };
+    const { rows, torn, skipped } = tailThread(fs, file, last);
+    return { rows, torn, skipped };
   } catch { return EMPTY(); }
 }
 
@@ -405,12 +426,25 @@ const CARD_WHAT: Record<CardType, string> = {
 
 interface Gates { n: number; since: string | null; what: string }
 
+/** The chat a pending team gate is drawn in (D16): the Chief of Staff's, or with it off its team's lead agent's (D32); a
+ *  team the Chief of Staff leads keeps it on the Chief of Staff. */
+export function gateHome(g: GateCard, off: boolean): string {
+  const lead = g.team.members.find((m) => m.id === g.team.lead)?.agent ?? null;
+  return off && lead ? lead : PERSONA_ID;
+}
+
+/** The pending gates drawn in `id`'s chat, the longest-waiting first: shown there at their open time, never written to
+ *  its thread (§4.7), and acted on with today's gate actions. */
+export function gatesFor(teams: Team[], persona: PersonaState, id: string): GateCard[] {
+  const off = personaOff(persona);
+  return gateCards(teams).filter((g) => gateHome(g, off) === id);
+}
+
 /** Where each pending team gate is drawn (D16): the Chief of Staff's chat, or with it off its team's lead's (D32). */
 function gateHomes(teams: Team[], off: boolean): Map<string, Gates> {
   const out = new Map<string, Gates>();
   for (const g of gateCards(teams)) { // the longest-waiting first
-    const lead = g.team.members.find((m) => m.id === g.team.lead)?.agent ?? null;
-    const home = off && lead ? lead : PERSONA_ID;
+    const home = gateHome(g, off);
     const cur = out.get(home);
     if (cur) cur.n++;
     else out.set(home, { n: 1, since: g.since, what: `${g.team.name}: ${g.item.title || g.item.id} (${g.item.gate?.name ?? "a"} gate)` });
