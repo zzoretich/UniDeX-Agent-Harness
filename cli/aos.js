@@ -396,10 +396,12 @@ function mcpProbe({ vault, tool = null, args = {}, timeoutMs = 20000 }) {
  * (agent-computer D33): why, and the fix — `aos upgrade` writes them in place; a file it refuses is fixed by hand.
  */
 function codexApprovalRow(p) {
-  const tools = CH.approvedComputerTools().join(', ');
-  if (!p) return `registered, but config.toml does not approve ${tools} — run: aos upgrade`;
-  if (p.fix === 'upgrade') return `registered, but ${p.file} does not approve ${tools} — run: aos upgrade (it writes them in place, and says so if this Codex refuses them)`;
-  return `registered, but ${p.file} does not approve ${tools}, and aos cannot add them there (${p.why}) — add approval_mode = "approve" under [mcp_servers.agenticos.tools.<tool>] for each yourself`;
+  const tools = CH.approvedTools().join(', ');
+  if (!p) return `registered, but config.toml lacks the agenticos server's approvals, forwarded agent identity or timeout — run: aos upgrade`;
+  if (p.fix === 'upgrade') return `registered, but ${p.file} lacks ${p.why} — run: aos upgrade (it writes them in place, and says so if this Codex refuses them)`;
+  return `registered, but ${p.file} lacks what the agenticos server needs, and aos cannot add it there (${p.why}) — add it yourself: `
+    + `approval_mode = "approve" under [mcp_servers.agenticos.tools.<tool>] for ${tools}; env_vars = ${JSON.stringify(CH.forwardedVars())} `
+    + `and tool_timeout_sec = ${CH.toolTimeoutSec()} under [mcp_servers.agenticos]; ${CH.identityVar()} = "1" under [mcp_servers.agenticos.env]`;
 }
 
 async function doctor() {
@@ -476,7 +478,11 @@ async function doctor() {
     add('codex plugin', cx.installed, cx.installed ? `${CH.PLUGIN_ID}${cx.version ? ` ${cx.version}` : ''}` : 'not installed — run: aos upgrade');
     add('codex hooks trusted', cx.trusted >= cx.hooksTotal,
       `${cx.trusted} of ${cx.hooksTotal}${cx.trusted < cx.hooksTotal ? ' — open codex, run /hooks, and trust the agenticos plugin entries (until then they do not run)' : ''}`, 'warn');
-    if (cx.bin) add('codex MCP declared', cx.mcp === 'ok', cx.mcp === 'ok' ? 'agenticos from the plugin (./bin/aos, AOS_HOST=codex)' : 'codex mcp list shows no agenticos server from the plugin — run: aos upgrade');
+    if (cx.bin) {
+      add('codex MCP declared', cx.mcp === 'ok', cx.mcp === 'ok' ? 'agenticos from the plugin (./bin/aos, AOS_HOST=codex)'
+        : cx.mcp === 'stale' ? `agenticos from an older plugin, which does not pass an agent turn's identity to the server (no ${CH.identityVar()}=1) — run: aos upgrade`
+          : 'codex mcp list shows no agenticos server from the plugin — run: aos upgrade');
+    }
     const d = cx.direct;
     const left = [d.hookEvents && `${d.hookEvents} hook events in ${CH.hooksFile(cfg)}`, d.mcp && 'the MCP registration', d.skills && `${d.skills} skills under ${CH.skillsDir()}`].filter(Boolean);
     if (left.length) add('codex direct wiring', false, `still present beside the plugin: ${left.join(', ')} — run: aos upgrade`, 'warn');
@@ -627,7 +633,8 @@ async function doctor() {
 // (Plan 5's record-spend.js; gated by persona.perDayUsd), rows starting with `reason:` belong to the
 // reasoner role (gated by reasoner.perDayUsd), rows starting with `routine:` belong to prompt routines
 // (gated by routines.perDayUsd), `graph:` to the vault graph's semantic pass (graph.semantic.perDayUsd) and
-// `cross-review:` to cross-review and handoff calls (crossReview.perDayUsd), `team:` to agent-team seats (no daily cap:
+// `cross-review:` to cross-review and handoff calls (crossReview.perDayUsd), `agent:` to the Agents chat's background turns
+// (agents.perDayUsd, spec 2026-11-29-agents-chat D10), `team:` to agent-team seats (no daily cap:
 // each board item's phase budget caps them, spec 2026-09-28-agent-teams D8); every other row is a background hook
 // call (gated by claude.perDayUsd — spendToday in spend-ledger.js excludes the same families). One line per cap.
 const DUTY_FEATURE = /^duty:/;
@@ -635,6 +642,7 @@ const REASON_FEATURE = /^reason:/;
 const ROUTINE_FEATURE = /^routine:/;
 const GRAPH_FEATURE = /^graph:/;
 const CROSS_REVIEW_FEATURE = /^cross-review:/;
+const AGENT_FEATURE = /^agent:/;
 const TEAM_FEATURE = /^team:/;
 // The retired Sessions tab's turns (remove-sessions D12): a ledger may still hold them, and they stay off the hook cap.
 const SESSION_FEATURE = /^session:/;
@@ -643,8 +651,9 @@ const isReasonFeature = (feature) => REASON_FEATURE.test(feature);
 const isRoutineFeature = (feature) => ROUTINE_FEATURE.test(feature);
 const isGraphFeature = (feature) => GRAPH_FEATURE.test(feature);
 const isCrossReviewFeature = (feature) => CROSS_REVIEW_FEATURE.test(feature);
+const isAgentFeature = (feature) => AGENT_FEATURE.test(feature);
 const isTeamFeature = (feature) => TEAM_FEATURE.test(feature);
-const isHookFeature = (feature) => ![DUTY_FEATURE, REASON_FEATURE, ROUTINE_FEATURE, GRAPH_FEATURE, CROSS_REVIEW_FEATURE, TEAM_FEATURE, SESSION_FEATURE].some((re) => re.test(feature));
+const isHookFeature = (feature) => ![DUTY_FEATURE, REASON_FEATURE, ROUTINE_FEATURE, GRAPH_FEATURE, CROSS_REVIEW_FEATURE, AGENT_FEATURE, TEAM_FEATURE, SESSION_FEATURE].some((re) => re.test(feature));
 /** Today's provider-spend.jsonl rows (local calendar day) that carry a numeric usd; [] when the ledger is absent. */
 function spendRowsToday(file) {
   let raw = '';
@@ -669,7 +678,7 @@ function spendByFamily(vault) {
   return {
     hooks: r6(sumUsd(rows, isHookFeature)), duties: r6(sumUsd(rows, isDutyFeature)), reasoner: r6(sumUsd(rows, isReasonFeature)),
     routines: r6(sumUsd(rows, isRoutineFeature)), graph: r6(sumUsd(rows, isGraphFeature)), crossReview: r6(sumUsd(rows, isCrossReviewFeature)),
-    teams: r6(sumUsd(rows, isTeamFeature)),
+    agents: r6(sumUsd(rows, isAgentFeature)), teams: r6(sumUsd(rows, isTeamFeature)),
   };
 }
 /** Sessions auto-wrap spooled for later (brain/_index/auto-wrap-pending.jsonl, one row each; local-first A3). */
@@ -694,6 +703,7 @@ function status() {
   const semOf = (c) => (c && c.graph && c.graph.semantic) || null;
   const graphCap = num(semOf(cfg), 'perDayUsd') ?? num(semOf(vaultCfg), 'perDayUsd') ?? 1;
   const crossReviewCap = num(cfg.crossReview, 'perDayUsd') ?? num(vaultCfg.crossReview, 'perDayUsd') ?? 10;
+  const agentsCap = num(cfg.agents, 'perDayUsd') ?? num(vaultCfg.agents, 'perDayUsd') ?? 10;
   const str = (obj, key) => (obj && typeof obj[key] === 'string' && obj[key].trim() ? obj[key].trim() : undefined);
   // The reasoner role (sdk/lib/models.js): BRAIN_REASONER, then reasoner.model by config precedence, then the default.
   const reasonerModel = (process.env.BRAIN_REASONER || '').trim() || str(cfg.reasoner, 'model') || str(vaultCfg.reasoner, 'model') || 'claude-opus-5';
@@ -727,6 +737,7 @@ function status() {
   out.log(`spend      today (routines) $${sumUsd(spend, isRoutineFeature).toFixed(4)} / cap $${routineCap}`);
   out.log(`spend      today (graph) $${sumUsd(spend, isGraphFeature).toFixed(4)} / cap $${graphCap}`);
   out.log(`spend      today (cross-review) $${sumUsd(spend, isCrossReviewFeature).toFixed(4)} / cap $${crossReviewCap}`);
+  out.log(`spend      today (agents) $${sumUsd(spend, isAgentFeature).toFixed(4)} / cap $${agentsCap}`);
   out.log(`spend      today (teams) $${sumUsd(spend, isTeamFeature).toFixed(4)} (no daily cap: each board item has a phase budget)`);
   // Ledger shape (lib/pipeline-report.js): { version: 1, pipelines: { <name>: { lastRun: {…} | null, history: [] } } }.
   const ledger = readJson(path.join(idx, 'pipelines.json'), {}) || {};
@@ -1384,10 +1395,10 @@ async function upgrade(flags) {
   let dutyNodeFixed = false;
   await act('put the recorded Node in persona/duties/ where a versioned Homebrew path is left', () => {
     const node = stableNode(cfg.node || process.execPath);
-    const fixed = require('./migrations.js').repairDutyNode({ vault, node });
-    dutyNodeFixed = fixed.length > 0;
+    const fixed = require('./migrations.js').repairDutyNode({ vault, node, home: path.dirname(configPath()) });
+    dutyNodeFixed = fixed.some((f) => !f.skipped);
     if (!fixed.length) { out.log('   none'); return; }
-    for (const f of fixed) out.log(`   ${f.file}: ${f.paths.join(', ')} → ${node}`);
+    for (const f of fixed) out.log(f.skipped ? `   ${f.file}: changed by a running duty; aos upgrade will repair it next time` : `   ${f.file}: ${f.paths.join(', ')} → ${node}`);
   });
   // Spec 2026-10-24-persona-learning-loop-design D13: a release's new Chief of Staff prompts arrive as proposals. The
   // guarded IDENTITY.md and duties/*.md are never rewritten here; each one that differs from the new render (with this

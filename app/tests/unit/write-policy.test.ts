@@ -1030,3 +1030,62 @@ test("team-create admits only aos team new as the page builds it, and is on sinc
   assert.equal(p.canSpawn(NODE, [`${S}/team.js`, "init"]), false, "and this one does not admit init");
   assert.equal(SURFACES.find((s) => s.id === "team-create")?.verified, true, "on by default since its live check on each host (2026-11-25)");
 });
+
+test("agent-chat admits the Agents tab's aos agent verbs exactly as the page builds them; list --json is a background read; off until its live check (agents-chat §4.7)", () => {
+  const p = new WritePolicy(VAULT, ["agent-chat"]);
+  const others = new WritePolicy(VAULT, SURFACE_IDS.filter((id) => id !== "agent-chat"));
+  const none = new WritePolicy(VAULT, []);
+  const agent = (a: readonly string[]): string[] => [`${S}/agent.js`, ...a];
+  const LF = String.fromCharCode(10);
+  const sent: string[][] = [
+    ["send", "assistant", "--", `Two lines:${LF}- one${LF}- two`], ["send", "persona", "--", "--not a flag"], ["send", "assistant", "--", "x".repeat(8000)],
+    ["decide", "assistant", "c_abc123", "allow"], ["decide", "persona", "c_mi3k0a1b2c3d", "deny"],
+    ["decide", "assistant", "c_abc123", "always", "--rule", "Bash(git status --short)"], ["decide", "assistant", "c_abc123", "always", "--rule", "mcp__mail__search"],
+    // an instructions card's Allow names the SHA-256 of the text it showed (fix round 1, R2)
+    ["decide", "assistant", "c_abc123", "allow", "--expect", "0f".repeat(32)],
+    ["set", "assistant", "--workdirs", "persona/assistant"], ["set", "assistant", "--workdirs", "notes/reading list,persona/assistant/drafts"], ["set", "assistant", "--workdirs", ""],
+    ["stop", "assistant"],
+    ["new", "penny", "--name", "Penny", "--host", "codex"], ["new", "penny", "--name", "Penny Lane"],
+    ["note", "dev-lead", "--kind", "team", "--", "builder finished wave 1"], ["note", "assistant", "--kind", "routine", "--slug", "daily-brief", "--status", "ok", "--", "Brief posted."],
+    ["note", "assistant", "--kind", "routine", "--slug", "daily-brief", "--", "x"], ["note", "assistant", "--kind", "routine", "--status", "failed", "--", "x"],
+    ["attach", "assistant"],
+  ];
+  for (const a of sent) {
+    assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
+    assert.equal(others.canSpawn(NODE, agent(a)), false, `only with the Agents chat on: ${JSON.stringify(a)}`);
+  }
+  // The HUD's list is a background read, whatever is on (it writes nothing: agent-run.js listThreads)
+  assert.equal(none.canSpawn(NODE, agent(["list", "--json"])), true);
+  const all = new WritePolicy(VAULT, [...SURFACE_IDS]);
+  const no: string[][] = [
+    // send: the text only after --, as one argument, at most 8000 characters; never --from or --ref (agents and routines only)
+    ["send", "assistant", "hello"], ["send", "assistant", "--", "a", "b"], ["send", "assistant", "--", ""], ["send", "assistant", "--", "x".repeat(8001)],
+    ["send", "assistant", "--from", "agent:persona", "--", "hi"], ["send", "assistant", "--ref", "h_1", "--", "hi"], ["send", "-x", "--", "hi"], ["send", "../x", "--", "hi"],
+    // decide: a card id, allow or deny, always only with its rule
+    ["decide", "assistant", "c_abc123", "maybe"], ["decide", "assistant", "c_abc123", "always"], ["decide", "assistant", "c_abc123", "allow", "--rule", "Read"],
+    ["decide", "assistant", "c_abc123", "always", "--rule", `Bash(ls${LF}rm -rf x)`], ["decide", "assistant", "c_abc123", "always", "--rule", "-x"],
+    ["decide", "assistant", "../../x", "allow"], ["decide", "assistant", "c_ABC123", "allow"], ["decide", "assistant", "c_abc", "allow"], ["decide", "assistant", `c_${"a".repeat(33)}`, "allow"],
+    ["decide", "assistant", "c_abc123", "allow", "--expect", "0F".repeat(32)], ["decide", "assistant", "c_abc123", "allow", "--expect", "0".repeat(63)],
+    ["decide", "assistant", "c_abc123", "allow", "--expect", "0".repeat(65)], ["decide", "assistant", "c_abc123", "deny", "--expect", "0f".repeat(32)],
+    ["decide", "assistant", "c_abc123", "always", "--rule", "Read", "--expect", "0f".repeat(32)], ["decide", "assistant", "c_abc123", "allow", "--expect"],
+    ["decide", "assistant", "c_abc123", "--expect", "0f".repeat(32), "allow"],
+    // set: vault-relative folders, comma-separated, no .. and no leading / or ~
+    ["set", "assistant", "--workdirs", "../x"], ["set", "assistant", "--workdirs", "notes/../../x"], ["set", "assistant", "--workdirs", "notes,.."], ["set", "assistant", "--workdirs", "/abs/x"],
+    ["set", "assistant", "--workdirs", "~/x"], ["set", "assistant", "--workdirs", "notes,/abs"], ["set", "assistant", "--workdirs", `notes${LF}x`], ["set", "assistant", "--workdirs", "notes,,x"],
+    ["set", "assistant", "--workdirs", "./notes"], ["set", "assistant", "--workdirs", "notes/"], ["set", "assistant", "--workdir", "notes"], ["set", "assistant"],
+    // no folder led or ended by white space: the runtime trims each, so the page never sends one it would not store as shown
+    ["set", "assistant", "--workdirs", " notes"], ["set", "assistant", "--workdirs", "notes "], ["set", "assistant", "--workdirs", "notes, drafts"],
+    ["set", "assistant", "--workdirs", "notes/x ,drafts"], ["set", "assistant", "--workdirs", "notes\t"], ["set", "assistant", "--workdirs", "\u00A0notes"],
+    // new: a name on one line, the host one of the two, in that one order
+    ["new", "penny", "--name", `Pen${LF}ny`], ["new", "penny", "--name", "-dash"], ["new", "penny", "--host", "codex", "--name", "Penny"], ["new", "penny", "--name", "Penny", "--host", "cursor"],
+    ["new", "penny"], ["new", "-penny", "--name", "Penny"],
+    // the rest: no other verb or flag, never the worker
+    ["note", "assistant", "--kind", "user", "--", "x"], ["note", "assistant", "--kind", "team", "x"], ["note", "assistant", "--status", "ok", "--kind", "team", "--", "x"],
+    ["stop", "assistant", "--now"], ["attach", "assistant", "--resume", "x"], ["list"], ["list", "--json", "--all"], ["--worker", "assistant"], ["group", "new", "g"],
+  ];
+  for (const a of no) assert.equal(all.canSpawn(NODE, agent(a)), false, `never: ${JSON.stringify(a)}`);
+  assert.equal(p.canWrite(v("persona/agents/assistant/thread.jsonl")), false, "the runtime writes the threads; the page never does");
+  const s = SURFACES.find((x) => x.id === "agent-chat");
+  assert.equal(s?.verified, false, "off by default until its live check on each host");
+  assert.equal(parseSurfaces(undefined).ids.includes("agent-chat"), false);
+});

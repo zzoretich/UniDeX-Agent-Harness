@@ -1,12 +1,14 @@
 'use strict';
-/** Deterministic proposal change sets. The Workbench UI supplies the reviewed file digest to apply(). */
+/** Deterministic proposal change sets. The Workbench UI supplies the reviewed file digest to apply(). apply, reject and
+ *  undo are the user's writes through duty-guard's accept (asUserWrite), so a duty running meanwhile keeps them; each
+ *  commits after it, outside the guard lock. */
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { instructionKind, fold } = require('../lib/write-areas.js');
 const Ledger = require('./ledger.js');
-const { hostInstructionRoots } = require('./duty-guard.js');
+const { hostInstructionRoots, accept } = require('./duty-guard.js');
 
 const NAME_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]{0,60}\.md$/;
 const SHA_RE = /^sha256:[a-f0-9]{64}$/;
@@ -200,32 +202,56 @@ function withLock(root, fn, override) {
   const fd = fs.openSync(lock, 'wx');
   try { return fn(path.dirname(lock)); } finally { fs.closeSync(fd); fs.rmSync(lock, { force: true }); }
 }
-function apply(root, name, reviewedDigest, { runRecipe = Ledger.runRecipe, now = new Date(), undoRoot, hostRoots = hostInstructionRoots(root) } = {}) {
+/** fn() as the user's write of `targets` and the ledger (duty-guard accept, agents-chat A7): a duty or Codex turn running
+ *  meanwhile keeps the approved files and the ledger line instead of restoring them, and a target or a ledger line one of
+ *  them changed refuses the whole write. Inside, fn reads and writes under the guard's lock. */
+function asUserWrite(root, targets, env, fn) {
+  return accept({ vault: root, env, paths: [...targets, path.join(root, 'persona', 'ledger.jsonl')] }, fn);
+}
+/** A step after the user's write failed (`e`: the git commit, which runs outside the guard lock because it can take
+ *  seconds and every snapshot, check and accept waits on that lock): fn puts the write back, again as the user's write. */
+function putBack(root, targets, env, e, fn) {
+  try { asUserWrite(root, targets, env, fn); } catch (u) { e.message = `${e.message}; putting the change back failed too: ${u.message}`; }
+}
+function apply(root, name, reviewedDigest, { runRecipe = Ledger.runRecipe, now = new Date(), undoRoot, hostRoots = hostInstructionRoots(root), env = process.env } = {}) {
   if (process.env.AOS_HEADLESS === '1') throw new Error('automatic duties cannot approve proposals');
   const proposal = read(root, name);
   if (!SHA_RE.test(reviewedDigest) || proposal.digest !== reviewedDigest) throw new Error('proposal changed since review');
   if (!['self', 'vault'].includes(proposal.fields.kind || 'self')) throw new Error('only instruction proposals can apply');
   if (!proposal.fields.recheck) throw new Error('proposal has no recheck');
+  const targets = (proposal.changes || []).map((c) => safeTarget(root, c.path, hostRoots));
+  const ledgerFile = path.join(root, 'persona', 'ledger.jsonl');
   return withLock(root, (undoDir) => {
-    const fresh = read(root, name);
-    if (fresh.digest !== reviewedDigest) throw new Error('proposal changed since review');
-    const entries = plan(root, fresh, { hostRoots });
-    const ledgerFile = path.join(root, 'persona', 'ledger.jsonl');
-    const oldLedger = readMaybe(ledgerFile);
-    const undoId = `${proposal.slug}-${now.toISOString().replace(/[:.]/g, '-')}`;
-    const undo = path.join(undoDir, undoId);
-    fs.mkdirSync(undo, { recursive: false });
-    const manifest = { schema: 1, name, slug: proposal.slug, digest: proposal.digest, at: now.toISOString(), status: 'prepared',
-      proposal: proposal.raw.toString('base64'),
-      changes: entries.map((e) => ({ path: e.path, before: e.before ? e.before.toString('base64') : null, after: e.afterHash })) };
-    fs.writeFileSync(path.join(undo, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-    let changed = false;
+    // Under the guard lock: the files, the recheck that decides whether they stay, and the ledger line.
+    const { entries, oldLedger, undoId, undo, manifest } = asUserWrite(root, targets, env, () => {
+      const fresh = read(root, name);
+      if (fresh.digest !== reviewedDigest) throw new Error('proposal changed since review');
+      const entries = plan(root, fresh, { hostRoots });
+      const oldLedger = readMaybe(ledgerFile);
+      const undoId = `${proposal.slug}-${now.toISOString().replace(/[:.]/g, '-')}`;
+      const undo = path.join(undoDir, undoId);
+      fs.mkdirSync(undo, { recursive: false });
+      const manifest = { schema: 1, name, slug: proposal.slug, digest: proposal.digest, at: now.toISOString(), status: 'prepared',
+        proposal: proposal.raw.toString('base64'),
+        changes: entries.map((e) => ({ path: e.path, before: e.before ? e.before.toString('base64') : null, after: e.afterHash })) };
+      fs.writeFileSync(path.join(undo, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+      let changed = false;
+      try {
+        for (const e of entries) { if (e.after === null) fs.rmSync(e.target); else writeAtomic(e.target, e.after); changed = true; }
+        const result = runRecipe(proposal.fields.recheck, root);
+        if (result !== 'gone') throw new Error(`verification ${result}`);
+        Ledger.append({ event: 'approved', slug: proposal.slug, kind: proposal.fields.kind || 'self',
+          target: proposal.fields.target || null, by: 'user', recheck: proposal.fields.recheck }, { file: ledgerFile, now });
+        return { entries, oldLedger, undoId, undo, manifest };
+      } catch (e) {
+        if (changed) restore(entries);
+        restoreMaybe(ledgerFile, oldLedger);
+        fs.writeFileSync(path.join(undo, 'failure.txt'), `${e.message}\n`);
+        throw e;
+      }
+    });
+    // After it: the proposal file goes, and the commit.
     try {
-      for (const e of entries) { if (e.after === null) fs.rmSync(e.target); else writeAtomic(e.target, e.after); changed = true; }
-      const result = runRecipe(proposal.fields.recheck, root);
-      if (result !== 'gone') throw new Error(`verification ${result}`);
-      Ledger.append({ event: 'approved', slug: proposal.slug, kind: proposal.fields.kind || 'self',
-        target: proposal.fields.target || null, by: 'user', recheck: proposal.fields.recheck }, { file: ledgerFile, now });
       fs.rmSync(proposal.file);
       const paths = [...entries.filter((e) => !hostPath(e.path)).map((e) => e.path), 'persona/ledger.jsonl', `persona/proposals/${name}`];
       manifest.commit = gitCommit(root, paths, `persona: apply approved proposal ${proposal.slug}`);
@@ -234,30 +260,37 @@ function apply(root, name, reviewedDigest, { runRecipe = Ledger.runRecipe, now =
       return { ok: true, slug: proposal.slug, digest: proposal.digest, undoId, commit: manifest.commit,
         changed: entries.map((e) => e.path) };
     } catch (e) {
-      if (changed) restore(entries);
-      restoreMaybe(ledgerFile, oldLedger);
-      restoreMaybe(proposal.file, proposal.raw);
+      putBack(root, targets, env, e, () => {
+        restore(entries);
+        restoreMaybe(ledgerFile, oldLedger);
+        restoreMaybe(proposal.file, proposal.raw);
+      });
       fs.writeFileSync(path.join(undo, 'failure.txt'), `${e.message}\n`);
       throw e;
     }
   }, undoRoot);
 }
-function reject(root, name, reviewedDigest, { now = new Date(), undoRoot } = {}) {
+function reject(root, name, reviewedDigest, { now = new Date(), undoRoot, env = process.env } = {}) {
   if (process.env.AOS_HEADLESS === '1') throw new Error('automatic duties cannot reject proposals');
+  const ledgerFile = path.join(root, 'persona', 'ledger.jsonl');
   return withLock(root, () => {
-    const proposal = read(root, name);
-    if (!SHA_RE.test(reviewedDigest) || proposal.digest !== reviewedDigest) throw new Error('proposal changed since review');
-    const ledgerFile = path.join(root, 'persona', 'ledger.jsonl');
-    const oldLedger = readMaybe(ledgerFile);
+    // Under the guard lock: the ledger line; after it, the proposal file goes, and the commit.
+    const { proposal, oldLedger } = asUserWrite(root, [], env, () => {
+      const proposal = read(root, name);
+      if (!SHA_RE.test(reviewedDigest) || proposal.digest !== reviewedDigest) throw new Error('proposal changed since review');
+      const oldLedger = readMaybe(ledgerFile);
+      try {
+        Ledger.append({ event: 'rejected', slug: proposal.slug, kind: proposal.fields.kind || 'self',
+          target: proposal.fields.target || null, by: 'user' }, { file: ledgerFile, now });
+      } catch (e) { restoreMaybe(ledgerFile, oldLedger); throw e; }
+      return { proposal, oldLedger };
+    });
     try {
-      Ledger.append({ event: 'rejected', slug: proposal.slug, kind: proposal.fields.kind || 'self',
-        target: proposal.fields.target || null, by: 'user' }, { file: ledgerFile, now });
       fs.rmSync(proposal.file);
       const commit = gitCommit(root, ['persona/ledger.jsonl', `persona/proposals/${name}`], `persona: reject proposal ${proposal.slug}`);
       return { ok: true, slug: proposal.slug, commit };
     } catch (e) {
-      restoreMaybe(ledgerFile, oldLedger);
-      restoreMaybe(proposal.file, proposal.raw);
+      putBack(root, [], env, e, () => { restoreMaybe(ledgerFile, oldLedger); restoreMaybe(proposal.file, proposal.raw); });
       throw e;
     }
   }, undoRoot);
@@ -272,7 +305,7 @@ function recentUndos(root, { undoRoot } = {}) {
     } catch { return []; }
   }).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
 }
-function undo(root, undoId, { now = new Date(), undoRoot, hostRoots = hostInstructionRoots(root) } = {}) {
+function undo(root, undoId, { now = new Date(), undoRoot, hostRoots = hostInstructionRoots(root), env = process.env } = {}) {
   if (process.env.AOS_HEADLESS === '1') throw new Error('automatic duties cannot undo proposals');
   if (!/^[a-z0-9][a-z0-9-]{1,60}-\d{4}-\d{2}-\d{2}T[0-9-]+Z$/.test(undoId)) throw new Error('invalid undo id');
   return withLock(root, (undoDir) => {
@@ -281,29 +314,46 @@ function undo(root, undoId, { now = new Date(), undoRoot, hostRoots = hostInstru
     if (manifest.status !== 'applied') throw new Error('proposal is not applied');
     const proposalFile = fileFor(root, manifest.name);
     if (fs.existsSync(proposalFile)) throw new Error('proposal file exists again');
-    const entries = manifest.changes.map((e) => {
-      const target = safeTarget(root, e.path, hostRoots);
-      const current = readMaybe(target);
-      if ((current ? hash(current) : null) !== e.after) throw new Error(`file changed since approval: ${e.path}`);
-      return { ...e, target, current, before: e.before === null ? null : Buffer.from(e.before, 'base64') };
-    });
-    const ledgerFile = path.join(root, 'persona', 'ledger.jsonl');
-    const oldLedger = readMaybe(ledgerFile);
+    const targets = manifest.changes.map((e) => safeTarget(root, e.path, hostRoots));
+    const { entries, oldLedger } = asUserWrite(root, targets, env, () => undoChanges(root, manifest, proposalFile, { now, hostRoots }));
+    // After the guard lock: the commit.
     try {
-      for (const e of [...entries].reverse()) restoreMaybe(e.target, e.before);
-      writeAtomic(proposalFile, Buffer.from(manifest.proposal, 'base64'));
-      Ledger.append({ event: 'undone', slug: manifest.slug, by: 'user', note: 'approved change reverted' }, { file: ledgerFile, now });
       const paths = [...entries.filter((e) => !hostPath(e.path)).map((e) => e.path), 'persona/ledger.jsonl', `persona/proposals/${manifest.name}`];
       const commit = gitCommit(root, paths, `persona: undo approved proposal ${manifest.slug}`);
       manifest.status = 'undone'; manifest.undoCommit = commit; manifest.undoneAt = now.toISOString();
       fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
       return { ok: true, slug: manifest.slug, undoId, commit };
     } catch (e) {
-      for (const entry of entries) restoreMaybe(entry.target, entry.current);
-      fs.rmSync(proposalFile, { force: true });
-      restoreMaybe(ledgerFile, oldLedger);
+      putBack(root, targets, env, e, () => {
+        for (const entry of entries) restoreMaybe(entry.target, entry.current);
+        fs.rmSync(proposalFile, { force: true });
+        restoreMaybe(path.join(root, 'persona', 'ledger.jsonl'), oldLedger);
+      });
       throw e;
     }
   }, undoRoot);
+}
+/** undo's writes, under duty-guard's lock: each change put back, the proposal file again, an `undone` ledger line.
+ *  → { entries, oldLedger }, for a put-back should the commit after it fail. */
+function undoChanges(root, manifest, proposalFile, { now, hostRoots }) {
+  const entries = manifest.changes.map((e) => {
+    const target = safeTarget(root, e.path, hostRoots);
+    const current = readMaybe(target);
+    if ((current ? hash(current) : null) !== e.after) throw new Error(`file changed since approval: ${e.path}`);
+    return { ...e, target, current, before: e.before === null ? null : Buffer.from(e.before, 'base64') };
+  });
+  const ledgerFile = path.join(root, 'persona', 'ledger.jsonl');
+  const oldLedger = readMaybe(ledgerFile);
+  try {
+    for (const e of [...entries].reverse()) restoreMaybe(e.target, e.before);
+    writeAtomic(proposalFile, Buffer.from(manifest.proposal, 'base64'));
+    Ledger.append({ event: 'undone', slug: manifest.slug, by: 'user', note: 'approved change reverted' }, { file: ledgerFile, now });
+    return { entries, oldLedger };
+  } catch (e) {
+    for (const entry of entries) restoreMaybe(entry.target, entry.current);
+    fs.rmSync(proposalFile, { force: true });
+    restoreMaybe(ledgerFile, oldLedger);
+    throw e;
+  }
 }
 module.exports = { hash, frontmatter, parseChanges, read, safeTarget, plan, preview, apply, reject, recentUndos, undo };

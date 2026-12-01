@@ -285,8 +285,9 @@ if [ -n "$HELPER" ] && [ -f "$HELPER" ] && [ -n "$NODE" ] && [ -x "$NODE" ]; the
   fi
 fi
 
-# Guard (duty-write-scope D6/D7): snapshot the persona trust files outside the vault; no snapshot → no run.
-if ! AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$GUARD" snapshot "$DUTY" >> "$LOG" 2>> "$ERR"; then
+# Guard (duty-write-scope D6/D7): snapshot the persona trust files outside the vault; no snapshot → no run. The snapshot
+# is this script's (--owner "$$": it runs the duty and the check), whatever process tree the node it found starts.
+if ! AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$GUARD" snapshot "$DUTY" --owner "$$" >> "$LOG" 2>> "$ERR"; then
   echo "[$(date)] duty=$DUTY not run: duty-guard.js snapshot failed — see $ERR" >> "$LOG"
   exit 1
 fi

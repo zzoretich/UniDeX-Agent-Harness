@@ -113,6 +113,7 @@ test('countFlags: only the Flags section, both bullet forms, never closed or "no
 test('spend: families follow the ledger prefixes, the hook cap follows the provider, cap 0 hides a family', () => {
   assert.equal(M.familyOf('duty:sitrep'), 'duties');
   assert.equal(M.familyOf('cross-review:plan'), 'crossReview');
+  assert.equal(M.familyOf('agent:assistant'), 'agents');
   assert.equal(M.familyOf('auto-wrap'), 'hooks');
   const caps = M.capsOf({ claude: { perDayUsd: 1 }, codex: { perDayUsd: 2 }, persona: { perDayUsd: 0 } }, 'codex');
   assert.equal(caps.hooks, 2, 'the codex cap when codex answers hooks');

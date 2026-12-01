@@ -10,8 +10,9 @@
  *   updateSync(file, fn, opts)              lock → read → fn(text | null) → write when it changed
  *   appendLineSync(file, line, opts)        one O_APPEND write; opts.lock waits for a rewrite to finish first
  *
- * The lock file holds { pid, id, until }. It is broken only when its owner's pid is gone or its `until` has passed,
- * and released only by the id that took it, so a slow holder never deletes a waiter's lock. `timeoutMs` bounds the
+ * The lock file holds { pid, id, until }, created with opts.mode (default 0666 less the umask). It is broken only when its
+ * owner's pid is gone or its `until` has passed, and released only by the id that took it, so a slow holder never deletes
+ * a waiter's lock. `timeoutMs` bounds the
  * wait; on timeout `onBusy: 'throw'` (default) throws a LockBusy error and `onBusy: 'run'` runs fn without the lock,
  * for best-effort writers that must never block a hook for long. Synchronous by design: the writers are.
  */
@@ -29,12 +30,13 @@ function tempFor(file) {
   return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }
 
-/** Write `data` to `file` through a temp file no other writer can share, then rename over it. Throws on failure. */
-function writeAtomic(file, data) {
+/** Write `data` to `file` through a temp file no other writer can share, then rename over it (a symlink at `file` is
+ *  replaced, never followed). `mode` sets the new file's permissions (e.g. 0o600). Throws on failure. */
+function writeAtomic(file, data, { mode } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = tempFor(file);
   try {
-    fs.writeFileSync(tmp, data, { flag: 'wx' });
+    fs.writeFileSync(tmp, data, { flag: 'wx', ...(mode === undefined ? {} : { mode }) });
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* never created, or already renamed */ }
@@ -74,7 +76,7 @@ function withLockSync(file, fn, opts = {}) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   for (;;) {
     let fd = null;
-    try { fd = fs.openSync(lockPath, 'wx'); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    try { fd = fs.openSync(lockPath, 'wx', o.mode === undefined ? 0o666 : o.mode); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     if (fd !== null) {
       try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
       taken = true;
@@ -147,4 +149,4 @@ function appendLineSync(file, line, opts = {}) {
   return withLockSync(file, write, { timeoutMs: 1000, onBusy: 'run', ...opts });
 }
 
-module.exports = { writeAtomic, withLockSync, updateSync, appendLineSync, lockHeld, LockBusy, DEFAULTS };
+module.exports = { writeAtomic, withLockSync, updateSync, appendLineSync, lockHeld, LockBusy, DEFAULTS, sleepSync };

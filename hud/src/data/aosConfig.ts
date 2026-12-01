@@ -77,7 +77,8 @@ export interface VaultConfig {
   // Universal skills (spec 2026-09-23-universal-skills D6): the Skills tab reads the runtime's cache, not these; mirrored so the defaults stay whole.
   skills: { sync: boolean; exclude: string[] };
   // Universal agents (spec 2026-09-23-universal-agents D6): Agent Workspace reads the runtime's cache, not these; mirrored likewise.
-  agents: { sync: boolean; exclude: string[] };
+  // The Agents chat's caps and timings (spec 2026-11-29-agents-chat D10): the runtime reads them.
+  agents: { sync: boolean; exclude: string[]; perTurnUsd: number; perDayUsd: number; cardTtlMin: number; askTimeoutSec: number; maxHops: number };
   // The Connectors tab (spec 2026-10-23-connectors-tab D22): its check cadence while open, the usage window, and the
   // live check's per-server timeout and parallelism. The tab reads checkEveryMin; the runtime reads the rest.
   connectors: { checkEveryMin: number; usageDays: number; probeTimeoutSec: number; probeConcurrency: number };
@@ -133,7 +134,7 @@ export const VAULT_CONFIG_DEFAULTS: VaultConfig = {
   workspaces: { activeDays: 7, idleDays: 30, commits: 10, recentSessions: 12, ignoreCommitSubjects: ["^vault backup:"], attributeByFiles: true },
   memory: { usageDays: 90, neverUsedDays: 30, dupScore: 0.8, clusterMin: 3, mapMin: 8 },
   skills: { sync: true, exclude: [] },
-  agents: { sync: true, exclude: [] },
+  agents: { sync: true, exclude: [], perTurnUsd: 1, perDayUsd: 10, cardTtlMin: 30, askTimeoutSec: 600, maxHops: 8 },
   connectors: { checkEveryMin: 15, usageDays: 30, probeTimeoutSec: 10, probeConcurrency: 4 },
   statusline: {
     segments: ["needs-you", "runs", "spend", "health"], links: true, chainPosition: "top", subagents: true, refreshSeconds: 5,

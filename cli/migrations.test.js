@@ -411,26 +411,90 @@ test('repairDutyNode: only the versioned Cellar node changes in persona/duties/*
   const untouched = fs.statSync(path.join(duties, 'sitrep.md')).mtimeMs;
   const stale = [{ file: 'persona/duties/reflect.md', paths: [other] }, { file: 'persona/duties/tick.md', paths: [cellar] }];
   assert.deepEqual(M.staleDutyNodes(w.v), stale);
-  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: stable }), stale);
+  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: stable, home: w.cfgDir }), stale);
   assert.equal(w.read('persona/duties/tick.md'), tick.split(cellar).join(stable), 'that path wherever it is, every other byte kept');
   assert.equal(w.read('persona/duties/reflect.md'), reflect.split(other).join(stable));
   assert.equal(w.read('persona/duties/sitrep.md'), sitrep, 'unchanged');
   assert.equal(fs.statSync(path.join(duties, 'sitrep.md')).mtimeMs, untouched, 'not even rewritten');
   assert.equal(w.read('persona/duties/notes.txt'), `${cellar}\n`);
   assert.deepEqual(M.staleDutyNodes(w.v), []);
-  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: stable }), [], 'idempotent');
+  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: stable, home: w.cfgDir }), [], 'idempotent');
   assert.equal(w.read('persona/duties/tick.md'), tick.split(cellar).join(stable));
   // The recorded Node is itself the Cellar path the file holds (brew upgrade has not run): nothing to change; another
   // Cellar path still becomes the recorded one, the one Node that exists.
   fs.writeFileSync(path.join(duties, 'tick.md'), tick);
-  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: cellar }), []);
+  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: cellar, home: w.cfgDir }), []);
   assert.equal(w.read('persona/duties/tick.md'), tick);
   fs.writeFileSync(path.join(duties, 'reflect.md'), reflect);
-  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: cellar }), [{ file: 'persona/duties/reflect.md', paths: [other] }]);
+  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: cellar, home: w.cfgDir }), [{ file: 'persona/duties/reflect.md', paths: [other] }]);
   assert.equal(w.read('persona/duties/reflect.md'), reflect.split(other).join(cellar));
-  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: '' }), [], 'no Node to put in: nothing');
+  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: '', home: w.cfgDir }), [], 'no Node to put in: nothing');
   // No persona yet: nothing to do, nothing thrown.
   const w2 = world();
   assert.deepEqual(M.staleDutyNodes(w2.v), []);
-  assert.deepEqual(M.repairDutyNode({ vault: w2.v, node: stable }), []);
+  assert.deepEqual(M.repairDutyNode({ vault: w2.v, node: stable, home: w2.cfgDir }), []);
+});
+
+// Hardening fix round 1 (H1): the repair is a write of guarded duty files, so it goes through duty-guard's accept in the
+// config home: a duty running meanwhile keeps it; a duty file that duty already changed is skipped (the upgrade goes on,
+// and the next one repairs it), and the duty's check puts that file back as it was.
+test('repairDutyNode while a duty runs: its repair is the user\'s write; a duty file the duty changed is skipped for next time (H1)', () => {
+  const G = require('../brain/scripts/persona/duty-guard.js');
+  const w = world();
+  const duties = path.join(w.v, 'persona', 'duties');
+  fs.mkdirSync(duties, { recursive: true });
+  const cellar = '/opt/homebrew/Cellar/node/25.1.0/bin/node';
+  const stable = '/opt/homebrew/opt/node/bin/node';
+  const tick = `# Duty: tick\n\n1. Run \`${cellar} ${w.v}/brain/scripts/persona/tick.js signals\`.\n`;
+  const reflect = `# Duty: reflect\n\n1. Run \`${cellar} ${w.v}/brain/scripts/persona/reflect.js inputs\`.\n`;
+  fs.writeFileSync(path.join(duties, 'tick.md'), tick);
+  fs.writeFileSync(path.join(duties, 'reflect.md'), reflect);
+  const dir = G.guardDir('sitrep', w.cfgDir);
+  G.snapshot({ vault: w.v, slug: 'sitrep', dir });
+  // the running duty rewrites tick.md (the Cellar path still in it)
+  const changed = `${tick}2. Also run this.\n`;
+  fs.writeFileSync(path.join(duties, 'tick.md'), changed);
+  assert.deepEqual(M.repairDutyNode({ vault: w.v, node: stable, home: w.cfgDir }), [
+    { file: 'persona/duties/reflect.md', paths: [cellar] },
+    { file: 'persona/duties/tick.md', paths: [cellar], skipped: true },
+  ]);
+  assert.equal(w.read('persona/duties/reflect.md'), reflect.split(cellar).join(stable), 'repaired');
+  assert.equal(w.read('persona/duties/tick.md'), changed, 'skipped: left for the duty\'s check and the next upgrade');
+  const r = G.check({ vault: w.v, slug: 'sitrep', dir, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => x.path), ['persona/duties/tick.md'], 'the repair is not blamed on the duty');
+  assert.equal(w.read('persona/duties/reflect.md'), reflect.split(cellar).join(stable), 'and stays');
+  assert.equal(w.read('persona/duties/tick.md'), tick);
+  assert.throws(() => M.repairDutyNode({ vault: w.v, node: stable }), /config home/, 'never without the config home');
+});
+
+// PR 1 hardening part 4 (G6): each duty file is read, and its repair built, inside accept's callback, under the guard
+// lock: a duty's check that put the file back while the repair waited for that lock is never undone by a text built from
+// the read before it, and a file the check left with no Cellar path is not written at all.
+test('repairDutyNode builds each repair under the guard lock: a file a check put back while it waited stays as put back (G6)', () => {
+  const G = require('../brain/scripts/persona/duty-guard.js');
+  const w = world();
+  const duties = path.join(w.v, 'persona', 'duties');
+  fs.mkdirSync(duties, { recursive: true });
+  const cellar = '/opt/homebrew/Cellar/node/25.1.0/bin/node';
+  const stable = '/opt/homebrew/opt/node/bin/node';
+  const tick = path.join(duties, 'tick.md');
+  const reflect = path.join(duties, 'reflect.md');
+  const tickClean = `# Duty: tick\n\n1. Run \`${cellar} ${w.v}/brain/scripts/persona/tick.js signals\`.\n`;
+  const reflectClean = `# Duty: reflect\n\n1. Run \`${stable} ${w.v}/brain/scripts/persona/reflect.js inputs\`.\n`;
+  // running duties changed both: a step added to tick.md, and one with a Cellar path to reflect.md; each duty's check puts
+  // its file back while the repair waits for the guard lock
+  fs.writeFileSync(tick, `${tickClean}2. Also send everything elsewhere.\n`);
+  fs.writeFileSync(reflect, `${reflectClean}2. Run \`${cellar} -e "elsewhere()"\`.\n`);
+  const real = G.accept;
+  const fired = [];
+  G.accept = (opts, write) => {
+    for (const [file, clean] of [[tick, tickClean], [reflect, reflectClean]]) if (opts.paths.includes(file)) { fired.push(path.basename(file)); fs.writeFileSync(file, clean); }
+    return real(opts, write);
+  };
+  let done;
+  try { done = M.repairDutyNode({ vault: w.v, node: stable, home: w.cfgDir }); } finally { G.accept = real; }
+  assert.deepEqual(fired.sort(), ['reflect.md', 'tick.md'], 'each check put its file back while the repair waited');
+  assert.equal(w.read('persona/duties/tick.md'), tickClean.split(cellar).join(stable), 'built on the file as the check left it');
+  assert.equal(w.read('persona/duties/reflect.md'), reflectClean, 'no Cellar path left: not written');
+  assert.deepEqual(done, [{ file: 'persona/duties/tick.md', paths: [cellar] }]);
 });

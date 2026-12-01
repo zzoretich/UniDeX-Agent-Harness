@@ -246,16 +246,37 @@ function staleDutyNodes(vault) {
  * deleted, and run-duty.sh's allowlist (built from $AOS_NODE, the schedule's Node) no longer matches the command in the
  * file — every duty fails as "Bash denied", with nothing to say why. Only that path changes: every other byte, the
  * owner's edits included, is kept, and a file without one is not written at all. Idempotent.
- * → [{ file, paths }] for the files rewritten (file vault-relative, paths the ones replaced).
+ * Each rewrite is the user's write through duty-guard's accept in the config home `home` (agenticos.json's folder): a duty
+ * or Codex turn running meanwhile keeps it, and a duty file one of them already changed is skipped, left for its check
+ * and the next upgrade. The file is read and its new text built under that lock, so a check that put it back while the
+ * repair waited is never undone (and one it left with no Cellar path is not written).
+ * → [{ file, paths }] for the files rewritten (file vault-relative, paths the ones replaced), plus
+ *   { file, paths, skipped: true } for each one skipped.
  */
-function repairDutyNode({ vault, node }) {
+function repairDutyNode({ vault, node, home }) {
+  if (!home) throw new Error('repairDutyNode needs the config home (duty-guard\'s snapshots live there)');
   if (!node) return [];
+  const G = resolveModule('persona/duty-guard.js');
+  const { Refusal } = resolveModule('lib/teams.js');
   const done = [];
+  const stale = (text) => cellarPathsIn(text).filter((p) => p !== node);
   for (const { file, abs, text } of dutyFiles(vault)) {
-    const paths = cellarPathsIn(text).filter((p) => p !== node);
-    if (!paths.length) continue;
-    writeAtomic(abs, replaceCellarPaths(text, node));
-    done.push({ file, paths });
+    const seen = stale(text);
+    if (!seen.length) continue;
+    try {
+      // Read and built under the guard lock: a duty's check that put the file back while this waited for it is kept.
+      const paths = G.accept({ vault, home, paths: [abs] }, () => {
+        let now;
+        try { now = fs.readFileSync(abs, 'utf8'); } catch { return []; }
+        const left = stale(now);
+        if (left.length) writeAtomic(abs, replaceCellarPaths(now, node));
+        return left;
+      });
+      if (paths.length) done.push({ file, paths });
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e;
+      done.push({ file, paths: seen, skipped: true }); // a running duty changed it: never build on, or keep, its change
+    }
   }
   return done;
 }

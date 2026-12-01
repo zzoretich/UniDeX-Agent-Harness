@@ -12,6 +12,10 @@
  *                          a tool list without a writing tool → sandbox_mode = "read-only"
  *   toClaude(agent, ctx)   Codex → Claude Code: name, description, developer_instructions as the body behind a host note;
  *                          sandbox_mode = "read-only" → a read-only tool list
+ *   agentFile(host, { name, description, body })   a new agent's own file in that host's shape (no marker: not a mirror),
+ *                          which `aos agent new` writes (spec 2026-11-29-agents-chat §4.8)
+ *   withInstructions(host, text, body)   the file with its instructions replaced and every other line kept: an approved
+ *                          `instructions` card (D33)
  * Models, effort, colours, MCP servers and hooks are never carried (a Claude alias never goes to Codex, an OpenAI model
  * means nothing to Claude Code); a comment in the mirror names what was left out.
  *
@@ -37,9 +41,11 @@ function sha(text) { return crypto.createHash('sha256').update(text).digest('hex
 // ── TOML subset ──────────────────────────────────────────────────────────────
 
 /**
- * { top, tables, dotted }: top-level keys with their values (strings of all four kinds, arrays, inline tables,
- * booleans; any other scalar as its number or raw text), the table headers seen, and top-level dotted keys. Keys under a
- * table are parsed and dropped. Throws on anything malformed.
+ * { top, tables, dotted, spans, topEnd, src }: top-level keys with their values (strings of all four kinds, arrays, inline
+ * tables, booleans; any other scalar as its number or raw text), the table headers seen, and top-level dotted keys. Keys
+ * under a table are parsed and dropped. `src` is the text as read (no BOM, CRLF as LF); `spans` holds each top-level
+ * key's lines as [start, end) in it, and `topEnd` where the last top-level key's lines end (0 with none). Throws on
+ * anything malformed.
  */
 function parseToml(text) {
   const s = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
@@ -47,6 +53,8 @@ function parseToml(text) {
   const top = {};
   const tables = [];
   const dotted = [];
+  const spans = {};
+  let topEnd = 0;
   let table = null;
   const fail = (m, at = i) => { throw new Error(`line ${s.slice(0, at).split('\n').length}: ${m}`); };
   const ws = () => { while (s[i] === ' ' || s[i] === '\t') i++; };
@@ -195,11 +203,13 @@ function parseToml(text) {
     const v = value();
     eol();
     if (table !== null) continue;
+    topEnd = Math.min(i, s.length);
     if (key.length > 1) { dotted.push(key.join('.')); continue; }
     if (Object.prototype.hasOwnProperty.call(top, key[0])) fail(`duplicate key ${key[0]}`, start);
     top[key[0]] = v;
+    spans[key[0]] = [start, topEnd];
   }
-  return { top, tables, dotted };
+  return { top, tables, dotted, spans, topEnd, src: s };
 }
 
 function tomlEscape(c) {
@@ -377,6 +387,39 @@ function toClaude(a, ctx) {
   return { ok: true, name, readOnly, content: mark(lines, head.length, { id: ctx.id || name, from: 'codex', source: ctx.source, sourceHash: ctx.sourceHash }) };
 }
 
+// ── an agent's own file (agents-chat §4.8, D33) ──────────────────────────────
+
+/** Instructions as a file holds them: LF line breaks, trimmed, one final newline. */
+const instructionsText = (body) => `${String(body || '').replace(/\r\n?/g, '\n').trim()}\n`;
+
+/** See the module comment. `name` is the agent's id, which both hosts load it by; the caller checks it. */
+function agentFile(host, { name, description, body }) {
+  if (host === 'codex') {
+    return [`name = ${tomlString(name)}`, `description = ${tomlString(description)}`, `developer_instructions = ${tomlString(instructionsText(body), { multiline: true })}`, ''].join('\n');
+  }
+  return ['---', `name: ${name}`, `description: ${ST.yamlScalar(description)}`, '---', '', instructionsText(body)].join('\n');
+}
+
+/** See the module comment: a .md keeps its frontmatter as written (an empty one too) and its line breaks (a CRLF file
+ *  stays CRLF); a .toml its other keys and tables, with developer_instructions rewritten in place (or added after the last
+ *  top-level key). Throws when it cannot be read. */
+function withInstructions(host, text, body) {
+  const b = instructionsText(body);
+  if (host === 'codex') {
+    const t = parseToml(text);
+    const line = `developer_instructions = ${tomlString(b, { multiline: true })}\n`;
+    const at = t.spans.developer_instructions;
+    if (at) return t.src.slice(0, at[0]) + line + t.src.slice(at[1]);
+    const head = t.src.slice(0, t.topEnd);
+    return `${head}${head && !head.endsWith('\n') ? '\n' : ''}${line}${t.src.slice(t.topEnd)}`;
+  }
+  // The keys group is lazy as a whole: an empty frontmatter closes at its own `---`, never at a `---` rule in the body.
+  const m = String(text).match(/^(\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*)(?:\r?\n|$)/);
+  if (!m) throw new Error('no YAML frontmatter');
+  const eol = /^\uFEFF?---[ \t]*\r\n/.test(m[1]) ? '\r\n' : '\n';
+  return `${m[1]}${eol}${eol}${b.replace(/\n/g, eol)}`;
+}
+
 /** Same agent written by hand on both hosts: the instructions agree once the host wording is set aside. */
 function sameInstructions(claudeAgent, codexAgent) {
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -385,5 +428,5 @@ function sameInstructions(claudeAgent, codexAgent) {
 
 module.exports = {
   RESERVED, READ_ONLY_TOOLS, sha, parseToml, tomlString, frontKeys, readClaude, readCodex, isReadOnlyTools,
-  readMarker, isPristine, toCodex, toClaude, sameInstructions,
+  readMarker, isPristine, toCodex, toClaude, sameInstructions, agentFile, withInstructions,
 };

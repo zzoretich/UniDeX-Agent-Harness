@@ -1,0 +1,233 @@
+'use strict';
+/**
+ * agent-threads.js — the files behind the Agents chat (spec 2026-11-29-agents-chat-design, D21, D24). The chat lives in
+ * <vault>/persona/agents/<id>/ (threadDir; persona/groups/<id>/ for a group), the folder the agent may write:
+ *
+ *   thread.jsonl   the chat, one row per line, append-only
+ *
+ * What decides how a turn runs lives outside the vault, in <config home>/agenticos-agents/<id>/ (approvalDir, made 0700),
+ * so no turn can rewrite it (agent-run.js pathsFor):
+ *
+ *   state.json     sessions, queue, held
+ *   running.json   the one-turn lock: the runner's pid, its start time, the run id and the input it serves (no text);
+ *                  one with no start time (ps could not tell it) holds for STALE_LOCK_MS only
+ *   agent.json     workdirs the agent may write (D24)
+ *   allow.json, cards/   the approval state, so an agent cannot answer its own card
+ *
+ * Every function takes the folder it works on. Readers skip a line that does not parse: an unparsable last line is an
+ * append that was cut short.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const fsx = require('./fsx.js');
+const teams = require('./teams.js');
+const host = require('./host.js');
+
+const PERSONA_ID = 'persona';
+const ROW_KINDS = ['user', 'text', 'step', 'ask', 'asked', 'answer', 'card', 'decision', 'routine', 'team', 'run'];
+const THREAD = 'thread.jsonl';
+const BLOCK = 64 * 1024;
+/** How long a lock with no recorded process start counts as alive, and how long a spawn marker (agent-run.js) or an
+ *  unreadable lock is given before it is called stale. */
+const STALE_LOCK_MS = 10000;
+
+function checkId(id) {
+  if (typeof id !== 'string' || !teams.AGENT_RE.test(id) || id === '.' || id === '..') throw new Error(`bad agent id: ${id}`);
+  return id;
+}
+
+/** <vault>/persona/agents/<id>, or persona/groups/<id> for a group. Throws on a bad id. */
+function threadDir(vault, id, { group = false } = {}) {
+  return path.join(vault, 'persona', group ? 'groups' : 'agents', checkId(id));
+}
+
+/** The agent's approval folder, outside the vault. */
+function approvalDir(id, env = process.env) {
+  return path.join(host.aosConfigHome(env), 'agenticos-agents', checkId(id));
+}
+
+function newRowId() { return `r_${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`; }
+
+/** 'a+' that never follows a symlink where the OS has O_NOFOLLOW (macOS, Linux); appendRow's lstat covers the rest. */
+const APPEND_NOFOLLOW = fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW || 0);
+const notAFile = (file) => new Error(`${file} is a symlink or not a regular file: the runtime never appends through it`);
+const linked = (file) => new Error(`${file} is a hard link (another name for the same file): the runtime never appends through it`);
+
+/** Append one row to the thread; a torn last line (no newline) is ended first. Returns the stamped row. Throws when
+ *  thread.jsonl is a symlink, a hard link (more than one name) or not a regular file: a Codex turn can rewrite its own
+ *  chat folder, and a thread swapped for a link would send the runtime's appends into any file the user can write
+ *  (another agent's thread among them). */
+function appendRow(dir, row) {
+  if (!row || !ROW_KINDS.includes(row.kind)) throw new Error(`bad row kind: ${row && row.kind}`);
+  const stamped = { ...row, schema: 1, id: row.id || newRowId(), ts: row.ts || new Date().toISOString() };
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, THREAD);
+  let st = null;
+  try { st = fs.lstatSync(file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+  if (st && !st.isFile()) throw notAFile(file);
+  if (st && st.nlink !== 1) throw linked(file);
+  let fd;
+  try { fd = fs.openSync(file, APPEND_NOFOLLOW, 0o666); } catch (e) { throw e && e.code === 'ELOOP' ? notAFile(file) : e; }
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile()) throw notAFile(file); // a FIFO or device put there after the lstat (a link fails the open)
+    if (opened.nlink !== 1) throw linked(file); // a hard link made after the lstat
+    const size = opened.size;
+    let prefix = '';
+    if (size > 0) {
+      const b = Buffer.alloc(1);
+      fs.readSync(fd, b, 0, 1, size - 1);
+      if (b[0] !== 0x0a) prefix = '\n';
+    }
+    fs.writeSync(fd, prefix + JSON.stringify(stamped) + '\n');
+  } finally { fs.closeSync(fd); }
+  return stamped;
+}
+
+/** The thread's rows (the last `last` complete lines when given) and how many lines did not parse. */
+function readRows(dir, { last } = {}) {
+  const file = path.join(dir, THREAD);
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return { rows: [], torn: 0 }; }
+  let lines;
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (!last) {
+      lines = fs.readFileSync(fd, 'utf8').split('\n');
+    } else {
+      // read blocks backwards until there are more than `last` newlines (the first piece may be partial)
+      let pos = size;
+      let chunks = [];
+      let newlines = 0;
+      while (pos > 0 && newlines <= last) {
+        const len = Math.min(BLOCK, pos);
+        pos -= len;
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, pos);
+        for (let i = 0; i < len; i++) if (buf[i] === 0x0a) newlines++;
+        chunks.unshift(buf);
+      }
+      const text = Buffer.concat(chunks).toString('utf8');
+      lines = text.split('\n');
+      if (pos > 0) lines.shift(); // starts mid-line
+    }
+  } finally { fs.closeSync(fd); }
+  lines = lines.filter((l) => l.trim());
+  if (last) lines = lines.slice(-last);
+  const rows = [];
+  let torn = 0;
+  for (const l of lines) {
+    try {
+      const r = JSON.parse(l);
+      if (r && typeof r === 'object') rows.push(r); else torn++;
+    } catch { torn++; }
+  }
+  return { rows, torn };
+}
+
+const defaultState = () => ({ schema: 1, sessions: {}, queue: [], held: null });
+const stateFile = (dir) => path.join(dir, 'state.json');
+const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** state.json, or the default state when it is missing or corrupt; each known field has its type (a hand edit or an
+ *  older writer cannot hand the worker a null queue or an array of sessions). */
+function readState(dir) {
+  let s = null;
+  try { s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8')); } catch { /* missing or corrupt */ }
+  if (!plainObject(s)) return defaultState();
+  return {
+    ...defaultState(), ...s,
+    sessions: plainObject(s.sessions) ? s.sessions : {},
+    queue: Array.isArray(s.queue) ? s.queue : [],
+    held: plainObject(s.held) ? s.held : null,
+  };
+}
+
+/** Read, change (fn mutates or returns a new state) and write state.json under its lock. Returns the written state. */
+function updateState(dir, fn) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return teams.withLock(stateFile(dir), () => {
+    const cur = readState(dir);
+    const out = fn(cur);
+    const next = out === undefined ? cur : out;
+    fsx.writeAtomic(stateFile(dir), JSON.stringify(next, null, 2) + '\n');
+    return next;
+  });
+}
+
+/** agent.json's workdirs (strings only); missing or corrupt reads as none. */
+function readAgentConfig(dir) {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(dir, 'agent.json'), 'utf8'));
+    const w = c && Array.isArray(c.workdirs) ? c.workdirs.filter((x) => typeof x === 'string') : [];
+    return { workdirs: w };
+  } catch { return { workdirs: [] }; }
+}
+
+const lockFile = (dir) => path.join(dir, 'running.json');
+
+/** Take the one-turn lock: false when a lock file exists, alive or not (reaping a dead one is releaseLock's caller's job).
+ *  The record is written to a temp file and linked into place, so running.json is never seen empty. */
+function takeLock(dir, info = {}) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const rec = { ...info, pid: process.pid, start: teams.processStart(process.pid), startedAt: new Date().toISOString() };
+  const tmp = path.join(dir, `running.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(rec), { flag: 'wx' });
+    try { fs.linkSync(tmp, lockFile(dir)); } catch (e) { if (e && e.code === 'EEXIST') return false; throw e; }
+    return true;
+  } finally { try { fs.unlinkSync(tmp); } catch { /* already gone */ } }
+}
+
+function unreadable(dir) {
+  let mtimeMs = null;
+  try { mtimeMs = fs.statSync(lockFile(dir)).mtimeMs; } catch { /* gone since */ }
+  return { alive: false, unreadable: true, mtimeMs };
+}
+
+/** Whether `pid` is still the process that recorded `start` (ms; null when it recorded none): alive, and, when both
+ *  starts are known, ps gives the same one within 2 s (a reused pid is not). The one-turn lock and duty-guard's snapshot
+ *  owners are judged by it. */
+function processAlive(pid, start) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); } catch (e) { if (!e || e.code !== 'EPERM') return false; }
+  if (!Number.isFinite(start)) return true;
+  const now = teams.processStart(pid);
+  return now === null || Math.abs(now - start) <= 2000;
+}
+
+/** The lock record plus `alive`, or null when there is no lock. A record with a process start is alive while that pid
+ *  is (and ps, when it can tell, gives the same start); one without is alive only while its pid is and for STALE_LOCK_MS
+ *  after it was written (a forged or foreign lock naming a live pid would otherwise hold the queue forever). */
+function lockInfo(dir) {
+  let rec;
+  try { rec = JSON.parse(fs.readFileSync(lockFile(dir), 'utf8')); } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    return unreadable(dir); // present but empty or unparsable: not provably dead, so a reaper should allow a grace period
+  }
+  if (!rec || typeof rec !== 'object') return unreadable(dir);
+  let alive = processAlive(rec.pid, Number.isFinite(rec.start) ? rec.start : null);
+  if (alive && !Number.isFinite(rec.start)) {
+    let age = -1;
+    try { age = Date.now() - Math.floor(fs.statSync(lockFile(dir)).mtimeMs); } catch { /* gone since */ }
+    alive = age >= 0 && age < STALE_LOCK_MS; // a time in the future (the clock went back) is stale too
+  }
+  return { ...rec, alive };
+}
+
+/** Release the lock. With `run`, only that run's (a worker never drops a lock another turn took since); without it,
+ *  whatever is there (the reaper, which has just found it dead). → whether a lock file was removed. */
+function releaseLock(dir, { run } = {}) {
+  if (run !== undefined && run !== null) {
+    let rec = null;
+    try { rec = JSON.parse(fs.readFileSync(lockFile(dir), 'utf8')); } catch { return false; }
+    if (!rec || rec.run !== run) return false;
+  }
+  try { fs.unlinkSync(lockFile(dir)); return true; } catch { return false; }
+}
+
+module.exports = {
+  PERSONA_ID, ROW_KINDS, STALE_LOCK_MS, threadDir, approvalDir, appendRow, readRows, readState, updateState, readAgentConfig,
+  takeLock, lockInfo, releaseLock, processAlive,
+};

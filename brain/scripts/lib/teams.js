@@ -13,8 +13,10 @@
  *
  * Every board write holds the board's fsx lock. `put` is the lead's write; `expect` makes any write a compare-and-set
  * against the item's snapshot (D3). The user's decisions (gates, budgets, pause, set, members) are refused under
- * AOS_HEADLESS=1, so no dispatched seat or duty can record one (D4). Readers skip a line that does not parse: a bad
- * complete line is someone's hand edit, an unparsable last line is an append still in flight.
+ * AOS_HEADLESS=1, so no dispatched seat or duty can record one (D4). Every TEAM.md write (new, init, set, pause, member)
+ * goes through duty-guard's accept, so a duty or Codex turn running meanwhile keeps it as the user's (agents-chat A7).
+ * Readers skip a line that does not parse: a bad complete line is someone's hand edit, an unparsable last line is an
+ * append still in flight.
  */
 const fs = require('fs');
 const os = require('os');
@@ -35,6 +37,9 @@ const ITEM_RE = /^[a-z0-9][a-z0-9._-]{0,80}$/;
 const AGENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/;
 const WAIT_POLL_MS = 2000;
 const START_GRACE_MS = 120000;
+/** The agent a team lead names to be the Chief of Staff (agents-chat D30; agent-threads.js PERSONA_ID): no agent file
+ *  has it, so a lead may name it and a seat may not. */
+const CHIEF_AGENT = 'persona';
 
 /** A refusal: the request is well formed, the team's state says no (exit 1). */
 class Refusal extends Error {}
@@ -196,6 +201,21 @@ function listTeams(root) {
   return names.filter((n) => ID_RE.test(n) && fs.existsSync(path.join(root, n, 'TEAM.md'))).sort();
 }
 
+/** The Chief of Staff's team (spec 2026-11-29-agents-chat D30), or null: the first top-level team in listTeams' order (no
+ *  parent, its own, or one that is no team, as hud/src/data/teams.ts orderTeams roots them) whose lead member's agent is
+ *  CHIEF_AGENT. An unreadable TEAM.md is skipped. */
+function chiefTeam(root) {
+  const ids = listTeams(root);
+  for (const id of ids) {
+    let t;
+    try { t = readTeam(root, id); } catch { continue; }
+    const top = !t.parent || String(t.parent) === t.id || !ids.includes(String(t.parent));
+    const lead = leadOf(t);
+    if (top && lead && lead.agent === CHIEF_AGENT) return t;
+  }
+  return null;
+}
+
 // ── JSONL ──
 
 function readJsonl(file) {
@@ -242,7 +262,7 @@ function tail(t, { n = 20, item } = {}) {
 
 // ── board writes ──
 
-function withLock(file, fn) { return fsx.withLockSync(file, fn, { timeoutMs: 10000 }); }
+function withLock(file, fn, opts = {}) { return fsx.withLockSync(file, fn, { timeoutMs: 10000, ...opts }); }
 function withBoard(t, fn) { return withLock(path.join(t.dir, 'board.jsonl'), fn); }
 
 /** True when `want`, a partial object, matches `have`: objects key by key (recursively), anything else by JSON equality. */
@@ -402,13 +422,20 @@ function setBudget(t, { item, usd, expect, env = process.env, now = new Date() }
   return row;
 }
 
-function rewriteTeamMd(t, fn) {
+/** fn() as the user's write of a team's TEAM.md `file` (duty-guard accept, agents-chat A7): a duty or Codex turn running
+ *  meanwhile keeps it instead of restoring it as its own, and a TEAM.md one of them changed refuses the write. `env` may
+ *  name nothing (a test's): accept fills in this process's. */
+function asUserWrite(vault, file, env, fn) {
+  return require('../persona/duty-guard.js').accept({ vault, env, paths: [file] }, fn);
+}
+
+function rewriteTeamMd(t, fn, env) {
   const file = path.join(t.dir, 'TEAM.md');
-  fsx.updateSync(file, (text) => {
+  asUserWrite(t.vault, file, env, () => fsx.updateSync(file, (text) => {
     const next = fn(text);
     parseFrontmatter(next); // never write a TEAM.md the parser would refuse
     return next;
-  });
+  }));
 }
 
 /** Pause or resume a whole team (the DISABLED file) or one member (its `paused` key). */
@@ -421,7 +448,7 @@ function setPaused(t, { memberId, paused, env = process.env }) {
     return { team: t.id, paused };
   }
   if (!member(t, memberId)) throw new Refusal(`${memberId} is not on ${t.id}`);
-  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, 'paused', !!paused));
+  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, 'paused', !!paused), env);
   return { team: t.id, member: memberId, paused: !!paused };
 }
 
@@ -438,7 +465,7 @@ function setMember(t, { memberId, key, value, env = process.env }) {
   if (!presetsFor(key).includes(value)) throw new UsageError(`${key} must be one of ${presetsFor(key).join(', ')}`);
   if (!member(t, memberId)) throw new Refusal(`${memberId} is not on ${t.id}`);
   if (key === 'provider' && memberId === t.lead && value === 'opposite') throw new Refusal('the lead runs interactively, so it has no opposite provider');
-  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, key, value));
+  rewriteTeamMd(t, (text) => rewriteMember(text, memberId, key, value), env);
   return { team: t.id, member: memberId, key, value };
 }
 
@@ -465,7 +492,7 @@ function addMember(t, { agent, env = process.env, claudeDir, codexDir }) {
     id, name: titleCase(id), role: 'Member', agent, provider: where.claude ? 'claude' : 'codex',
     model: 'inherit', effort: 'inherit', stage: ['all'], skills: [], voice: '', paused: false,
   };
-  rewriteTeamMd(t, (text) => addMemberBlock(text, fields));
+  rewriteTeamMd(t, (text) => addMemberBlock(text, fields), env);
   return { team: t.id, member: id, agent };
 }
 
@@ -475,7 +502,7 @@ function removeMember(t, { memberId, env = process.env }) {
   if (!member(t, memberId)) throw new Refusal(`${memberId} is not on ${t.id}`);
   const busy = [...boardItems(t).values()].filter((it) => it.status !== 'done' && owners(it).includes(memberId)).map((it) => it.id);
   if (busy.length) throw new Refusal(`${memberId} still owns ${busy.join(', ')}; reassign first`);
-  rewriteTeamMd(t, (text) => removeMemberBlock(text, memberId));
+  rewriteTeamMd(t, (text) => removeMemberBlock(text, memberId), env);
   return { team: t.id, member: memberId, removed: true };
 }
 
@@ -487,23 +514,28 @@ function initTeam(root, { templatesDir, id = 'example' }) {
   const dest = path.join(root, id);
   if (fs.existsSync(dest)) throw new Refusal(`persona/teams/${id} already exists`);
   fs.mkdirSync(root, { recursive: true });
-  fs.cpSync(src, dest, { recursive: true });
-  if (id !== 'example') {
-    const file = path.join(dest, 'TEAM.md');
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^id: example$/m, `id: ${id}`));
-  }
+  asUserWrite(path.resolve(root, '..', '..'), path.join(dest, 'TEAM.md'), {}, () => {
+    fs.cpSync(src, dest, { recursive: true });
+    if (id !== 'example') {
+      const file = path.join(dest, 'TEAM.md');
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^id: example$/m, `id: ${id}`));
+    }
+  });
   return { team: id, dir: dest };
 }
 
-/** Make persona/teams/<id>/ with one member, the lead the user picked, and the example template's gates, notify and budget. */
+/** Make persona/teams/<id>/ with one member, the lead the user picked, and the example template's gates, notify and budget.
+ *  The lead may be the Chief of Staff (CHIEF_AGENT, D30), which has no agent file: its member has no provider, since its
+ *  host is persona.runner's. */
 function newTeam(root, { id, name, lead, parent = null, templatesDir, env = process.env, claudeDir, codexDir, now = new Date() }) {
   assertInteractive(env, 'Creating a team');
   if (!ID_RE.test(id || '')) throw new UsageError(`bad team id: ${id || '(none)'}`);
   const title = String(name || '').trim();
   if (!title || title.length > 60 || /[\0-\x1f\x7f-\x9f\u2028\u2029]/.test(String(name))) throw new UsageError('--name must be 1 to 60 characters on one line, with no control character');
   if (!AGENT_RE.test(lead || '')) throw new UsageError(`bad agent name: ${lead || '(none)'}`);
-  const where = agentFiles(lead, { claudeDir, codexDir });
-  if (!where.claude && !where.codex) throw new Refusal(`no agent named ${lead} in either host's agents folder`);
+  const chief = lead === CHIEF_AGENT;
+  const where = chief ? null : agentFiles(lead, { claudeDir, codexDir });
+  if (!chief && !where.claude && !where.codex) throw new Refusal(`no agent named ${lead} in either host's agents folder`);
   const memberId = memberIdFor(id, lead);
   if (!ID_RE.test(memberId)) throw new UsageError(`cannot derive a member id from ${lead}`);
   const tpl = path.join(templatesDir, 'example', 'TEAM.md');
@@ -528,13 +560,16 @@ function newTeam(root, { id, name, lead, parent = null, templatesDir, env = proc
       `updated: ${now.toISOString().slice(0, 10)}`, '---', '',
     ].join('\n');
     const text = addMemberBlock(head, {
-      id: memberId, name: titleCase(memberId), role: 'Team lead', agent: lead, provider: where.claude ? 'claude' : 'codex',
+      id: memberId, name: chief ? 'Chief of Staff' : titleCase(memberId), role: 'Team lead', agent: lead,
+      ...(chief ? {} : { provider: where.claude ? 'claude' : 'codex' }),
       model: 'inherit', effort: 'inherit', stage: ['all'], skills: [], voice: '', paused: false,
     });
     const full = `${text.replace(/\n*$/, '\n')}\n# ${title} team\n`;
     parseFrontmatter(full); // never write a TEAM.md the parser would refuse
-    fs.mkdirSync(dest);
-    fs.writeFileSync(path.join(dest, 'TEAM.md'), full);
+    asUserWrite(path.resolve(root, '..', '..'), path.join(dest, 'TEAM.md'), env, () => {
+      fs.mkdirSync(dest);
+      fs.writeFileSync(path.join(dest, 'TEAM.md'), full);
+    });
     return { team: id, member: memberId, agent: lead, dir: dest };
   });
 }
@@ -695,8 +730,8 @@ function readState(t) {
 }
 
 module.exports = {
-  KINDS, DEFAULT_STAGES, STATUSES, GATE_STATES, PROVIDERS, EFFORTS, SET_KEYS, ID_RE, ITEM_RE, Refusal, UsageError,
-  teamsRoot, parseScalar, formatScalar, parseFrontmatter, rewriteMember, addMemberBlock, removeMemberBlock, readTeam, listTeams,
+  KINDS, DEFAULT_STAGES, STATUSES, GATE_STATES, PROVIDERS, EFFORTS, SET_KEYS, ID_RE, ITEM_RE, AGENT_RE, CHIEF_AGENT, Refusal, UsageError,
+  teamsRoot, parseScalar, formatScalar, parseFrontmatter, rewriteMember, addMemberBlock, removeMemberBlock, readTeam, listTeams, chiefTeam,
   guardPut, readJsonl, appendJsonl, boardItems, owners, member, leadOf, post, tail, withLock, withBoard, matches, checkExpect, writeItem, put,
   decideGate, setBudget, setPaused, presetsFor, setMember, agentFiles, memberIdFor, addMember, removeMember, initTeam, newTeam,
   runningDir, processStart, dispatchAlive, liveMarkers, reapKilledRuns, runLine, waitForRun, memberStatus, pendingGates, readState,

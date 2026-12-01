@@ -375,6 +375,60 @@ function seatArgs(host, { agent, prompt = '', body = '', model, effort, budget, 
   return { argv, stdin: '' };
 }
 
+/** The `<context>` block a chat turn's prompt opens with: state, memory, then a group's rows; '' when all are empty. */
+function contextBlock({ state, memory, group } = {}) {
+  const parts = [['STATE', state], ['MEMORY', memory], ['GROUP', group]]
+    .map(([k, v]) => [k, String(v || '').trim()]).filter(([, v]) => v).map(([k, v]) => `${k}:\n${v}`);
+  return parts.length ? `<context>\n${parts.join('\n\n')}\n</context>\n\n` : '';
+}
+
+/**
+ * { argv, stdin } for one chat turn of an agent (or, with persona, the Chief) on `host`. Claude resumes with --resume,
+ * or starts with --session-id; Codex resumes through `exec ... resume <session>` (the parent flags come first, and
+ * --approve-for-me picks the sandbox, so hooks stay on). `disallowed` is Claude's --disallowedTools (the agent's own
+ * thread file, which its chat-folder Edit rule would otherwise allow); Codex has no such flag.
+ */
+function agentArgs(host, { agent, persona = false, system = '', prompt = '', context = '', session, newSession, model, effort, budget, allowed = [], disallowed = [], cwd, addDirs = [] } = {}) {
+  const set = (v) => v !== undefined && v !== null && v !== '' && v !== 'inherit';
+  const text = `${context || ''}${prompt || ''}`;
+  if (host === 'codex') {
+    if (!cwd) throw new Error('agentArgs: a codex turn needs its cwd');
+    const argv = ['exec', '--json', '--approve-for-me', '--skip-git-repo-check', '-C', String(cwd)];
+    for (const d of addDirs) argv.push('--add-dir', String(d));
+    if (set(model)) argv.push('-m', String(model));
+    if (CODEX_EFFORTS.includes(effort)) argv.push('-c', `model_reasoning_effort="${effort}"`);
+    if (session) { argv.push('resume', String(session), '-'); return { argv, stdin: text.trim() }; }
+    argv.push('-');
+    const parts = [system, text].map((s) => String(s || '').trim()).filter(Boolean);
+    return { argv, stdin: parts.join('\n\n---\n\n') };
+  }
+  if (!persona && !agent) throw new Error('agentArgs: a claude turn needs its agent');
+  const argv = ['-p', text, '--output-format', 'stream-json', '--verbose'];
+  if (session) argv.push('--resume', String(session));
+  else if (newSession) argv.push('--session-id', String(newSession));
+  if (!persona) argv.push('--agent', String(agent));
+  else if (String(system || '').trim()) argv.push('--append-system-prompt', String(system));
+  argv.push('--permission-mode', 'default', '--permission-prompts', 'host', '--permission-prompt-tool', 'mcp__plugin_agenticos_agenticos__approve');
+  if (allowed.length) argv.push('--allowedTools', allowed.join(','));
+  if (disallowed.length) argv.push('--disallowedTools', disallowed.join(','));
+  if (set(budget)) argv.push('--max-budget-usd', Number(budget).toFixed(2));
+  for (const d of addDirs) argv.push('--add-dir', String(d));
+  if (set(model)) argv.push('--model', String(model));
+  if (CROSS_CLAUDE_EFFORTS.includes(effort)) argv.push('--effort', effort);
+  return { argv, stdin: '' };
+}
+
+/**
+ * The argv of `aos agent attach` (agents-chat D29, §4.7 Open in Code): the agent's saved session, resumed interactively in
+ * the terminal it runs in. Claude: `--resume <session>`, plus `--agent <name>` for an agent (the Chief of Staff gets its
+ * IDENTITY from the session's own injection); Codex: `resume <session>`.
+ */
+function attachArgs(host, { session, agent = null } = {}) {
+  if (!session) throw new Error('attachArgs: a session to resume');
+  if (host === 'codex') return ['resume', String(session)];
+  return ['--resume', String(session), ...(agent ? ['--agent', String(agent)] : [])];
+}
+
 /** What a headless child never inherits: CLAUDECODE would tell claude it runs inside another session. */
 const HEADLESS_UNSET = ['CLAUDECODE'];
 
@@ -398,4 +452,4 @@ function main(argv) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { resolveRunner, resolveChief, chiefEffort, graphRunner, resolveBin, runnerArgs, crossArgs, seatArgs, codexMcpServers, headlessEnv, hostEnabled, codexHomeOf, HEADLESS_UNSET, HOSTS, CODEX_EFFORTS, CLAUDE_EFFORTS, CROSS_CLAUDE_EFFORTS, CROSS_MODES, CODEX_OFF, SEAT_CODEX_TAIL, SESSION_EFFORTS };
+module.exports = { resolveRunner, resolveChief, chiefEffort, graphRunner, resolveBin, runnerArgs, crossArgs, seatArgs, agentArgs, attachArgs, contextBlock, codexMcpServers, headlessEnv, hostEnabled, codexHomeOf, HEADLESS_UNSET, HOSTS, CODEX_EFFORTS, CLAUDE_EFFORTS, CROSS_CLAUDE_EFFORTS, CROSS_MODES, CODEX_OFF, SEAT_CODEX_TAIL, SESSION_EFFORTS };

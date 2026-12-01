@@ -312,3 +312,66 @@ test('resolveChief: failover off — auto takes the first host installed, as bef
   const moved = pre20({ persona: { runner: 'auto', model: 'claude-opus-5-5', codexModel: 'gpt-6-sol', failover: true, perDayUsd: 6 } });
   assert.deepEqual(pick(await H.resolveChief(moved, chiefDeps({ signedOut: ['claude'] }))), { host: 'codex', model: 'gpt-6-sol', effort: 'medium', reason: 'auto', failover: [], skipped: ['claude: signed out'] });
 });
+
+test('agentArgs: claude, an agent resuming its chat session', () => {
+  const r = H.agentArgs('claude', { agent: 'assistant', prompt: 'hi', session: 'S1', budget: 1, allowed: ['Read', 'Edit(persona/agents/assistant/**)'] });
+  assert.deepEqual(r.argv, ['-p', 'hi', '--output-format', 'stream-json', '--verbose', '--resume', 'S1', '--agent', 'assistant',
+    '--permission-mode', 'default', '--permission-prompts', 'host', '--permission-prompt-tool', 'mcp__plugin_agenticos_agenticos__approve',
+    '--allowedTools', 'Read,Edit(persona/agents/assistant/**)', '--max-budget-usd', '1.00']);
+  assert.equal(r.stdin, '');
+});
+
+test('agentArgs: claude, the Chief first turn appends its system prompt and never names an agent', () => {
+  const r = H.agentArgs('claude', { persona: true, system: 'ID', newSession: 'N1', prompt: 'hi', model: 'opus', effort: 'high', addDirs: ['/x'] });
+  assert.ok(r.argv.includes('--session-id') && r.argv[r.argv.indexOf('--session-id') + 1] === 'N1');
+  assert.equal(r.argv[r.argv.indexOf('--append-system-prompt') + 1], 'ID');
+  assert.ok(!r.argv.includes('--agent'));
+  assert.ok(!r.argv.includes('--resume'));
+  assert.ok(!r.argv.includes('--allowedTools'));
+  assert.equal(r.argv[r.argv.indexOf('--add-dir') + 1], '/x');
+  assert.equal(r.argv[r.argv.indexOf('--model') + 1], 'opus');
+  assert.equal(r.argv[r.argv.indexOf('--effort') + 1], 'high');
+  assert.throws(() => H.agentArgs('claude', { prompt: 'hi' }), /a claude turn needs its agent/);
+  assert.ok(!H.agentArgs('claude', { agent: 'a', prompt: 'hi' }).argv.some((a) => a === '--resume' || a === '--session-id'));
+});
+
+test('agentArgs: claude takes a deny list after the allow list; none means no flag; codex has no such flag', () => {
+  const deny = ['Edit(persona/agents/assistant/thread.jsonl)', 'Write(persona/agents/assistant/thread.jsonl)'];
+  const r = H.agentArgs('claude', { agent: 'assistant', prompt: 'hi', allowed: ['Read'], disallowed: deny });
+  assert.equal(r.argv[r.argv.indexOf('--disallowedTools') + 1], deny.join(','));
+  assert.ok(r.argv.indexOf('--disallowedTools') > r.argv.indexOf('--allowedTools'));
+  assert.ok(!H.agentArgs('claude', { agent: 'assistant', prompt: 'hi' }).argv.includes('--disallowedTools'));
+  assert.ok(!H.agentArgs('codex', { prompt: 'hi', cwd: os.tmpdir(), disallowed: deny }).argv.includes('--disallowedTools'));
+});
+
+test('agentArgs: the prompt opens with the context', () => {
+  const r = H.agentArgs('claude', { agent: 'assistant', prompt: 'hi', context: H.contextBlock({ memory: 'm' }) });
+  const p = r.argv[r.argv.indexOf('-p') + 1];
+  assert.ok(p.startsWith('<context>') && p.endsWith('hi'));
+});
+
+test('agentArgs: codex, first turn and resume', () => {
+  const cwd = path.join(os.tmpdir(), 'w');
+  const ctx = H.contextBlock({ state: 's' });
+  const first = H.agentArgs('codex', { agent: 'assistant', system: 'BODY', prompt: 'hi', context: ctx, cwd, addDirs: ['/a', '/b'], model: 'gpt-5', effort: 'high' });
+  assert.deepEqual(first.argv, ['exec', '--json', '--approve-for-me', '--skip-git-repo-check', '-C', cwd, '--add-dir', '/a', '--add-dir', '/b',
+    '-m', 'gpt-5', '-c', 'model_reasoning_effort="high"', '-']);
+  assert.equal(first.stdin, `BODY\n\n---\n\n${ctx}hi`);
+  const next = H.agentArgs('codex', { agent: 'assistant', system: 'BODY', prompt: 'hi', context: ctx, cwd, addDirs: ['/a'], session: 'T1' });
+  assert.deepEqual(next.argv, ['exec', '--json', '--approve-for-me', '--skip-git-repo-check', '-C', cwd, '--add-dir', '/a', 'resume', 'T1', '-']);
+  assert.equal(next.stdin, `${ctx}hi`.trim());
+  assert.throws(() => H.agentArgs('codex', { prompt: 'hi' }), /a codex turn needs its cwd/);
+});
+
+test('attachArgs: Open in Code resumes the saved session interactively; an agent by name on Claude Code (agents-chat D29)', () => {
+  assert.deepEqual(H.attachArgs('claude', { session: 'S1', agent: 'assistant' }), ['--resume', 'S1', '--agent', 'assistant']);
+  assert.deepEqual(H.attachArgs('claude', { session: 'S1' }), ['--resume', 'S1'], 'the Chief of Staff: its IDENTITY comes from the session');
+  assert.deepEqual(H.attachArgs('codex', { session: 'T1', agent: 'assistant' }), ['resume', 'T1']);
+  assert.throws(() => H.attachArgs('claude', {}), /a session to resume/);
+});
+
+test('contextBlock: empty is empty; a group rows come last', () => {
+  assert.equal(H.contextBlock({}), '');
+  assert.equal(H.contextBlock({ state: ' ', memory: '' }), '');
+  assert.equal(H.contextBlock({ group: ' g ', memory: 'm', state: 's' }), '<context>\nSTATE:\ns\n\nMEMORY:\nm\n\nGROUP:\ng\n</context>\n\n');
+});

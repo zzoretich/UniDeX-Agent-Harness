@@ -137,3 +137,18 @@ test('model pickers: Claude rows list Claude models, Codex rows the pricing tabl
   assert.ok(S.LOCAL_EMBEDDERS.includes(S.DEFAULTS.local.embedder));
   assert.ok(S.CLAUDE_MODELS.includes(S.DEFAULTS.claude.model) && S.CLAUDE_MODELS.includes(S.DEFAULTS.reasoner.model));
 });
+
+test('agents-chat D10: the five agents.* keys, their defaults and ranges; agents.perDayUsd caps the agents family', () => {
+  const want = { 'agents.perTurnUsd': [1, 0.05, 20], 'agents.perDayUsd': [10, 0, 200], 'agents.cardTtlMin': [30, 1, 1440], 'agents.askTimeoutSec': [600, 30, 3600], 'agents.maxHops': [8, 1, 20] };
+  for (const [k, [def, min, max]] of Object.entries(want)) {
+    const e = S.entry(k);
+    assert.ok(e, k);
+    assert.equal(S.defaultOf(e), def, `${k} default`);
+    assert.equal(S.validate(e, min), null, `${k} accepts ${min}`);
+    assert.equal(S.validate(e, max), null, `${k} accepts ${max}`);
+    assert.ok(S.validate(e, max + 1), `${k} refuses ${max + 1}`);
+    assert.ok(S.validate(e, min - 1), `${k} refuses ${min - 1}`);
+  }
+  assert.equal(S.entry('agents.perDayUsd').spend, 'agents');
+  assert.ok(S.SPEND_FAMILIES.includes('agents'));
+});

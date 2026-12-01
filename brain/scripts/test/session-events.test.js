@@ -81,6 +81,21 @@ test('codex: thread id, command and MCP rows, the files a patch changed, text, t
   assert.equal(state.hostSessionId, '0199-thread');
 });
 
+test('codex: an action its automatic review declined is a declined result, a declined patch changes no file (agents-chat D12)', () => {
+  const { events } = run('codex', jsonl([
+    { type: 'thread.started', thread_id: 't7' },
+    { type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'rm -rf build', status: 'in_progress' } },
+    { type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'rm -rf build', aggregated_output: '', status: 'declined' } },
+    { type: 'item.completed', item: { id: 'f1', type: 'file_change', changes: [{ path: 'notes.md', kind: 'update' }], status: 'declined' } },
+    { type: 'item.completed', item: { id: 'c2', type: 'command_execution', command: 'ls', aggregated_output: 'a', exit_code: 0, status: 'completed' } },
+    { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } },
+  ]));
+  assert.deepEqual(kinds(events), ['session', 'tool', 'tool_result', 'tool_result', 'tool_result', 'usage', 'done']);
+  assert.deepEqual([events[2].ok, events[2].declined, events[2].summary], [false, true, 'rm -rf build'], 'a declined command has no output: its summary is the command');
+  assert.deepEqual([events[3].id, events[3].ok, events[3].declined, events[3].summary], ['f1', false, true, 'apply_patch notes.md']);
+  assert.equal('declined' in events[4], false, 'an allowed command carries no declined flag');
+});
+
 test('codex: a failed turn is an error then done not ok; a bare error event alone does not end the turn', () => {
   const { events } = run('codex', jsonl([
     { type: 'thread.started', thread_id: 't9' },

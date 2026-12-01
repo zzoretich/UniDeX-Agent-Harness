@@ -29,10 +29,12 @@ function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8'))
 
 function resolveCtx(opts = {}) {
   const configDir = opts.configDir || resolveModule('lib/host.js').claudeConfigDir();
-  const userCfg = readJson(process.env.AOS_CONFIG || path.join(configDir, 'agenticos.json')) || {};
+  const configFile = process.env.AOS_CONFIG || path.join(configDir, 'agenticos.json');
+  const userCfg = readJson(configFile) || {};
   const vault = opts.vault || process.env.AOS_VAULT || userCfg.vault;
   if (!vault) throw new Error('no vault configured (run `aos init` first)');
-  return { configDir, vault, userCfg, roots: opts.roots, now: opts.now || new Date() };
+  // home: the config home (agenticos.json's folder), where duty-guard's snapshots live: sync and reset write as the user there
+  return { configDir, home: path.dirname(path.resolve(configFile)), vault, userCfg, roots: opts.roots, now: opts.now || new Date() };
 }
 
 function ago(iso, now) {
@@ -97,7 +99,7 @@ function list(ctx, { io, json, all }) {
 }
 
 function sync(ctx, { io, json, dryRun }) {
-  const { cache, actions, result } = lib().sync({ vault: ctx.vault, userCfg: ctx.userCfg, roots: ctx.roots, now: ctx.now, dryRun });
+  const { cache, actions, result } = lib().sync({ vault: ctx.vault, home: ctx.home, userCfg: ctx.userCfg, roots: ctx.roots, now: ctx.now, dryRun });
   if (json) { io.log(JSON.stringify(dryRun ? { actions: actions.map(({ content, ...a }) => a), skills: cache.skills } : cache, null, 2)); return result.errors.length ? 1 : 0; }
   if (dryRun) {
     if (!actions.length) io.log('nothing to do');
@@ -136,7 +138,7 @@ function setExcluded(ctx, name, excluded, o) {
 function reset(ctx, name, o) {
   if (!name) throw new UsageError('aos skills reset <name>');
   const id = translate().codexName(name);
-  const removed = lib().reset({ userCfg: ctx.userCfg, roots: ctx.roots, id });
+  const removed = lib().reset({ vault: ctx.vault, home: ctx.home, userCfg: ctx.userCfg, roots: ctx.roots, id });
   if (!removed.length) { o.io.log(`no mirror named ${id}`); return 1; }
   for (const d of removed) o.io.log(`removed ${d}`);
   return sync(ctx, { io: o.io });

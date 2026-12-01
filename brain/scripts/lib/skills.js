@@ -8,7 +8,8 @@
  *   plan(found, opts)          one row per skill with its status (D3) and the mirror writes/removals that make it so
  *   apply(actions)             performs them; every write re-checks ownership (the `.aos-mirror.json` sidecar) first
  *   sync({ vault, userCfg })   discover → plan → apply → brain/_index/skills.json (D7); the hook, the CLI and the HUD
- *                              all end up here
+ *                              all end up here. The writes go through duty-guard's accept: the user's, never blamed on a
+ *                              duty or Codex turn running meanwhile
  *
  * A mirror is a folder in the other host's user scope: a translated SKILL.md (lib/skill-translate.js), a symlink per
  * other top-level entry of the source, and the sidecar { schema, id, from, source, sourceHash, writtenHash, at } (D1).
@@ -446,6 +447,20 @@ function apply(actions, { now = new Date() } = {}) {
   return out;
 }
 
+/** fn() writing or removing the SKILL.md of the skill folders `dirs` as the user's write (duty-guard accept, agents-chat
+ *  A7): a duty or Codex turn running meanwhile keeps the result its check would otherwise restore, and a SKILL.md one of
+ *  them changed refuses the whole write. No vault, no guard. */
+function asUserWrite({ vault, home, env }, dirs, fn) {
+  if (!vault || !dirs.length) return fn();
+  return require('../persona/duty-guard.js').accept({ vault, home, env, paths: dirs.map((d) => path.join(d, 'SKILL.md')) }, fn);
+}
+
+/** apply() as the user's write: a mirror's source is in the paths too, so a mirror never carries a run's change past its
+ *  check. */
+function applyAsUser(actions, { vault, home, env, now }) {
+  return asUserWrite({ vault, home, env }, actions.flatMap((a) => (a.type === 'mirror' ? [a.dir, a.source] : [a.dir])), () => apply(actions, { now }));
+}
+
 // ── cache ────────────────────────────────────────────────────────────────────
 
 function cacheFile(vault) { return path.join(vault, 'brain', '_index', 'skills.json'); }
@@ -464,14 +479,14 @@ function writeCache(file, cache) {
 
 /**
  * Discover, plan, apply (unless dryRun), and write the cache (unless dryRun). Returns { cache, actions, result }.
- * opts: { vault, userCfg, env, roots, now, dryRun }.
+ * opts: { vault, home (the config home duty-guard writes under; default: env's), userCfg, env, roots, now, dryRun }.
  */
-function sync({ vault, userCfg = null, env = process.env, roots: r, now = new Date(), dryRun = false } = {}) {
+function sync({ vault, home, userCfg = null, env = process.env, roots: r, now = new Date(), dryRun = false } = {}) {
   const R = r || roots({ userCfg, env });
   const hosts = hostsOf(userCfg);
   const config = skillsConfig({ vault, userCfg });
   const p = plan(discover(R), { roots: R, config, hosts });
-  const result = dryRun ? { written: [], removed: [], errors: [] } : apply(p.actions, { now });
+  const result = dryRun ? { written: [], removed: [], errors: [] } : applyAsUser(p.actions, { vault, home, env, now });
   const failed = new Map(result.errors.map((e) => [e.id, e.message]));
   for (const row of p.rows) {
     if (!failed.has(row.id)) continue;
@@ -490,16 +505,14 @@ function sync({ vault, userCfg = null, env = process.env, roots: r, now = new Da
   return { cache, actions: p.actions, result };
 }
 
-/** Delete an edited mirror so the next sync writes it fresh (`aos skills reset <name>`). */
-function reset({ userCfg = null, env = process.env, roots: r, id }) {
+/** Delete an edited mirror so the next sync writes it fresh (`aos skills reset <name>`), as the user's write: with a
+ *  vault, the removal is recorded in every running duty's snapshot, and a mirror one of them changed refuses it whole. */
+function reset({ vault, home, userCfg = null, env = process.env, roots: r, id }) {
   const R = r || roots({ userCfg, env });
   const want = String(id || '').toLowerCase();
   const found = discover(R);
-  const removed = [];
-  for (const m of [...found.claude.mirrors, ...found.codex.mirrors]) {
-    if ((m.sidecar.id || idOf(m)) === want && removeMirror(m.dir, { force: true })) removed.push(m.dir);
-  }
-  return removed;
+  const mine = [...found.claude.mirrors, ...found.codex.mirrors].filter((m) => (m.sidecar.id || idOf(m)) === want);
+  return asUserWrite({ vault, home, env }, mine.map((m) => m.dir), () => mine.filter((m) => removeMirror(m.dir, { force: true })).map((m) => m.dir));
 }
 
 /** True for a folder a reader should skip: one of our mirrors (spec D8). */

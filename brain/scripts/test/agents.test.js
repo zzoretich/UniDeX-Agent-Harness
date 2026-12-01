@@ -273,3 +273,37 @@ test('isMirrorFile: true only for our marked files', () => {
   assert.equal(S.isMirrorFile(claudeFile(w, 'a')), false);
   assert.equal(S.isMirrorFile(path.join(w.base, 'missing.md')), false);
 });
+
+// Hardening fix round 1 (H1): `aos agents reset` removes a mirror from a host's agents folder, which a duty or Codex turn
+// running meanwhile watches. The removal goes through duty-guard's accept, so it is the user's: recorded as absent in
+// every live snapshot, and refused whole when a running turn changed that mirror.
+test('reset while a duty or Codex turn runs is the user\'s write: the check keeps the removal and flags nothing (H1)', () => {
+  const G = require('../persona/duty-guard.js');
+  const w = world();
+  put(claudeFile(w, 'reviewer'), md('reviewer', 'Reviews'));
+  run(w);
+  const mirror = codexFile(w, 'reviewer');
+  assert.ok(fs.existsSync(mirror));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aos-agents-guard-'));
+  const env = { AOS_CONFIG: path.join(home, 'agenticos.json') };
+  const dir = G.guardDir('tick', home);
+  const watch = () => G.snapshot({ vault: w.vault, slug: 'tick', dir, now: NOW, hostRoots: [{ id: 'claude-agents', dir: w.r.claudeAgents, kind: 'agents' }, { id: 'codex-agents', dir: w.r.codexAgents, kind: 'agents' }] });
+  const clean = () => assert.deepEqual(G.check({ vault: w.vault, slug: 'tick', dir, now: NOW, notify: () => assert.fail('nothing to restore') }).restored, []);
+  watch();
+  assert.deepEqual(S.reset({ vault: w.vault, userCfg: BOTH, env, roots: w.r, id: 'reviewer' }), [mirror]);
+  clean();
+  assert.equal(fs.existsSync(mirror), false, 'the removal stays');
+  // the sync that follows (cli/agents.js) writes it fresh, the user's write too
+  watch();
+  run(w, BOTH, { env });
+  clean();
+  assert.ok(fs.existsSync(mirror));
+  // a mirror the running turn changed refuses the whole reset, and the check puts the turn's change back
+  watch();
+  const before = fs.readFileSync(mirror, 'utf8');
+  fs.appendFileSync(mirror, '# written by the turn\n');
+  assert.throws(() => S.reset({ vault: w.vault, userCfg: BOTH, env, roots: w.r, id: 'reviewer' }), /A running duty changed \S*reviewer\.toml; try again when it ends\./);
+  assert.ok(fs.existsSync(mirror), 'nothing removed');
+  G.check({ vault: w.vault, slug: 'tick', dir, now: NOW, notify: () => {} });
+  assert.equal(fs.readFileSync(mirror, 'utf8'), before);
+});

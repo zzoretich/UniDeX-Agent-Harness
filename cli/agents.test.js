@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// Never the developer's ~/.claude: a sync goes through duty-guard's accept, whose config home falls back to this one.
+process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aos-not-the-config-home-'));
 const G = require('./agents.js');
 
 const NOW = new Date('2026-09-23T12:00:00.000Z');
@@ -153,4 +155,25 @@ test('doctorRow: info before the first sync, ok after, warn on an edited mirror'
   const bad = G.doctorRow({ vault: w.vault, now: NOW });
   assert.equal(bad.ok, false);
   assert.match(bad.detail, /reviewer edited: aos agents list$/);
+});
+
+// Hardening fix round 1 (H1): sync and reset write the hosts' agents folders as the user's writes, through duty-guard's
+// accept in the config home this command resolved (agenticos.json's folder), so a duty running there keeps them.
+test('sync and reset while a duty runs are the user\'s writes in the config home the command resolved (H1)', async () => {
+  const D = require('../brain/scripts/persona/duty-guard.js');
+  const w = world();
+  w.claude('reviewer', 'Reviews');
+  const dir = D.guardDir('tick', w.opts.configDir);
+  const watch = () => D.snapshot({ vault: w.vault, slug: 'tick', dir, now: NOW, hostRoots: [{ id: 'claude-agents', dir: w.roots.claudeAgents, kind: 'agents' }, { id: 'codex-agents', dir: w.roots.codexAgents, kind: 'agents' }] });
+  const clean = () => assert.deepEqual(D.check({ vault: w.vault, slug: 'tick', dir, now: NOW, notify: () => assert.fail('nothing to restore') }).restored, []);
+  fs.mkdirSync(w.roots.codexAgents, { recursive: true });
+  watch();
+  assert.equal(await G.main(['sync'], w.opts), 0);
+  clean();
+  const mirror = path.join(w.roots.codexAgents, 'reviewer.toml');
+  assert.ok(fs.existsSync(mirror));
+  watch();
+  assert.equal(await G.main(['reset', 'reviewer'], w.opts), 0);
+  clean();
+  assert.ok(fs.existsSync(mirror), 'removed, then written fresh by the sync after it');
 });

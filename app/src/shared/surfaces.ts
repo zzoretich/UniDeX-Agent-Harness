@@ -107,6 +107,22 @@ const MCP_ENV = /[A-Za-z_][A-Za-z0-9_]*=\$[A-Za-z_][A-Za-z0-9_]*/;
 const MCP_URL = /https?:\/\/[^\s\0\u2028\u2029]+/;
 const MCP_CMD = /[^\s\0-][^\0\n\r\u2028\u2029]{0,1023}/;
 const MCP_ARG = /[^\0\n\r\u2028\u2029]{1,1024}/;
+// The Agents chat's values (spec 2026-11-29-agents-chat §4.7; agent.js and lib/agent-run.js, lib/agent-approve.js check each
+// again). An agent id as lib/teams.js AGENT_RE takes it; a message, one argument after `--`, which agent.js never reads as a
+// flag; a card id as lib/agent-approve.js mints it; the rule an Always card shows (agent-approve.js RULE_RE, on one line); the
+// lowercase hex SHA-256 of the text an instructions card shows, which its Allow names (agent-approve.js textHash); a
+// note's slug and status (agent-run.js SLUG_RE, STATUS_RE); and a working-folder list: vault-relative folders,
+// comma-separated, none led by "/", "~" or "-", none led or ended by white space (the runtime trims each), no "." or ".."
+// segment, no comma, NUL or line break in a name (empty clears).
+const AGENT = /[A-Za-z0-9][A-Za-z0-9._-]{0,80}/;
+const MSG = /[\s\S]{1,8000}/;
+const CARD = /c_[a-z0-9]{6,32}/;
+const RULE = /[A-Za-z0-9_][A-Za-z0-9_-]{0,199}(?:\([^\0\n\r\u2028\u2029]*\))?/;
+const HEX64 = /[0-9a-f]{64}/;
+const NOTE_SLUG = /[A-Za-z0-9][A-Za-z0-9._-]{0,80}/;
+const NOTE_STATUS = /[a-z][a-z-]{0,30}/;
+const WORKDIR = String.raw`(?![~\s-])(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+(?:/(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+)*(?<!\s)`;
+const REL_LIST = new RegExp(`(?:${WORKDIR}(?:,${WORKDIR})*)?`);
 export const MCP_MAX_ARGS = 32;
 export const MCP_MAX_ENV = 16;
 const whole = (re: RegExp, v: string | undefined): boolean => v !== undefined && new RegExp(`^(?:${re.source})$`).test(v);
@@ -144,13 +160,15 @@ const mcpAdd = (a: readonly string[]): boolean => {
  *  list reads both hosts' MCP config and transcripts into brain/_index/connectors*.json and mcp-servers.json, starting
  *  nothing; check runs `claude mcp list`, `codex mcp list --json` and `codex login status`, and starts each MCP server
  *  its host would start itself to list its tools (never one the host keeps pending, off or untrusted), writing only
- *  brain/_index/connectors-live.json; one at a time, no model call. Neither writes a host's config. */
+ *  brain/_index/connectors-live.json; one at a time, no model call. Neither writes a host's config.
+ *  `agent.js list --json` (the Agents tab, agents-chat §4.7) reads each agent's chat and control folder and writes nothing. */
 export const BACKGROUND: readonly SpawnRule[] = [
   { script: "cli/aos.js", args: /^(config (list|get)( .*)?|routines hosts --refresh|skills sync|agents sync|hosts status --json|mcp (list|check) --json)$/ },
   { script: "reconcile-sessions.js", args: /^$/ },
   { script: "statusline.js", args: /^refresh$/ },
   { script: "scan-vault.js", args: /^(--quiet)?$/ },
   { script: "team.js", args: /^list( --json)?$/ },
+  { script: "agent.js", args: /^list --json$/ },
 ];
 
 /** Every subset of `flags`, each keeping the order given: a command's optional flags as data, in one fixed order. */
@@ -478,6 +496,39 @@ export const SURFACES: readonly Surface[] = [
     // On since its live check on each host (2026-11-25): a team created through it with a Claude Code agent as its lead,
     // and one with a Codex-only agent on a Codex-only install.
     verified: true,
+  },
+  {
+    id: "agent-chat",
+    label: "Agents chat",
+    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop and Open in Code (spec 2026-11-29-agents-chat §4.7, §4.8)",
+    // The runtime writes, never the page: agent.js appends rows to persona/agents/<id>/thread.jsonl and keeps each agent's
+    // control files (state, lock, workdirs, cards, allow list) in <config home>/agenticos-agents/<id>/, outside the vault;
+    // `new` writes one agent file in a host's agents folder and a seat in the Chief of Staff's TEAM.md; an approved
+    // instructions card rewrites an agent file. decide, new, set and attach are refused headless, so no agent answers its
+    // own card or widens its own scope. Each verb has one form, in one order: never send's --from or --ref (agents' and
+    // routines'), never the worker.
+    writes: [],
+    spawns: [
+      { script: "agent.js", args: argv("send", AGENT, "--", MSG) },
+      { script: "agent.js", args: argv("decide", AGENT, CARD, /allow|deny/) },
+      // Always names the rule the card showed: the runtime refuses it unless it is the rule the request holds.
+      { script: "agent.js", args: argv("decide", AGENT, CARD, "always", "--rule", RULE) },
+      // An instructions card's Allow names the SHA-256 of the text the page rendered: the runtime refuses it unless that is
+      // the text the request holds, since an agent can rewrite the row the page shows.
+      { script: "agent.js", args: argv("decide", AGENT, CARD, "allow", "--expect", HEX64) },
+      { script: "agent.js", args: argv("set", AGENT, "--workdirs", REL_LIST) },
+      { script: "agent.js", args: argv("stop", AGENT) },
+      { script: "agent.js", args: argv("new", AGENT, "--name", NAME) },
+      { script: "agent.js", args: argv("new", AGENT, "--name", NAME, "--host", /claude|codex/) },
+      ...[[], ["--slug", NOTE_SLUG], ["--status", NOTE_STATUS], ["--slug", NOTE_SLUG, "--status", NOTE_STATUS]].map((flags): SpawnRule => ({
+        script: "agent.js", args: argv("note", AGENT, "--kind", /routine|team/, ...flags, "--", MSG),
+      })),
+      // Open in Code (D29), in a Code terminal: the agent's session there; its turns come into the chat when it closes.
+      { script: "agent.js", args: argv("attach", AGENT) },
+    ],
+    // Off until its live check on each host (spec §4.7): a Claude Code agent and a Codex agent each answer a message, have
+    // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns.
+    verified: false,
   },
   {
     id: "files",

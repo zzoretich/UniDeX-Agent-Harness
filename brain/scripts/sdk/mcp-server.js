@@ -21,7 +21,15 @@
  *   - graph_query     — notes matching a phrase and the link neighbourhood around them
  *   - graph_neighbors — one note's direct links
  *   - graph_path      — the shortest chain of links between two notes
- *   - wrap_session    — the ONLY tool that writes the vault: apply an in-session extraction (memories, SESSION.md, drafts)
+ *   - wrap_session    — the tool that writes the vault's memory: apply an in-session extraction (memories, SESSION.md, drafts);
+ *                       refused under AOS_HEADLESS=1
+ *   - approve         — the Agents chat's permission prompt for a background agent turn (agents-chat D11): a vault
+ *                       writer that works headless, scoped to its own agent's thread (sdk/lib/agent-tools.js)
+ *   - agent_ask, agent_read — the Chief of Staff hands a task to an agent and waits for its answer, and reads an agent's
+ *                       thread (agents-chat D22, D25, D31); agent_ask writes the handoff's rows and starts the turn
+ *   - todo_add, notify_post — an agent turn adds a to-do to TODO.md or posts a notification (agents-chat D24)
+ *   - agent_instructions — an agent drafts its instructions (the Chief of Staff another agent's) as a card in its own
+ *                       thread, which the user approves (agents-chat D18, D33)
  *   - computer_open, computer_snapshot, computer_screenshot, computer_click, computer_type, computer_key, computer_scroll,
  *     computer_wait, computer_status, computer_tab, computer_nav, computer_hover, computer_console — the UniDeX app's browser, through its bridge socket (agent-computer D19); they never touch the vault
  */
@@ -420,6 +428,13 @@ const { registerComputerTools } = require('./computer-tools.js');
 const timeoutMs = Math.min(50000, Math.max(50, Number(process.env.AOS_COMPUTER_TIMEOUT_MS) || 50000));
 const computer = createComputerClient({ vault: brain.PATHS.VAULT, timeoutMs });
 registerComputerTools(server, z, computer);
+
+// The Agents chat's tools (agents-chat D11, D22, D24, §4.3, §4.4): approve appends a card row to its own agent's thread
+// (AOS_AGENT_ID), agent_instructions one to its caller's; agent_ask, todo_add and notify_post write for the turn that
+// calls them. They are the vault writes that work under AOS_HEADLESS=1, each scoped to its caller; sdk/lib/agent-tools.js
+// says how.
+const { registerAgentTools } = require('./lib/agent-tools.js');
+registerAgentTools(server, z, { vault: brain.PATHS.VAULT, env: process.env });
 
 async function main() {
   computer.start();

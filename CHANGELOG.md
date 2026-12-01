@@ -4,6 +4,27 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 
 ## [Unreleased]
 
+### Added
+- **`aos agent`: background chats with your agents.** Each agent gets one ongoing chat with its own thread, and a turn runs in the background on Claude Code or Codex, whichever host the agent is on. `aos agent send <id> -- <text>` starts a turn (or queues it behind the running one), `list` shows who is running, held or queued, `stop` drops the queue and ends the running turn, `new <id> --name <text>` makes an agent, `set <id> --workdirs <a,b>` picks the folders it may write, `attach <id>` opens its session in a Code terminal and copies that terminal's turns back into the chat, and `note` adds a row that starts no turn. The Chief of Staff sits on top. The Agents tab that shows all of this comes in a later change of this release. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- **Approval cards.** When an agent wants to do something outside its own folders, it posts a card and waits: `aos agent decide <id> <card> allow|deny`, or `always --rule <rule>` to keep that rule for the agent. A card for new instructions shows the text and is answered with `allow --expect <sha256>`, which only writes the text the card showed. Only you answer a card; an agent cannot. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- **Handoffs between agents.** The Chief of Staff can ask another agent a question (`agent_ask`) and get its answer back in both threads. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- **Agent tools in the agenticos server.** An agent turn can read its own instructions and propose a change (`agent_instructions`), add a to-do (`todo_add`) and post a notification (`notify_post`), alongside `agent_ask` and `agent_read`. Each one is tagged with the agent that made it. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+
+### Changed
+- The duty guard now runs during every Codex agent turn, not only the Chief of Staff's, so a turn cannot leave a changed instruction or trust file behind. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- `aos agents sync`, `aos skills sync` and `reset`, `aos team new` and `aos upgrade`'s duty repair now write through the guard. While a running duty or agent turn has changed a file they would write, they refuse with "try again when it ends" (`aos upgrade` skips that file and says so). <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- Duties and Codex agent turns need `ps` to identify their process, and refuse to start without it. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- Commands an agent starts in the background end with its turn. The Agents tab is for routines and productivity work; development work belongs in the Code tab. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- Headless Codex turns now forward `AOS_HEADLESS`, so `wrap_session` refuses inside them as it does in headless Claude Code turns. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- Codex direct mode checks that its MCP registration forwards the agent variables (`codex mcp get agenticos --json`), and `aos upgrade` replaces a registration written without `AOS_HOST`. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+
+### Security
+- An instructions card is approved against the exact text shown: the answer carries that text's SHA-256, and a different text is refused.
+- An agent's working folders can never be the runtime's own `persona/` folders (teams, agents, groups), the runtime, schedules or any instruction area.
+- Invisible and direction-changing characters are stripped from cards, instructions and to-dos an agent writes for you to read.
+- Trust and instruction files an agent changes during its turn are put back after it, and the user's own writes are kept.
+- The commands a turn started are stopped before that check; a command that detaches from the agent's process group is not covered (see SECURITY.md).
+
 ## [2.10.0] — 2026-11-29
 
 ### Added

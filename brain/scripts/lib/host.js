@@ -33,6 +33,12 @@ function claudeConfigDir(env = process.env) {
   return path.resolve(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
 }
 
+/** The folder holding agenticos.json (AOS_CONFIG, else the config dir above) — the same on both hosts. */
+function aosConfigHome(env = process.env) {
+  const cfg = env.AOS_CONFIG || path.join(claudeConfigDir(env), 'agenticos.json');
+  return path.dirname(path.resolve(cfg));
+}
+
 function codexHome(env = process.env, userConfig = null) {
   require('./test-guard.js').guardTestEnv("Codex's home");
   const fromCfg = userConfig && userConfig.hosts && userConfig.hosts.codex && userConfig.hosts.codex.home;
@@ -238,4 +244,4 @@ function invocationHint(name, { userConfig } = {}) {
   return invocation(name, hosts[0] || 'claude', { userConfig: cfg });
 }
 
-module.exports = { HOSTS, resolveHost, enabledHosts, currentHost, isHookInvocation, hostDirs, findTranscript, sessionFiles, sessionIdFromFile, codexHome, claudeConfigDir, invocation, invocationHint };
+module.exports = { HOSTS, resolveHost, enabledHosts, currentHost, isHookInvocation, hostDirs, findTranscript, sessionFiles, sessionIdFromFile, codexHome, claudeConfigDir, aosConfigHome, invocation, invocationHint };

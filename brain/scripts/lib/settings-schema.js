@@ -14,7 +14,7 @@
  *   vaultOnly the runtime reads the key from brain/config.json alone, so it is always written there (D4)
  *   followUp  { command, why } — printed as a `next:` line after a set (D7)
  *   host      claude | codex — the setting only matters when that host is enabled (spec 2026-09-24-settings-tab D8)
- *   spend     hooks | duties | reasoner | routines | graph | crossReview — the ledger family a perDayUsd caps (D7)
+ *   spend     hooks | duties | reasoner | routines | graph | crossReview | agents — the ledger family a perDayUsd caps (D7)
  *   choices   the presets the Workbench offers in its picker (spec 2026-09-24-settings-pickers D2); `aos config set`
  *             still takes any valid value, and the Workbench keeps showing a value that is not a preset
  *   unit      usd | min | h | days | s | files | notes | tokens — how a number's presets are labelled
@@ -111,6 +111,8 @@ const SETTINGS = [
   perDay('graph.semantic.perDayUsd', 'spend', 'Semantic graph daily cap', 'Most the semantic graph pass may spend per day, in USD.', { spend: 'graph' }),
   perCall('crossReview.perCallUsd', 'spend', 'Cross-review call cap', 'Most one cross-review call may spend, in USD.'),
   perDay('crossReview.perDayUsd', 'spend', 'Cross-review daily cap', 'Most cross-review calls may spend per day, in USD.', { spend: 'crossReview' }),
+  perCall('agents.perTurnUsd', 'spend', 'Agent turn cap', 'Most one background agent turn may spend, in USD.', { min: 0.05, max: 20, gt: undefined }),
+  perDay('agents.perDayUsd', 'spend', 'Agents daily cap', 'Most background agent turns may spend per day, in USD.', { max: 200, spend: 'agents' }),
   { key: 'cost.enabled', section: 'spend', label: 'Session costing', type: 'bool', applies: 'next-session',
     help: 'Cost every session at its end (needs python3; turning it on installs the analyzer).' },
   { key: 'cost.monthlyBudget', section: 'spend', label: 'Monthly budget', type: 'number', gt: 0, nullable: true, applies: 'next-session',
@@ -258,6 +260,13 @@ const SETTINGS = [
     help: 'Copy each host\'s own subagents to the other host at session end (needs both hosts).' },
   { key: 'agents.exclude', section: 'sharing', label: 'Agents not shared', type: 'list', applies: 'next-sync', followUp: AGENTS_SYNC,
     help: 'Agent names never shared, as a JSON list (aos agents exclude|include edits it too).' },
+  // The Agents chat (spec 2026-11-29-agents-chat D10): how long a card lives and how a handoff waits and hops.
+  { key: 'agents.cardTtlMin', section: 'sharing', label: 'Card lifetime', type: 'number', int: true, min: 1, max: 1440, applies: 'next-call',
+    help: 'Minutes a card stays open before it expires.' },
+  { key: 'agents.askTimeoutSec', section: 'sharing', label: 'Handoff wait', type: 'number', int: true, min: 30, max: 3600, applies: 'next-call',
+    help: 'Seconds an agent waits for another agent\'s answer to a handoff.' },
+  { key: 'agents.maxHops', section: 'sharing', label: 'Handoff hops', type: 'number', int: true, min: 1, max: 20, applies: 'next-call',
+    help: 'Most agent-to-agent handoffs one request may chain.' },
   // The Connectors tab (spec 2026-10-23-connectors-tab D10, D13, D22).
   { key: 'connectors.checkEveryMin', section: 'sharing', label: 'Connectors check every', type: 'number', int: true, min: 1, applies: 'next-connectors-check',
     help: 'Minutes between live checks while the Connectors tab is open (it also checks when it opens, and on Check now). Each check starts the servers each host would.' },
@@ -355,6 +364,8 @@ const PICKS = {
   'persona.perDutyUsd': usd(USD_RUN), 'routines.perRunUsd': usd(USD_RUN),
   'claude.perDayUsd': usd(USD_DAY), 'codex.perDayUsd': usd(USD_DAY), 'reasoner.perDayUsd': usd(USD_DAY), 'persona.perDayUsd': usd(USD_DAY),
   'routines.perDayUsd': usd(USD_DAY), 'graph.semantic.perDayUsd': usd(USD_DAY), 'crossReview.perDayUsd': usd(USD_DAY),
+  'agents.perDayUsd': usd(USD_DAY), 'agents.perTurnUsd': usd([0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10]), 'agents.cardTtlMin': { choices: [5, 15, 30, 60, 180, 1440], unit: 'min' },
+  'agents.askTimeoutSec': { choices: [60, 300, 600, 1200, 3600], unit: 's' }, 'agents.maxHops': { choices: [2, 4, 8, 12, 20] },
   'cost.monthlyBudget': usd([10, 25, 50, 100, 150, 200, 300, 500, 1000]),
   'dailyNote.layout': { choices: ['{yyyy}/{yyyy}-{MM}-{MMMM}/{yyyy}-{MM}-{dd}.md', '{yyyy}/{yyyy}-{MM}-{dd}.md', 'Daily/{yyyy}-{MM}-{dd}.md', 'brain/sessions/{yyyy}-{MM}-{dd}.md', '{yyyy}-{MM}-{dd}.md'] },
   recallRoots: { pick: 'many', choices: ['brain/memory', 'brain/patterns', 'persona/journal', 'brain/notifications', 'brain/sessions', 'brain/reflections', 'workspaces'] },
@@ -396,7 +407,7 @@ const UNITS = ['usd', 'min', 'h', 'days', 's', 'files', 'notes', 'tokens'];
 
 const BY_KEY = new Map(SETTINGS.map((e) => [e.key, e]));
 /** The ledger families a daily cap can govern (D7); cli/aos.js sums today's spend per family for `list --json`. */
-const SPEND_FAMILIES = ['hooks', 'duties', 'reasoner', 'routines', 'graph', 'crossReview'];
+const SPEND_FAMILIES = ['hooks', 'duties', 'reasoner', 'routines', 'graph', 'crossReview', 'agents'];
 
 function isPlainObject(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 

@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// Never the developer's ~/.claude: a sync goes through duty-guard's accept, whose config home falls back to this one.
+process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aos-not-the-config-home-'));
 const K = require('./skills.js');
 
 const NOW = new Date('2026-09-23T12:00:00.000Z');
@@ -145,4 +147,25 @@ test('doctorRow: info before the first sync, ok after, warn on an edited mirror'
   const bad = K.doctorRow({ vault: w.vault, now: NOW });
   assert.equal(bad.ok, false);
   assert.match(bad.detail, /deploy edited: aos skills list$/);
+});
+
+// Hardening fix round 1 (H1): sync and reset write the hosts' skill folders as the user's writes, through duty-guard's
+// accept in the config home this command resolved (agenticos.json's folder), so a duty running there keeps them.
+test('sync and reset while a duty runs are the user\'s writes in the config home the command resolved (H1)', async () => {
+  const D = require('../brain/scripts/persona/duty-guard.js');
+  const w = world();
+  w.put(w.roots.claudeSkills, 'deploy', 'Ship it');
+  const dir = D.guardDir('tick', w.opts.configDir);
+  const watch = () => D.snapshot({ vault: w.vault, slug: 'tick', dir, now: NOW, hostRoots: [{ id: 'claude-skills', dir: w.roots.claudeSkills, kind: 'skills' }, { id: 'codex-skills', dir: w.roots.codexSkills, kind: 'skills' }] });
+  const clean = () => assert.deepEqual(D.check({ vault: w.vault, slug: 'tick', dir, now: NOW, notify: () => assert.fail('nothing to restore') }).restored, []);
+  fs.mkdirSync(w.roots.codexSkills, { recursive: true });
+  watch();
+  assert.equal(await K.main(['sync'], w.opts), 0);
+  clean();
+  const mirror = path.join(w.roots.codexSkills, 'deploy', 'SKILL.md');
+  assert.ok(fs.existsSync(mirror));
+  watch();
+  assert.equal(await K.main(['reset', 'deploy'], w.opts), 0);
+  clean();
+  assert.ok(fs.existsSync(mirror), 'removed, then written fresh by the sync after it');
 });

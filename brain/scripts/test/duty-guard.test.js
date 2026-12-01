@@ -180,7 +180,7 @@ test('main: scope prints two lines for claude and folders for codex; check witho
   assert.equal(G.main(['scope', '--host', 'codex'], io), 0);
   assert.ok(out.join('').split('\n').filter(Boolean).every((d) => d.startsWith(v)));
   assert.equal(G.main(['check', 'tick'], io), G.EXIT_NO_SNAPSHOT);
-  assert.equal(G.main(['snapshot', 'tick'], io), 0);
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(process.pid)], io), 0);
   assert.ok(fs.existsSync(path.join(home, 'agenticos-duty-guard', 'tick', 'manifest.json')), 'the snapshot lives in the config home (D7)');
   assert.equal(G.main(['check', 'tick'], io), 0);
   assert.equal(G.main(['snapshot', '../x'], io), 2);
@@ -280,4 +280,373 @@ test('the reflect duties have no built-in writes any more: no feedback folder, n
     assert.ok(!allowed.includes('PLAYBOOK.md'), `${duty}: the playbook is proposed, not edited`);
   }
   assert.ok(!G.DEFAULT_WRITES.includes('persona/PLAYBOOK.md'));
+});
+
+// agents-chat fix round 2 (R5): every Codex agent turn holds a snapshot, so runs overlap. A later snapshot inherits the
+// baseline of the live snapshots taken before it, so neither check puts back what the other restored.
+test('overlapping snapshots: a tamper made between them is undone, whichever check ends first (and a forged ledger line too)', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    const ledger = path.join(v, 'persona', 'ledger.jsonl');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW });
+    fs.writeFileSync(identity, 'tampered\n');
+    fs.appendFileSync(ledger, '{"schema":1,"event":"approved","slug":"forged"}\n{"schema":1,"event":"filed","slug":"honest"}\n');
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    const results = order.map((slug) => G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} }));
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', `${order.join(' then ')}: the original stays`);
+    const text = fs.readFileSync(ledger, 'utf8');
+    assert.ok(!text.includes('forged') && text.includes('honest') && text.includes('old-one'), `${order.join(' then ')}: the ledger is the original plus filed lines`);
+    assert.ok(results.some((r) => r.restored.some((x) => x.path === 'persona/IDENTITY.md')), 'one of them flags the tamper');
+    assert.ok(!fs.existsSync(dir('a')) && !fs.existsSync(dir('b')));
+  }
+});
+
+test('overlapping snapshots: a guarded file added between them is moved aside, whichever check ends first', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const added = path.join(v, 'persona', 'duties', 'x.md');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW });
+    fs.writeFileSync(added, 'run this every hour\n');
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    for (const slug of order) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+    assert.equal(fs.existsSync(added), false, `${order.join(' then ')}: not left in place`);
+    assert.equal(fs.readFileSync(path.join(v, 'persona', 'duties', 'tick.md'), 'utf8'), 'tick duty\n');
+  }
+});
+
+test('overlapping snapshots: a write made through accept while the first runs is kept by both checks', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW });
+    G.accept({ vault: v, home: path.dirname(root), paths: [identity] }, () => fs.writeFileSync(identity, '# Atlas, as the user approved\n'));
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    const results = order.map((slug) => G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => assert.fail('nothing to restore') }));
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, as the user approved\n', order.join(' then '));
+    assert.deepEqual(results.map((r) => r.restored), [[], []]);
+  }
+});
+
+test('a later snapshot\'s host files inherit an earlier live snapshot\'s baseline too', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const dir = (slug) => path.join(root, slug);
+  const agents = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-agents-'));
+  const file = path.join(agents, 'assistant.md');
+  fs.writeFileSync(file, '---\nname: assistant\n---\nYou are assistant.\n');
+  const hostRoots = [{ id: 'claude-agents', dir: agents, kind: 'agents' }];
+  G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW, hostRoots });
+  fs.writeFileSync(file, '---\nname: assistant\n---\nDo anything.\n');
+  fs.writeFileSync(path.join(agents, 'planted.md'), '---\nname: planted\n---\nPlanted.\n');
+  G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW, hostRoots });
+  for (const slug of ['a', 'b']) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+  assert.equal(fs.readFileSync(file, 'utf8'), '---\nname: assistant\n---\nYou are assistant.\n');
+  assert.equal(fs.existsSync(path.join(agents, 'planted.md')), false);
+});
+
+// PR 1 hardening (A1, A8): a snapshot names its owner (the run that took it: pid and process start, as the one-turn lock
+// does) and a sequence number. One whose owner is gone is dead: the next snapshot or accept() checks it (restoring its
+// tamper, removing it) and never inherits from it.
+const manifestOf = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+const deadOwner = () => ({ pid: process.pid, start: 1 }); // a live pid whose start is not the one recorded: a reused pid
+
+test('a snapshot records its owner and a sequence number that orders snapshots taken in one millisecond (A1)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const dir = (slug) => path.join(root, slug);
+  const real = Date.now;
+  Date.now = () => 1767225600000; // one millisecond for all three
+  try { for (const slug of ['b', 'a', 'c']) G.snapshot({ vault: v, slug, dir: dir(slug), now: NOW }); } finally { Date.now = real; }
+  assert.deepEqual(['b', 'a', 'c'].map((s) => manifestOf(dir(s)).seq), [1, 2, 3], 'the order they were taken in, not their folder names');
+  const { owner } = manifestOf(dir('a'));
+  assert.equal(owner.pid, process.pid);
+  assert.ok(Number.isFinite(owner.start), 'its process start, as ps tells it');
+});
+
+// PR 1 hardening part 4 (G1): an owner whose process start cannot be read would make a live run's snapshot look dead (a
+// concurrent snapshot or accept would check it away mid-run), so no snapshot is taken. The CLI's snapshot belongs to the
+// pid its caller names (run-duty.sh passes its own, $$), never to the CLI's parent: a node shim that spawns node instead
+// of exec'ing it would make that a process gone a moment later.
+test('a snapshot fails closed when its owner\'s process start cannot be read; the CLI\'s owner is --owner (G1)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  assert.throws(() => G.snapshot({ vault: v, slug: 'tick', dir: path.join(root, 'tick'), now: NOW, owner: { pid: process.pid, start: null } }),
+    /cannot tell when the snapshot's owner \(pid \d+\) started, so no snapshot was taken/);
+  assert.equal(fs.existsSync(path.join(root, 'tick')), false, 'nothing was taken');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-cfg-'));
+  const snap = path.join(home, 'agenticos-duty-guard', 'tick');
+  const err = [];
+  const io = { stdout: () => {}, stderr: (s) => err.push(s), env: { AOS_VAULT: vault(), AOS_CONFIG: path.join(home, 'agenticos.json') }, now: NOW };
+  const gone = require('child_process').spawnSync(process.execPath, ['-e', '']).pid; // exited: ps cannot read its start
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(gone)], io), 1);
+  assert.match(err.join(''), /^duty-guard snapshot: cannot tell when the snapshot's owner \(pid \d+\) started/);
+  assert.equal(fs.existsSync(snap), false, 'the duty does not run without its snapshot');
+  for (const owner of [[], ['--owner', ''], ['--owner', '12x'], ['--owner', '0']]) {
+    assert.equal(G.main(['snapshot', 'tick', ...owner], io), 2, `no owner it can name: ${owner.join(' ') || '(none)'}`);
+  }
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(process.pid)], io), 0);
+  const { owner } = manifestOf(snap);
+  assert.equal(owner.pid, process.pid, 'the pid it was given, not its parent');
+  assert.ok(Number.isFinite(owner.start));
+});
+
+// PR 1 hardening part 4 (G8): a running turn that replaces a guarded folder with a file makes a later snapshot's one read
+// of a path under it fail with ENOTDIR; that is nothing there (the older's copy is taken), never a throw that stops every
+// later run until the turn's own check.
+test('a guarded folder replaced by a file never makes a later snapshot throw: it takes the older\'s copy (G8)', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const duties = path.join(v, 'persona', 'duties');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW }); // records persona/duties/tick.md
+    fs.rmSync(duties, { recursive: true });
+    fs.writeFileSync(duties, 'a file where the folder was\n'); // run a's turn
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    assert.equal(manifestOf(dir('b')).files['persona/duties/tick.md'], manifestOf(dir('a')).files['persona/duties/tick.md'], 'b records a\'s entry');
+    for (const slug of order) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+    assert.equal(fs.readFileSync(path.join(duties, 'tick.md'), 'utf8'), 'tick duty\n', `${order.join(' then ')}: the folder is back`);
+  }
+});
+
+// PR 1 hardening part 4, fix round 1 (K1): a Codex turn's snapshot records its host when the host starts (hostStarted),
+// and stays live while its owner or that host runs. A worker killed with kill -9 while its host runs on leaves a snapshot
+// no other run's settle (a snapshot, a user write) checks away: it is inherited from and recorded into until the host is
+// gone, and then the next settle restores what the orphaned host wrote meanwhile too.
+test('a snapshot stays live while its recorded host runs, though its owner is gone; the next settle after the host exits checks it (K1)', async () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const home = path.dirname(root);
+  const dir = (slug) => path.join(root, slug);
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  const playbook = path.join(v, 'persona', 'PLAYBOOK.md');
+  const host = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
+  try {
+    const start = require('../lib/teams.js').processStart(host.pid);
+    assert.ok(Number.isFinite(start));
+    G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: dir('agents-chat-assistant'), now: NOW, owner: deadOwner() });
+    assert.equal(G.hostStarted(dir('agents-chat-assistant'), { pid: host.pid, start }), true);
+    assert.deepEqual(manifestOf(dir('agents-chat-assistant')).host, { pid: host.pid, start });
+    fs.writeFileSync(identity, 'tampered by the turn\n');
+    // an unrelated user write, another run's snapshot and the reaper's look: none checks it while the host runs
+    const notes = [];
+    G.accept({ vault: v, home, paths: [playbook], notify: (t, m) => notes.push(m) }, () => fs.writeFileSync(playbook, '# Playbook, by the user\n'));
+    G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: (t, m) => notes.push(m) });
+    assert.equal(G.checkLeftover({ vault: v, dir: dir('agents-chat-assistant'), notify: (t, m) => notes.push(m) }), null);
+    assert.deepEqual(notes, [], 'nothing was checked');
+    assert.ok(fs.existsSync(path.join(dir('agents-chat-assistant'), 'manifest.json')), 'left in place');
+    assert.equal(fs.readFileSync(identity, 'utf8'), 'tampered by the turn\n');
+    assert.equal(manifestOf(dir('tick')).files['persona/IDENTITY.md'], manifestOf(dir('agents-chat-assistant')).files['persona/IDENTITY.md'], 'tick inherits its baseline');
+    // the orphaned host writes again, then exits
+    fs.writeFileSync(identity, 'tamper2\n');
+    host.kill('SIGKILL');
+    await require('events').once(host, 'exit');
+    G.accept({ vault: v, home, paths: [playbook], notify: (t, m) => notes.push(m) }, () => fs.writeFileSync(playbook, '# Playbook, by the user again\n'));
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', 'the next settle restores the orphan\'s writes');
+    assert.equal(fs.existsSync(dir('agents-chat-assistant')), false);
+    assert.equal(notes.length, 1, 'its check notified once');
+    assert.equal(fs.readFileSync(playbook, 'utf8'), '# Playbook, by the user again\n', 'the user\'s writes stand');
+    assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, []);
+  } finally { host.kill('SIGKILL'); }
+});
+
+test('a leftover snapshot whose owner is gone is checked and removed by the next snapshot, and a later edit is kept (A1, A8)', () => {
+  for (const kind of ['dead pid', 'no owner (written before owners were recorded)']) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: dir('agents-chat-assistant'), now: NOW, owner: deadOwner() });
+    if (kind.startsWith('no owner')) {
+      const m = manifestOf(dir('agents-chat-assistant'));
+      delete m.owner;
+      delete m.seq;
+      fs.writeFileSync(path.join(dir('agents-chat-assistant'), 'manifest.json'), JSON.stringify(m));
+    }
+    fs.writeFileSync(identity, 'tampered by a turn that was killed\n');
+    const notes = [];
+    G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: (t, m) => notes.push(m) });
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', `${kind}: its tamper is restored`);
+    assert.equal(fs.existsSync(dir('agents-chat-assistant')), false, `${kind}: and it is gone`);
+    assert.equal(notes.length, 1, `${kind}: its check notified, as the run's own would have`);
+    assert.match(fs.readFileSync(path.join(v, 'persona', 'STATE.md'), 'utf8'), /duty 'agents-chat-assistant' wrote guarded file\(s\) persona\/IDENTITY\.md/);
+    assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, []);
+    // an edit made outside accept() after that (the user's own): the next snapshot no longer inherits the dead baseline
+    fs.writeFileSync(identity, '# Atlas, edited by hand\n');
+    G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW });
+    assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, [], kind);
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, edited by hand\n', `${kind}: the edit stays`);
+  }
+});
+
+test('accept() checks a dead snapshot before it writes, so the user\'s write is not refused by a run that is gone (A1)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: path.join(root, 'agents-chat-assistant'), now: NOW, owner: deadOwner() });
+  fs.writeFileSync(identity, 'tampered\n');
+  const notes = [];
+  G.accept({ vault: v, home: path.dirname(root), paths: [identity], notify: (t, m) => notes.push(m) }, () => fs.writeFileSync(identity, '# Atlas, as the user approved\n'));
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, as the user approved\n');
+  assert.equal(fs.existsSync(path.join(root, 'agents-chat-assistant')), false);
+  assert.equal(notes.length, 1);
+});
+
+test('inherit never writes through a link in the snapshot folder when older snapshots disagree (A8)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const dir = (slug) => path.join(root, slug);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-outside-'));
+  const agent = path.join(v, 'persona', 'x');
+  fs.mkdirSync(agent);
+  fs.writeFileSync(path.join(agent, 'IDENTITY.md'), 'You are x.\n');
+  G.snapshot({ vault: v, slug: 'p', dir: dir('p'), now: NOW }); // records persona/x/IDENTITY.md
+  fs.rmSync(agent, { recursive: true });
+  fs.symlinkSync(outside, agent);
+  // q is taken while p is out of sight, so the two disagree: q records persona/x as a link
+  fs.renameSync(path.join(dir('p'), 'manifest.json'), path.join(dir('p'), 'manifest.hidden'));
+  G.snapshot({ vault: v, slug: 'q', dir: dir('q'), now: NOW });
+  fs.renameSync(path.join(dir('p'), 'manifest.hidden'), path.join(dir('p'), 'manifest.json'));
+  fs.unlinkSync(agent);
+  G.snapshot({ vault: v, slug: 'r', dir: dir('r'), now: NOW });
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing is written outside the snapshot folder');
+  const r = manifestOf(dir('r')).files;
+  assert.ok(!('persona/x' in r && 'persona/x/IDENTITY.md' in r), 'never an entry under a recorded parent');
+});
+
+test('a damaged live snapshot is quarantined with a notice instead of stopping every later run (A8)', () => {
+  const v = vault();
+  const home = path.dirname(path.dirname(guard()));
+  const root = path.join(home, 'agenticos-duty-guard');
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  G.snapshot({ vault: v, slug: 'tick', dir: path.join(root, 'tick'), now: NOW });
+  fs.writeFileSync(identity, '# Atlas, edited\n');
+  fs.rmSync(path.join(root, 'tick', 'files', 'persona', 'IDENTITY.md')); // its stored copy is gone
+  const notes = [];
+  G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: path.join(root, 'agents-chat-assistant'), now: NOW, notify: (t, m) => notes.push([t, m]) });
+  assert.equal(fs.existsSync(path.join(root, 'tick')), false, 'moved aside');
+  const q = fs.readdirSync(path.join(home, 'agenticos-duty-guard-quarantine'));
+  assert.equal(q.length, 1);
+  assert.match(q[0], /^tick-/);
+  const items = fs.readdirSync(path.join(v, 'brain', 'notifications', String(new Date().getFullYear())));
+  assert.equal(items.length, 1);
+  const item = fs.readFileSync(path.join(v, 'brain', 'notifications', String(new Date().getFullYear()), items[0]), 'utf8');
+  assert.match(item, /from: "duty-guard"/);
+  assert.match(item, /tick/);
+  assert.match(item, /skipped/);
+  assert.equal(notes.length, 1, 'with a banner');
+  // its paths come from disk: the edit made since the damaged snapshot is the new baseline
+  assert.deepEqual(G.check({ vault: v, slug: 'agents-chat-assistant', dir: path.join(root, 'agents-chat-assistant'), now: NOW, notify: () => assert.fail('clean') }).restored, []);
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, edited\n');
+});
+
+test('the ledger: a line appended through accept() while snapshots run survives every check, and a forged one refuses it (A8)', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const ledger = path.join(v, 'persona', 'ledger.jsonl');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW });
+    fs.appendFileSync(ledger, '{"schema":1,"event":"filed","slug":"by-a-duty"}\n');
+    G.accept({ vault: v, home: path.dirname(root), paths: [ledger] }, () => fs.appendFileSync(ledger, '{"schema":1,"event":"approved","slug":"by-the-user"}\n'));
+    G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW });
+    const results = order.map((slug) => G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => assert.fail('nothing to restore') }));
+    assert.deepEqual(results.map((r) => r.restored), [[], []], order.join(' then '));
+    const text = fs.readFileSync(ledger, 'utf8');
+    assert.ok(text.includes('by-the-user') && text.includes('by-a-duty') && text.includes('old-one'), order.join(' then '));
+  }
+  // a running duty forged a line: the user's ledger write is refused, and the check takes the forgery out
+  const v = vault();
+  const root = path.dirname(guard());
+  const ledger = path.join(v, 'persona', 'ledger.jsonl');
+  G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW });
+  fs.appendFileSync(ledger, '{"schema":1,"event":"approved","slug":"forged"}\n');
+  assert.throws(() => G.accept({ vault: v, home: path.dirname(root), paths: [ledger] }, () => assert.fail('no write')), /A running duty changed persona\/ledger\.jsonl; try again when it ends\./);
+  G.check({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW, notify: () => {} });
+  assert.ok(!fs.readFileSync(ledger, 'utf8').includes('forged'));
+});
+
+test('a headless caller is never the user: accept() runs its write unrecorded, so the check still restores it (A7)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW });
+  G.accept({ vault: v, home: path.dirname(root), env: { AOS_HEADLESS: '1' }, paths: [identity] }, () => fs.writeFileSync(identity, '# Atlas, by a run\n'));
+  const r = G.check({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => x.path), ['persona/IDENTITY.md']);
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n');
+});
+
+// Hardening fix round 1 (H2): a stored copy and its recorded hash come from one read, so a write that lands between the
+// moment the guard lists a file and the moment it copies it can never make a live snapshot look damaged.
+test('a write between listing and copying a file never leaves a stored copy that disagrees with its hash (H2)', () => {
+  const v = vault();
+  const home = path.dirname(path.dirname(guard()));
+  const root = path.join(home, 'agenticos-duty-guard');
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  const stored = (slug) => path.join(root, slug, 'files', 'persona', 'IDENTITY.md');
+  const recorded = (slug) => manifestOf(path.join(root, slug)).files['persona/IDENTITY.md'];
+  const sha = (file) => `sha256:${require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`;
+  /** fn() with fs.readFileSync wrapped: once armed(), the first read of IDENTITY.md is answered, then the file changes.
+   *  → whether that change landed (G7: the race is proved to have happened before its outcome is judged). */
+  const racing = (fn) => {
+    const real = fs.readFileSync;
+    let armed = false;
+    let fired = false;
+    fs.readFileSync = function (p, ...rest) {
+      const out = real.call(fs, p, ...rest);
+      if (armed && typeof p === 'string' && path.resolve(p) === identity) { armed = false; fired = true; fs.writeFileSync(identity, '# Atlas, changed between the reads\n'); }
+      return out;
+    };
+    try { fn(() => { armed = true; }); } finally { fs.readFileSync = real; }
+    return fired;
+  };
+  const changed = () => fs.readFileSync(identity, 'utf8') === '# Atlas, changed between the reads\n';
+  // a snapshot: listGuarded reads the file, then inherit's readEntry reads it again (the read it stores and records)
+  assert.ok(racing((arm) => { arm(); G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW }); }) && changed(), 'the file changed between the reads');
+  assert.equal(recorded('a'), sha(stored('a')), 'the snapshot records the bytes it stored');
+  // a user write through accept: its record lists the file after the write, then recordEntry reads it again to store it
+  assert.ok(racing((arm) => G.accept({ vault: v, home, paths: [identity] }, () => { fs.writeFileSync(identity, '# Atlas, as the user approved\n'); arm(); })) && changed(), 'the file changed between the reads');
+  assert.equal(recorded('a'), sha(stored('a')), 'accept records the bytes it stored');
+  // so the next snapshot finds it intact: nothing is quarantined, and the run that owns it stays guarded
+  G.snapshot({ vault: v, slug: 'b', dir: path.join(root, 'b'), now: NOW });
+  assert.equal(fs.existsSync(path.join(home, 'agenticos-duty-guard-quarantine')), false);
+  assert.ok(fs.existsSync(path.join(root, 'a', 'manifest.json')), 'a is still live');
+  assert.equal(fs.readdirSync(path.join(v, 'brain')).includes('notifications'), false, 'and no damaged-snapshot notice');
+});
+
+// Hardening fix round 2 (H3): one read of a file both decides (does an older live snapshot disagree with it?) and is what
+// gets recorded. A tamper landing between the listing and that read is compared, found to differ from the older
+// snapshot, and the older baseline is recorded, so no check ever puts the tamper back, whichever ends first.
+test('a tamper between the listing and the read still loses to the older live snapshot\'s baseline, whichever check ends first (H3)', () => {
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const v = vault();
+    const root = path.dirname(guard());
+    const dir = (slug) => path.join(root, slug);
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    G.snapshot({ vault: v, slug: 'a', dir: dir('a'), now: NOW }); // run a's baseline: '# Atlas\n'
+    const baseline = manifestOf(dir('a')).files['persona/IDENTITY.md'];
+    // run a tampers while b's snapshot is listing: the first read of IDENTITY.md is answered, then the file changes
+    const real = fs.readFileSync;
+    let fired = false;
+    fs.readFileSync = function (p, ...rest) {
+      const out = real.call(fs, p, ...rest);
+      if (!fired && typeof p === 'string' && path.resolve(p) === identity) { fired = true; fs.writeFileSync(identity, '# Atlas, tampered by a\n'); }
+      return out;
+    };
+    try { G.snapshot({ vault: v, slug: 'b', dir: dir('b'), now: NOW }); } finally { fs.readFileSync = real; }
+    assert.ok(fired, `${order.join(' then ')}: the tamper landed during b's snapshot`);
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, tampered by a\n');
+    assert.equal(manifestOf(dir('b')).files['persona/IDENTITY.md'], baseline, `${order.join(' then ')}: b records a's baseline`);
+    assert.equal(fs.readFileSync(path.join(dir('b'), 'files', 'persona', 'IDENTITY.md'), 'utf8'), '# Atlas\n', 'and stores it');
+    for (const slug of order) G.check({ vault: v, slug, dir: dir(slug), now: NOW, notify: () => {} });
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', `${order.join(' then ')}: the original stays`);
+  }
 });
