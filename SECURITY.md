@@ -385,11 +385,12 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   running turn changed refuses the whole reset), the skills `aos init` and `aos upgrade` generate in Codex's skill
   folder (direct mode), the Node path `aos upgrade` repairs in `persona/duties/` (a duty file a running duty changed is
   skipped with a line saying so, and the next upgrade repairs it), every `TEAM.md` write (`aos team new`, `init`, `set`,
-  `pause`, `member`), and the Proposals tab's approve, reject and undo (the files and the ledger line; the app's main
-  process runs the runtime's own applier). The CLI writes in the config home it resolved for `agenticos.json`. A
-  headless caller (a duty or agent turn running one of these) is never the user: its write is not recorded, so the check
-  still restores it. Not routed, so a check that runs meanwhile still moves them aside (its folder keeps them, and
-  `STATE.md` is flagged):
+  `pause`, `member`), and the Proposals tab's approve, reject and undo (the files, the recheck that decides whether they
+  stay, and the ledger line; its git commit runs after the guard lock is released, so no snapshot waits on git, and a
+  commit that fails puts them back the same way; the app's main process runs the runtime's own applier). The CLI writes
+  in the config home it resolved for `agenticos.json`. A headless caller (a duty or agent turn running one of these) is
+  never the user: its write is not recorded, so the check still restores it. Not routed, so a check that runs meanwhile
+  still moves them aside (its folder keeps them, and `STATE.md` is flagged):
   - feedback rules written by `/feedback`, the feedback-drafts review, the Brain hub's memory edits, merges and fixes,
     and session-end extraction (many entry points, and extraction runs at session end, not as a user command);
   - the Workbench's own direct writes in the vault, which no `aos` command makes: the Files tab (a new file or folder, a

@@ -202,3 +202,75 @@ test('apply and undo while a duty runs are the user\'s writes: its check keeps t
   assert.equal(fs.readFileSync(w.target, 'utf8'), 'old route\n');
   assert.ok(fs.existsSync(w.proposal));
 });
+
+// PR 1 hardening part 4 (G3): approve, reject and undo write the files and the ledger line under duty-guard's accept and
+// commit after it: git can take seconds, and every snapshot, check and user write waits on that one lock, so a duty or a
+// Codex turn starting while the commit runs must not. A commit that fails puts the write back, through accept again.
+/** A vault repository, and a fake git first on PATH: before `commit` runs (as the real git, after it) its probe records
+ *  whether the guard lock is held and, when it is free, takes a snapshot there owned by this process. → { w, home, env,
+ *  probes(), restore() } */
+function committingWorld({ failCommit = false } = {}) {
+  const { spawnSync } = require('child_process');
+  const w = world(replace());
+  const git = (...args) => assert.equal(spawnSync('git', ['-C', w.root, ...args], { encoding: 'utf8' }).status, 0);
+  fs.writeFileSync(path.join(w.root, 'persona', 'ledger.jsonl'), '{"schema":1,"event":"filed","slug":"better-routing"}\n');
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  git('add', '.');
+  git('commit', '-qm', 'first');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'proposal-guard-home-'));
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'proposal-fake-git-'));
+  const seen = path.join(bin, 'seen.jsonl');
+  const probe = path.join(bin, 'probe.js');
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(probe, [
+    "const fs = require('fs');",
+    `const G = require(${JSON.stringify(path.join(__dirname, '..', 'persona', 'duty-guard.js'))});`,
+    `const [vault, home, seen] = ${JSON.stringify([w.root, home, seen])};`,
+    "const held = fs.existsSync(require('path').join(home, 'agenticos-duty-guard.lock'));",
+    'let error = null;',
+    `if (!held) { try { G.snapshot({ vault, slug: 'during-commit', dir: G.guardDir('during-commit', home), owner: ${JSON.stringify({ pid: process.pid, start: require('../lib/teams.js').processStart(process.pid) })} }); } catch (e) { error = e.message; } }`,
+    'fs.appendFileSync(seen, JSON.stringify({ held, error }) + "\\n");',
+  ].join('\n'));
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" commit "*) NODE_OPTIONS= "${process.execPath}" "${probe}"${failCommit ? '; echo "fatal: no commit today" >&2; exit 1' : ''} ;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  const PATH = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+  const probes = () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  return { w, home, env: { AOS_CONFIG: path.join(home, 'agenticos.json') }, probes, restore: () => { process.env.PATH = PATH; } };
+}
+
+test('a snapshot taken while an approval, an undo or a rejection commits does not wait for the commit (G3)', () => {
+  const G = require('../persona/duty-guard.js');
+  const { w, home, env, probes, restore } = committingWorld();
+  const opts = { undoRoot: w.undoRoot, hostRoots: [], env };
+  try {
+    const applied = P.apply(w.root, NAME, P.preview(w.root, NAME).digest, { ...opts, runRecipe: () => 'gone' });
+    assert.ok(applied.commit);
+    P.undo(w.root, applied.undoId, opts);
+    P.reject(w.root, NAME, P.preview(w.root, NAME).digest, opts);
+  } finally { restore(); }
+  assert.deepEqual(probes(), [{ held: false, error: null }, { held: false, error: null }, { held: false, error: null }], 'each commit ran with the guard lock free, and a snapshot then took no wait');
+  // the last snapshot, taken while the rejection committed, saw every write already made: its check restores nothing
+  const dir = G.guardDir('during-commit', home);
+  assert.deepEqual(G.check({ vault: w.root, slug: 'during-commit', dir, notify: () => assert.fail('nothing to restore') }).restored, []);
+  assert.match(fs.readFileSync(path.join(w.root, 'persona', 'ledger.jsonl'), 'utf8'), /"event":"rejected"/);
+  assert.equal(fs.existsSync(w.proposal), false);
+});
+
+test('a commit that fails after the guard lock is released puts the write back through accept, so a running duty keeps it (G3)', () => {
+  const G = require('../persona/duty-guard.js');
+  const { w, home, env, probes, restore } = committingWorld({ failCommit: true });
+  const ledger = path.join(w.root, 'persona', 'ledger.jsonl');
+  const before = fs.readFileSync(ledger, 'utf8');
+  const dir = G.guardDir('tick', home);
+  G.snapshot({ vault: w.root, slug: 'tick', dir }); // a duty that runs throughout
+  try {
+    assert.throws(() => P.apply(w.root, NAME, P.preview(w.root, NAME).digest, { undoRoot: w.undoRoot, hostRoots: [], env, runRecipe: () => 'gone' }), /vault commit failed: fatal: no commit today/);
+  } finally { restore(); }
+  assert.equal(probes().length, 1, 'the commit was tried');
+  assert.equal(fs.readFileSync(w.target, 'utf8'), 'old route\n');
+  assert.equal(fs.readFileSync(ledger, 'utf8'), before);
+  assert.ok(fs.existsSync(w.proposal));
+  assert.deepEqual(G.check({ vault: w.root, slug: 'tick', dir, notify: () => assert.fail('nothing to restore') }).restored, [], 'the put-back was the user\'s write too');
+});
