@@ -144,6 +144,11 @@ export function readThread(vaultRoot: string, id: string, o: { group?: boolean; 
   } catch { return EMPTY(); }
 }
 
+/** Whether a vault event on `p` can change a chat: persona/agents/ or persona/groups/, or anything under either. */
+export function touchesThreads(p: string): boolean {
+  return p === AGENTS_DIR || p === GROUPS_DIR || p.startsWith(`${AGENTS_DIR}/`) || p.startsWith(`${GROUPS_DIR}/`);
+}
+
 /** Every agent with a chat folder in the vault, by id (lib/agent-run.js listThreads' scan of persona/agents/). */
 export function threadIds(vaultRoot: string): string[] {
   try {
@@ -235,14 +240,44 @@ export function parseLive(raw: unknown): Map<string, AgentLive> {
 
 // ── the Chief of Staff ──
 
-/** Whether the Chief of Staff is set up (persona/IDENTITY.md), off (persona/DISABLED) and its name (IDENTITY's H1). */
-export interface PersonaState { setUp: boolean; disabled: boolean; name: string | null }
+/** Whether the Chief of Staff is set up (persona/IDENTITY.md), off (persona/DISABLED), its name (IDENTITY's H1) and what
+ *  it does (identityLead: the hero card's one line, D4). */
+export interface PersonaState { setUp: boolean; disabled: boolean; name: string | null; about: string | null }
 
 export function readPersona(vaultRoot: string): PersonaState {
+  const name = personaName(vaultRoot);
+  let text: string | null = null;
+  try { text = fs.readFileSync(path.join(vaultRoot, PERSONA_IDENTITY_PATH), "utf8"); } catch { /* not set up */ }
   return {
     setUp: fs.existsSync(path.join(vaultRoot, PERSONA_IDENTITY_PATH)), disabled: fs.existsSync(path.join(vaultRoot, "persona", "DISABLED")),
-    name: personaName(vaultRoot),
+    name, about: identityLead(text, name),
   };
+}
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * What the Chief of Staff does, as its hero card says it (D4): the lead of its description, which for the Chief of Staff
+ * is IDENTITY.md's first paragraph under the H1. Its first sentence, its lines joined and Markdown emphasis dropped, on
+ * one line; aos init's template speaks to the agent ("You are <name>, the persistent chief of staff…"), so that address
+ * is dropped and the rest read as what it is. null when there is no file, no H1 or no paragraph under it.
+ */
+export function identityLead(text: string | null, name: string | null): string | null {
+  if (!text) return null;
+  const lines = text.split(/\r?\n/);
+  const h1 = lines.findIndex((l) => /^#[ \t]+\S/.test(l));
+  if (h1 < 0) return null;
+  const para: string[] = [];
+  for (const l of lines.slice(h1 + 1)) {
+    if (!l.trim()) { if (para.length) break; continue; }
+    if (/^#/.test(l)) break;
+    para.push(l.trim());
+  }
+  let t = para.join(" ").replace(/\*\*|__|`/g, "").replace(/\*([^*\s][^*]*)\*/g, "$1").replace(/\s+/g, " ").trim();
+  t = /^(.*?[.!?])(?=\s|$)/.exec(t)?.[1] ?? t;
+  if (name) t = t.replace(new RegExp(`^you are ${escapeRe(name)}\\s*[,:\u2014\u2013-]\\s*`, "i"), "");
+  t = t.charAt(0).toUpperCase() + t.slice(1);
+  return t ? oneLine(t) : null;
 }
 
 /** Off, or never set up: the runtime's personaOff (lib/agent-run.js), D19. */
@@ -299,7 +334,8 @@ export function colourOf(a: { id: string; color?: string | null }): string {
 export interface ListRow {
   id: string;
   name: string;
-  /** What it does: its description (empty for a New agent, whose description is only its name). */
+  /** What it does: its description (empty for a New agent, whose description is only its name); the Chief of Staff's is
+   *  the lead of IDENTITY.md (identityLead). */
   about: string;
   colour: string;
   status: AgentStatus;
@@ -414,7 +450,7 @@ export function listModel(input: ListInput): ListModel {
   const heroName = input.persona.name ?? "Chief of Staff";
   const of = (id: string, agent: AgentRow | null): ListRow =>
     rowOf(id, agent, input.threads.get(id) ?? [], input.live?.get(id) ?? null, gates.get(id) ?? null, now);
-  const persona = (): ListRow => ({ ...of(PERSONA_ID, null), name: heroName });
+  const persona = (): ListRow => ({ ...of(PERSONA_ID, null), name: heroName, about: input.persona.about ?? "" });
   /** A seat: its agent's row, or the Chief of Staff's; a seat whose agent file is gone goes by the seat's name. */
   const seat = (m: Member & { agent: string }): ListRow => {
     if (m.agent === PERSONA_ID) return persona();

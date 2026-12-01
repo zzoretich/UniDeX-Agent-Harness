@@ -3,7 +3,8 @@
 import { PROPOSALS_DIR, isProposalFile } from "./proposals";
 import { TODO_PATH, todoBadgeCount } from "./todos";
 import { NOTIFICATIONS_DIR } from "./notifications";
-import { touchesTeams } from "./teams";
+import { gateBadge, touchesTeams, type Team } from "./teams";
+import { openCards, touchesThreads, type ThreadRow } from "./agentThreads";
 import { CONNECTOR_FILES } from "./connectorsModel";
 import { rowStatus, type RowStatusInput } from "./codeChat";
 
@@ -23,6 +24,14 @@ export function needsYouBadge(rows: RowStatusInput[]): number {
   return rows.filter((r) => rowStatus(r).status === "needs").length;
 }
 
+/** Agents' count (spec 2026-11-29-agents-chat D17): the pending team gates plus the cards open in every chat (each
+ *  thread's tail is enough: a card's decision always comes after it). */
+export function agentsBadge(teams: Team[], threads: Iterable<readonly ThreadRow[]>, now = Date.now()): number {
+  let n = gateBadge(teams);
+  for (const rows of threads) n += openCards(rows, now).length;
+  return n;
+}
+
 /** Rail text for a count: "" hides the badge; anything past 99 reads "99+". */
 export function badgeText(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "";
@@ -32,5 +41,5 @@ export function badgeText(n: number): string {
 /** Whether a vault event on `path` can change a badge. */
 export function touchesBadges(path: string): boolean {
   return path === TODO_PATH || path === PROPOSALS_DIR || path.startsWith(`${PROPOSALS_DIR}/`) ||
-    path === NOTIFICATIONS_DIR || path.startsWith(`${NOTIFICATIONS_DIR}/`) || touchesTeams(path) || CONNECTOR_FILES.includes(path);
+    path === NOTIFICATIONS_DIR || path.startsWith(`${NOTIFICATIONS_DIR}/`) || touchesTeams(path) || touchesThreads(path) || CONNECTOR_FILES.includes(path);
 }

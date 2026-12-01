@@ -382,7 +382,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "sharing",
     label: "Skills & Agents",
-    source: "views/SkillsTab.ts, views/AgentWorkspaceTab.ts with views/workspace/AgentPane.ts (share, unshare)",
+    source: "views/SkillsTab.ts, views/workspace/AgentPane.ts (share, unshare)",
     writes: [],
     spawns: [{ script: "cli/aos.js", args: argv(/skills|agents/, /include|exclude/, ID) }],
     verified: true,
@@ -468,7 +468,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "teams",
     label: "Agent Teams",
-    source: "data/teamWriter.ts (views/AgentWorkspaceTab.ts, views/teams/BoardPane.ts, InteractPane.ts, views/workspace/TeamPane.ts, SettingsPane.ts, AgentPane.ts)",
+    source: "data/teamWriter.ts (views/AgentsTab.ts, views/teams/BoardPane.ts, InteractPane.ts, views/workspace/AgentPane.ts)",
     writes: [],
     spawns: [
       { script: "team.js", args: /^init$/ },
@@ -487,7 +487,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "team-create",
     label: "New agent teams",
-    source: "ui/NewTeamModal.ts (views/AgentWorkspaceTab.ts): + New team, spec 2026-11-12-agent-workspace D14",
+    source: "ui/NewTeamModal.ts (views/AgentsTab.ts): + New team, spec 2026-11-12-agent-workspace D14",
     writes: [],
     spawns: [
       { script: "team.js", args: argv("new", TEAM_ID, "--name", NAME, "--lead", ID) },

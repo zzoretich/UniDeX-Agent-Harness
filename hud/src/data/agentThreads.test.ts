@@ -6,7 +6,7 @@ import * as path from "path";
 import { createRequire } from "module";
 import {
   ROW_KINDS, CARD_TYPES, CHAT_WINDOW, PERSONA_ID, ThreadRow, ListInput, ListModel, parseThread, readThread, threadIds, threadView, openCards, decisions,
-  statusOf, parseLive, readPersona, displayName, colourOf, ACCENTS, INK, chiefTeamOf, listModel, needsYou,
+  statusOf, parseLive, readPersona, identityLead, displayName, colourOf, ACCENTS, INK, chiefTeamOf, listModel, needsYou,
 } from "./agentThreads";
 import { readAgents, parseAgents, AgentRow } from "./agents";
 import { readTeams, diskAdapter, Team } from "./teams";
@@ -202,6 +202,24 @@ test("the hero is persona; AGENTS = the Chief of Staff's team's members plus age
   assert.equal(row(m, "dev-lead")?.gates, 0);
 });
 
+test("the hero's one line is the lead of IDENTITY.md's first paragraph, addressed to the user (D4's what it does)", async () => {
+  const m = listModel(await input());
+  assert.equal(m.hero.about, "The chief of staff of this fixture vault.");
+  // aos init's template speaks to the agent ("You are <name>, …"): the card drops that address and keeps what it is.
+  const tpl = "---\ntype: persona-identity\n---\n\n# Chief\n\nYou are Chief, the persistent chief of staff for this vault. You address the user as you.\n\n## Voice\nCalm.\n";
+  assert.equal(identityLead(tpl, "Chief"), "The persistent chief of staff for this vault.");
+  // A hand-written identity keeps its own first sentence, its lines joined, Markdown emphasis dropped.
+  assert.equal(identityLead("# Chief\n\nRuns the **office**\nand the week's plan! Then more.\n", "Chief"), "Runs the office and the week's plan!");
+  assert.equal(identityLead("# Chief\n\nNo full stop at all", "Chief"), "No full stop at all");
+  assert.equal(identityLead("# Chief\nYou are Chief — the one who routes the work.", "Chief"), "The one who routes the work.");
+  // Nothing after the H1 but a heading, no H1, or no file: no line (the card shows none).
+  assert.equal(identityLead("# Chief\n\n## Voice\nCalm.\n", "Chief"), null);
+  assert.equal(identityLead("Just text, no heading.", null), null);
+  assert.equal(identityLead(null, null), null);
+  assert.equal(identityLead(`# Chief\n\n${"word ".repeat(80)}`, "Chief")!.length <= 200, true, "one line of at most 200 characters");
+  assert.equal(listModel(await input({ persona: { setUp: false, disabled: false, name: null, about: null } })).hero.about, "");
+});
+
 test("the list reads aos agent list --json: working, queued behind a turn, held in Code", async () => {
   const live = parseLive({ schema: 1, agents: [
     { id: "assistant", running: true, run: "run_a1", held: false, queued: 0, workdirs: [], sessionHost: "claude", last: null },
@@ -217,19 +235,19 @@ test("the list reads aos agent list --json: working, queued behind a turn, held 
 });
 
 test("persona off: hero.off === true, set up or not; its gates go to their leads (D19, D32)", async () => {
-  const off = listModel(await input({ persona: { setUp: true, disabled: true, name: "Chief" } }));
+  const off = listModel(await input({ persona: { setUp: true, disabled: true, name: "Chief", about: "The chief of staff of this fixture vault." } }));
   assert.deepEqual([off.hero.off, off.hero.setUp], [true, true]);
-  const never = listModel(await input({ persona: { setUp: false, disabled: false, name: null } }));
+  const never = listModel(await input({ persona: { setUp: false, disabled: false, name: null, about: null } }));
   assert.deepEqual([never.hero.off, never.hero.setUp, never.hero.name], [true, false, "Chief of Staff"]);
   assert.deepEqual([off.hero.gates, row(off, "dev-lead")?.gates, row(off, "dev-lead")?.status, row(off, "dev-lead")?.needs], [0, 1, "needs", "Dev: Landing page (discuss gate)"]);
   // the fixture's files: IDENTITY.md and no DISABLED
-  assert.deepEqual(readPersona(VAULT), { setUp: true, disabled: false, name: "Chief" });
+  assert.deepEqual(readPersona(VAULT), { setUp: true, disabled: false, name: "Chief", about: "The chief of staff of this fixture vault." });
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "aos-agent-persona-"));
   fs.cpSync(VAULT, base, { recursive: true });
   fs.writeFileSync(path.join(base, "persona", "DISABLED"), "");
-  assert.deepEqual(readPersona(base), { setUp: true, disabled: true, name: "Chief" });
+  assert.deepEqual(readPersona(base), { setUp: true, disabled: true, name: "Chief", about: "The chief of staff of this fixture vault." });
   fs.rmSync(path.join(base, "persona", "IDENTITY.md"));
-  assert.deepEqual(readPersona(base), { setUp: false, disabled: true, name: null });
+  assert.deepEqual(readPersona(base), { setUp: false, disabled: true, name: null, about: null });
 });
 
 test("a thread whose agent is gone is a dim no-agent row with its rows (Review focus 5)", async () => {
@@ -251,7 +269,7 @@ test("a thread whose agent is gone is a dim no-agent row with its rows (Review f
 test("needsYou: rows with an open card, oldest first, and pending gates on persona (on the lead when persona is off, D32)", async () => {
   const on = listModel(await input());
   assert.deepEqual(needsYou(on).map((r) => [r.id, r.since]), [["assistant", "2026-11-27T08:00:00.000Z"], [PERSONA_ID, "2026-11-27T15:00:00.000Z"]]);
-  const off = listModel(await input({ persona: { setUp: true, disabled: true, name: "Chief" } }));
+  const off = listModel(await input({ persona: { setUp: true, disabled: true, name: "Chief", about: "The chief of staff of this fixture vault." } }));
   assert.deepEqual(needsYou(off).map((r) => r.id), ["assistant", "dev-lead"]);
   // an agent in two places (AGENTS and a team) is listed once
   const teams = await readTeams(diskAdapter(VAULT));

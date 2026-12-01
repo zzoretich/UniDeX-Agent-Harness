@@ -1,0 +1,277 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as path from "path";
+import { CHAT_WINDOW, PERSONA_ID, INK, ListInput, ListModel, colourOf, listModel, needsYou, parseLive, readPersona, readThread, threadIds } from "../../data/agentThreads";
+import { readAgents, parseAgents } from "../../data/agents";
+import { readTeams, diskAdapter } from "../../data/teams";
+import { agentsBadge, touchesBadges } from "../../data/badges";
+import { renderList, AgentsCtx, ListFilter } from "./List";
+
+// The Agents tab's list (spec 2026-11-29-agents-chat D4, D5, D17): the Chief of Staff's hero card, the All · Needs you ·
+// Working chips, a row per agent with its colour, its ring and its last line, and the keyboard; drawn into a small fake
+// of Obsidian's DOM helpers against the fixture vault Task 10's models read. Then the rail: its label, the alias and
+// the badge.
+const VAULT = path.resolve(__dirname, "../../data/fixtures/agents-vault");
+const HUD = path.resolve(__dirname, "../../..");
+/** The fixture's clock: assistant's approval card (24 h) is open, the Dev team's discuss gate is pending. */
+const NOW = Date.parse("2026-11-27T20:00:00.000Z");
+
+type Opts = { cls?: string; text?: string; attr?: Record<string, string>; href?: string };
+type Ev = { key?: string; target?: El };
+class El {
+  kids: El[] = [];
+  cls = new Set<string>();
+  attrs = new Map<string, string>();
+  own: string;
+  disabled = false;
+  focused = false;
+  props = new Map<string, string>();
+  style = { setProperty: (k: string, v: string) => { this.props.set(k, v); } };
+  onkeydown: ((e: unknown) => void) | null = null;
+  private on = new Map<string, ((e: unknown) => void)[]>();
+  constructor(public tag: string, o: Opts = {}) {
+    for (const c of (o.cls ?? "").split(/\s+/).filter(Boolean)) this.cls.add(c);
+    for (const [k, v] of Object.entries(o.attr ?? {})) this.attrs.set(k, v);
+    this.own = o.text ?? "";
+  }
+  createEl(tag: string, o?: Opts): El { const e = new El(tag, o); this.kids.push(e); return e; }
+  createDiv(o?: Opts): El { return this.createEl("div", o); }
+  createSpan(o?: Opts): El { return this.createEl("span", o); }
+  setAttr(k: string, v: string): void { this.attrs.set(k, v); }
+  addClass(c: string): void { this.cls.add(c); }
+  empty(): void { this.kids = []; }
+  setText(s: string): void { this.own = s; this.kids = []; }
+  focus(): void { this.focused = true; }
+  addEventListener(ev: string, fn: (e: unknown) => void): void { this.on.set(ev, [...(this.on.get(ev) ?? []), fn]); }
+  get text(): string { return this.own + this.kids.map((k) => k.text).join(""); }
+  all(): El[] { return [this, ...this.kids.flatMap((k) => k.all())]; }
+  find(cls: string): El[] { return this.all().filter((e) => e.cls.has(cls)); }
+  one(cls: string): El { const e = this.find(cls)[0]; assert.ok(e, `no .${cls}`); return e; }
+  fire(ev: string, e: Ev = {}): void {
+    const evt = { preventDefault() {}, stopPropagation() {}, target: this, ...e };
+    for (const fn of this.on.get(ev) ?? []) fn(evt);
+    if (ev === "keydown") this.onkeydown?.(evt);
+  }
+}
+const html = (e: El) => e as unknown as HTMLElement;
+
+async function input(over: Partial<ListInput> = {}): Promise<ListInput> {
+  return {
+    agents: readAgents(VAULT), teams: await readTeams(diskAdapter(VAULT)),
+    threads: new Map(threadIds(VAULT).map((id) => [id, readThread(VAULT, id, { last: CHAT_WINDOW }).rows])),
+    live: new Map(), persona: readPersona(VAULT), now: NOW, ...over,
+  };
+}
+
+/** The ctx the tab hands renderList, recording what the list asks of it. */
+function harness(model: ListModel, o: { selected?: string | null; filter?: ListFilter; open?: string[] } = {}) {
+  const selects: string[] = [];
+  const filters: ListFilter[] = [];
+  const toggles: string[] = [];
+  const ctx: AgentsCtx = {
+    model, selected: o.selected ?? null, filter: o.filter ?? "all", open: new Set(o.open ?? []), now: new Date(NOW),
+    select: (k) => { selects.push(k); }, setFilter: (f) => { filters.push(f); }, toggle: (k) => { toggles.push(k); },
+  };
+  return { ctx, selects, filters, toggles };
+}
+function draw(ctx: AgentsCtx): El {
+  const nav = new El("nav");
+  renderList(html(nav), ctx);
+  return nav;
+}
+/** The rows shown (agents, seats, groups, plugins), by key. */
+const rowKeys = (nav: El) => nav.find("aos-ag-row").map((r) => r.attrs.get("data-key"));
+
+test("the hero card shows the name, CHIEF OF STAFF, the one line and Needs you · <what>", async () => {
+  const m = listModel(await input());
+  const nav = draw(harness(m).ctx);
+  const hero = nav.one("aos-ag-hero");
+  assert.equal(hero.attrs.get("data-key"), PERSONA_ID);
+  assert.equal(hero.one("aos-ag-name").text, "Chief");
+  assert.equal(hero.one("aos-ag-tag").text, "CHIEF OF STAFF");
+  assert.equal(hero.one("aos-ag-about").text, "The chief of staff of this fixture vault.", "the lead of IDENTITY.md, addressed to the user");
+  assert.equal(hero.one("aos-ag-needs").text, "Needs you · Dev: Landing page (discuss gate)");
+  // D5: the Chief of Staff is ink with a star; its ring is the status light (violet: it needs you).
+  const av = hero.one("aos-ag-avatar");
+  assert.equal(av.props.get("--aos-ag-colour"), INK);
+  assert.equal(av.text, "★");
+  assert.ok(av.cls.has("is-chief") && av.cls.has("is-needs"));
+  assert.equal(hero.attrs.get("aria-label"), "Chief, Chief of Staff, needs you: Dev: Landing page (discuss gate)");
+  // Nothing waits: no Needs you line, its last line instead.
+  const quiet = draw(harness(listModel(await input({ teams: [] }))).ctx).one("aos-ag-hero");
+  assert.equal(quiet.find("aos-ag-needs").length, 0);
+  assert.equal(quiet.one("aos-ag-last").text, "Two things: the dev team's discuss gate, and the weekly brief, which the researcher wrote.");
+  assert.ok(quiet.one("aos-ag-avatar").cls.has("is-idle"));
+  // Persona off (D19, D32): the card stays on top and says so; its gates are drawn on their leads.
+  const off = draw(harness(listModel(await input({ persona: { setUp: true, disabled: true, name: "Chief", about: "The chief of staff of this fixture vault." } }))).ctx);
+  assert.ok(off.one("aos-ag-hero").cls.has("is-off"));
+  assert.equal(off.one("aos-ag-hero").one("aos-ag-about").text, "Chief of Staff is off");
+  assert.equal(off.one("aos-ag-hero").find("aos-ag-needs").length, 0);
+  // Selected: the card says so; a click selects it.
+  const h = harness(m, { selected: PERSONA_ID });
+  const sel = draw(h.ctx).one("aos-ag-hero");
+  assert.equal(sel.attrs.get("role"), "button");
+  assert.equal(sel.attrs.get("aria-current"), "true");
+  assert.ok(sel.cls.has("is-selected"));
+  sel.fire("click");
+  assert.deepEqual(h.selects, [PERSONA_ID]);
+});
+
+test("chips All · Needs you · Working filter the rows", async () => {
+  const live = parseLive({ schema: 1, agents: [{ id: "researcher", running: true, run: "run_r2", held: false, queued: 0, workdirs: [], sessionHost: "codex", last: null }] });
+  const m = listModel(await input({ live }));
+  const h = harness(m);
+  const all = draw(h.ctx);
+  const chips = all.one("aos-ag-chips");
+  assert.equal(chips.attrs.get("role"), "group");
+  assert.deepEqual(chips.find("aos-ag-chip").map((c) => c.one("aos-ag-chiplabel").text), ["All", "Needs you", "Working"]);
+  assert.deepEqual(chips.find("aos-ag-chip").map((c) => c.attrs.get("aria-pressed")), ["true", "false", "false"]);
+  // Needs you counts the agents waiting on you, the hero included (D17).
+  assert.equal(chips.find("aos-ag-chip")[1].one("aos-ag-chipcount").text, String(needsYou(m).length));
+  // All (D4): AGENTS (the Chief of Staff's team, agents seated nowhere, a thread whose agent is gone), every other team
+  // folded under its name, the plugin agents folded; nothing under a fold is drawn until it is opened.
+  assert.deepEqual(all.find("aos-ag-sec").map((s) => s.text), ["AGENTS"]);
+  assert.deepEqual(rowKeys(all), ["assistant", "researcher", "gone"]);
+  assert.deepEqual(all.find("aos-ag-fold").map((f) => [f.attrs.get("data-key"), f.attrs.get("aria-expanded"), f.one("aos-ag-foldname").text]),
+    [["team:dev", "false", "Dev"], ["plugins", "false", "Plugin agents"]]);
+  const open = draw(harness(m, { open: ["team:dev", "plugins"] }).ctx);
+  assert.deepEqual(rowKeys(open), ["assistant", "researcher", "gone", "dev-lead", "dev-builder", "plugin:kit:planner", "plugin:docs_researcher"]);
+  assert.equal(open.find("aos-ag-row").find((r) => r.attrs.get("data-key") === "dev-lead")!.one("aos-ag-lead").text, "lead");
+  assert.ok(open.find("aos-ag-row").find((r) => r.attrs.get("data-key") === "plugin:kit:planner")!.cls.has("is-readonly"));
+  // A fold's click asks the tab to open it.
+  all.find("aos-ag-fold")[0].fire("click");
+  assert.deepEqual(h.toggles, ["team:dev"]);
+  // A chip's click asks for its filter.
+  chips.find("aos-ag-chip")[1].fire("click");
+  chips.find("aos-ag-chip")[2].fire("click");
+  assert.deepEqual(h.filters, ["needs", "working"]);
+  // Needs you: every agent with an open card, oldest first, flat, past the folds; the hero stays the card on top.
+  const needs = draw(harness(m, { filter: "needs" }).ctx);
+  assert.deepEqual(needs.find("aos-ag-chip").map((c) => c.attrs.get("aria-pressed")), ["false", "true", "false"]);
+  assert.deepEqual(rowKeys(needs), ["assistant"]);
+  assert.equal(needs.find("aos-ag-fold").length, 0);
+  const off = listModel(await input({ persona: { setUp: true, disabled: true, name: "Chief", about: null } }));
+  assert.deepEqual(rowKeys(draw(harness(off, { filter: "needs" }).ctx)), ["assistant", "dev-lead"], "with the Chief of Staff off its gates wait on the lead (D32)");
+  // Working: the agents whose turn runs now.
+  assert.deepEqual(rowKeys(draw(harness(m, { filter: "working" }).ctx)), ["researcher"]);
+  // Nothing to show: one dim line.
+  const quiet = listModel(await input({ teams: [], threads: new Map() }));
+  assert.equal(draw(harness(quiet, { filter: "needs" }).ctx).one("aos-ag-empty").text, "Nothing waits on you.");
+  assert.equal(draw(harness(quiet, { filter: "working" }).ctx).one("aos-ag-empty").text, "No agent is working.");
+});
+
+test("a row shows the agent's colour, its ring by status and its last line", async () => {
+  const live = parseLive({ schema: 1, agents: [{ id: "researcher", running: true, run: "run_r2", held: false, queued: 0, workdirs: [], sessionHost: "codex", last: null }] });
+  const m = listModel(await input({ live }));
+  const nav = draw(harness(m, { selected: "researcher", open: ["team:dev"] }).ctx);
+  const row = (k: string) => nav.find("aos-ag-row").find((r) => r.attrs.get("data-key") === k)!;
+  // assistant: green from its file, violet ring (an open card), and what it needs in place of its last line.
+  const a = row("assistant");
+  assert.equal(a.one("aos-ag-avatar").props.get("--aos-ag-colour"), "var(--udx-chart-3)");
+  assert.equal(a.one("aos-ag-avatar").text, "A");
+  assert.ok(a.one("aos-ag-avatar").cls.has("is-needs"));
+  assert.equal(a.one("aos-ag-name").text, "assistant");
+  assert.equal(a.one("aos-ag-last").text, "Needs you · assistant wants to use mcp__mail__archive");
+  assert.ok(a.one("aos-ag-last").cls.has("is-needs"));
+  assert.equal(a.one("aos-ag-time").text, "12h");
+  // researcher: no colour in its file, the stable pick by id; blue ring (working); its last line.
+  const r = row("researcher");
+  assert.equal(r.one("aos-ag-avatar").props.get("--aos-ag-colour"), colourOf({ id: "researcher" }));
+  assert.ok(r.one("aos-ag-avatar").cls.has("is-working"));
+  assert.equal(r.one("aos-ag-last").text, "Three releases this week; the brief is in notes.");
+  assert.ok(r.cls.has("is-selected"));
+  assert.equal(r.attrs.get("aria-selected"), "true");
+  assert.equal(r.attrs.get("tabindex"), "0", "the selected row is the list's tab stop");
+  assert.equal(nav.one("aos-ag-hero").attrs.get("tabindex"), "-1");
+  // dev-lead: purple, idle (no ring), the team row its last line.
+  const d = row("dev-lead");
+  assert.equal(d.one("aos-ag-avatar").props.get("--aos-ag-colour"), "var(--udx-chart-2)");
+  assert.ok(d.one("aos-ag-avatar").cls.has("is-idle"));
+  assert.equal(d.one("aos-ag-last").text, "builder finished wave 1 of site-01");
+  assert.equal(d.attrs.get("aria-level"), "2", "a team's seat sits under its fold");
+  // gone: a thread whose agent is gone, dim, named so (Review focus 5).
+  const g = row("gone");
+  assert.ok(g.cls.has("is-noagent"));
+  assert.equal(g.one("aos-ag-noagent").text, "no agent");
+  assert.equal(g.one("aos-ag-last").text, "Sorted: twelve to read, four to drop.");
+  // A failed turn: a red ring.
+  const failed = { ...m, agents: m.agents.map((x) => (x.id === "gone" ? { ...x, status: "error" as const } : x)) };
+  assert.ok(draw(harness(failed).ctx).find("aos-ag-row").find((x) => x.attrs.get("data-key") === "gone")!.one("aos-ag-avatar").cls.has("is-error"));
+  // A session open in Code says so (D29).
+  const held = { ...m, agents: m.agents.map((x) => (x.id === "assistant" ? { ...x, held: true } : x)) };
+  assert.equal(draw(harness(held).ctx).find("aos-ag-row")[0].one("aos-ag-held").text, "in Code");
+  // A click selects the row.
+  const h = harness(m);
+  draw(h.ctx).find("aos-ag-row")[1].fire("click");
+  assert.deepEqual(h.selects, ["researcher"]);
+});
+
+test("↑↓ walk the rows, Enter selects", async () => {
+  const m = listModel(await input());
+  const h = harness(m, { open: ["team:dev"] });
+  const nav = draw(h.ctx);
+  const tree = nav.one("aos-ag-rows");
+  assert.equal(tree.attrs.get("role"), "tree");
+  const walk = [nav.one("aos-ag-hero"), ...tree.all().filter((e) => e.attrs.get("data-walk") === "1")];
+  assert.deepEqual(walk.map((e) => e.attrs.get("data-key")), [PERSONA_ID, "assistant", "researcher", "gone", "team:dev", "dev-lead", "dev-builder", "plugins"]);
+  // With nothing selected, the hero is the tab stop.
+  assert.equal(walk[0].attrs.get("tabindex"), "0");
+  const key = (from: El, k: string) => { for (const e of walk) e.focused = false; nav.fire("keydown", { key: k, target: from }); return walk.find((e) => e.focused)?.attrs.get("data-key"); };
+  assert.equal(key(walk[0], "ArrowDown"), "assistant");
+  assert.equal(key(walk[1], "ArrowDown"), "researcher");
+  assert.equal(key(walk[2], "ArrowUp"), "assistant");
+  assert.equal(key(walk[1], "ArrowUp"), PERSONA_ID);
+  assert.equal(key(walk[0], "ArrowUp"), undefined, "the top stays put");
+  assert.equal(key(walk[0], "End"), "plugins");
+  assert.equal(key(walk[7], "Home"), PERSONA_ID);
+  assert.equal(key(walk[5], "ArrowLeft"), "team:dev", "← from a seat goes up to its team");
+  // Enter (and Space) selects a row; on a team it folds or opens it.
+  nav.fire("keydown", { key: "Enter", target: walk[2] });
+  nav.fire("keydown", { key: " ", target: walk[0] });
+  nav.fire("keydown", { key: "Enter", target: walk[4] });
+  nav.fire("keydown", { key: "ArrowRight", target: walk[7] });
+  assert.deepEqual(h.selects, ["researcher", PERSONA_ID]);
+  assert.deepEqual(h.toggles, ["team:dev", "plugins"]);
+  // An open team's ← folds it; a folded one's → opens it, and → on an open one steps in.
+  nav.fire("keydown", { key: "ArrowLeft", target: walk[4] });
+  assert.deepEqual(h.toggles, ["team:dev", "plugins", "team:dev"]);
+  assert.equal(key(walk[4], "ArrowRight"), "dev-lead");
+});
+
+test("the rail says Agents and agents still opens it", () => {
+  const view = fs.readFileSync(path.join(HUD, "src/views/WorkbenchView.ts"), "utf8");
+  // D2: the label Agents, the bot icon, today's slot right after Code; the id stays agent-teams.
+  const rail = [...view.matchAll(/\{ id: "([a-z-]+)", icon: "([a-z-]+)", label: "([^"]+)" \}/g)].map((x) => [x[1], x[2], x[3]]);
+  assert.deepEqual(rail.slice(0, 4), [["notifications", "bell", "Notifications"], ["pulse", "activity", "Pulse"], ["term", "terminal", "Code"], ["agent-teams", "bot", "Agents"]]);
+  assert.doesNotMatch(view, /Agent Workspace"/);
+  // "agents" is an alias of it (links, Settings' agents.exclude button) and the tab it builds is the Agents tab.
+  assert.match(view, /TAB_ALIASES: Record<string, string> = \{ agents: "agent-teams", chat: "term" \}/);
+  assert.match(view, /if \(id === "agent-teams"\) return new AgentsTab\(this\.plugin, this\);/);
+  assert.equal(fs.existsSync(path.join(HUD, "src/views/AgentWorkspaceTab.ts")), false, "the console it replaces is gone (D16)");
+  // The palette: "agents" opens it by the tab's name; the old command id says where it now lands.
+  const main = fs.readFileSync(path.join(HUD, "main.ts"), "utf8");
+  assert.match(main, /t === "agents" \? "Agents"/);
+  assert.match(main, /t === "agent-teams" \? "Agent Workspace \(now Agents\)"/);
+});
+
+test("the rail badge counts pending gates plus open cards", async () => {
+  const { teams, threads } = await input();
+  // The Dev team's discuss gate, and assistant's approval card; researcher's card was answered.
+  assert.equal(agentsBadge(teams, threads.values(), NOW), 2);
+  // A card past its expiry no longer waits (D28); the gate still does.
+  assert.equal(agentsBadge(teams, threads.values(), Date.parse("2026-11-28T09:00:00.000Z")), 1);
+  assert.equal(agentsBadge([], threads.values(), NOW), 1);
+  assert.equal(agentsBadge(teams, [], NOW), 1);
+  // A Continue in Code card waits too, until the next turn.
+  const blocked = [{ id: "c_x", ts: "2026-11-27T19:00:00.000Z", kind: "card" as const, from: "researcher", card: "c_x", type: "codex-blocked" as const, title: "Continue in Code" }];
+  assert.equal(agentsBadge(teams, [...threads.values(), blocked], NOW), 3);
+  // A thread's write recounts it, as a board's does.
+  for (const p of ["persona/agents/assistant/thread.jsonl", "persona/agents/penny", "persona/agents", "persona/teams/dev/board.jsonl"]) assert.equal(touchesBadges(p), true, p);
+  assert.equal(touchesBadges("persona/agentsx/a.md"), false);
+  // On a Codex-only machine the count is the same: nothing in it reads the hosts.
+  const codexOnly = parseAgents(JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(VAULT, "brain/_index/agents.json"), "utf8")), hosts: { claude: false, codex: true } }));
+  const m = listModel({ ...(await input()), agents: codexOnly });
+  assert.equal(m.hero.status, "needs");
+  assert.deepEqual(rowKeys(draw(harness(m).ctx)), ["assistant", "researcher", "gone"]);
+});

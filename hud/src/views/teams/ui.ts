@@ -1,6 +1,6 @@
-// ui.ts — what the Agent Workspace's team panes share (teams/BoardPane, teams/InteractPane, workspace/*): the context the
-// tab hands each pane, and small render helpers. Kept apart from AgentWorkspaceTab.ts so the panes never import the tab
-// (a cycle esbuild would resolve at runtime, by luck).
+// ui.ts — what the team panes share (teams/BoardPane, teams/InteractPane, workspace/*): the context the tab hands each
+// pane, and small render helpers. Kept apart from the tab (AgentsTab.ts) so the panes never import it (a cycle esbuild
+// would resolve at runtime, by luck).
 import type { App } from "obsidian";
 import type { AgentsCache } from "../../data/agents";
 import type { SessionHost } from "../../data/aosConfig";
