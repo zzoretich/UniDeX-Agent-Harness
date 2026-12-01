@@ -144,7 +144,9 @@ async function main(argv, {
       case 'stop': {
         const r = await AR.stopAgent(v, needId(), { env });
         const dropped = r.dropped ? `; dropped ${r.dropped} queued message(s)` : '';
-        say(r.stopped ? `stopped ${id}${r.run ? ` (${r.run})` : ''}${dropped}` : r.dropped ? `${id} had no turn running${dropped}` : `${id} is not running`);
+        if (r.stopped) say(`stopped ${id}${r.run ? ` (${r.run})` : ''}${dropped}`);
+        else if (r.finishing) say(`${id} is still finishing its turn${dropped}`); // its lock outlived stop's waits
+        else say(r.dropped ? `${id} had no turn running${dropped}` : `${id} is not running`);
         return 0;
       }
       case 'list': {

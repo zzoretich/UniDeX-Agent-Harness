@@ -64,14 +64,16 @@
  *     it answered."). The receiver's row goes in under its state lock; the asker's, and any report-back, after it is
  *     released. A failure the worker cannot put in a row (an answer it could not deliver, a crash at startup, an uncaught
  *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
- *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue (each
- *     dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards (agent-approve.js
- *     stopCards: `by: stopped`, a decision row each), stops the running turn's host (SIGTERM, then after graceMs SIGKILL
- *     and a wait of at most KILL_WAIT_MS for it to exit; never the worker, whose finally still runs the turn's guard check
- *     and closes the run), and reaps the lock if the worker is gone. Once the host has exited, or that wait ended with it
- *     still there, it denies the turn's open cards again, so one the host posted before its SIGTERM landed is denied too;
- *     a card a host that never exits posts after that is left to expire. A worker already dead is reaped first (the
- *     reaper's wait for its host included), and its run's cards are denied after it.
+ *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped, finishing }>: drops the
+ *     queue (each dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards
+ *     (agent-approve.js stopCards: `by: stopped`, a decision row each), stops the running turn's host (SIGTERM, then after
+ *     graceMs SIGKILL and a wait of at most KILL_WAIT_MS for it to exit; never the worker, whose finally still runs the
+ *     turn's guard check and closes the run), and reaps the lock if the worker is gone. Once the host has exited, or that
+ *     wait ended with it still there, it denies the turn's open cards again, so one the host posted before its SIGTERM
+ *     landed is denied too; a card a host that never exits posts after that is left to expire. A worker already dead is
+ *     reaped first (the reaper's wait for its host included), and its run's cards are denied after it. `finishing`: the
+ *     run's lock is still held when stop is done (a worker slow to end its turn, or a dead worker's host the reaper could
+ *     not kill yet).
  *   reapIfDead(pathsFor(…), { now, notify, killWaitMs })  →  the reaped lock record, or null. A lock whose pid is dead (or
  *     reused) goes now; one that cannot be read goes once it is STALE_LOCK_MS old. A host that outlived its worker gets
  *     SIGKILL and a wait of at most killWaitMs (KILL_WAIT_MS) to exit; one still there after it leaves the lock, its run
@@ -1038,7 +1040,8 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   });
   deliverAnswers(vault, id, owed, { env, deps });
   if (reaped) return { stopped: true, run: reaped.run || null, reaped: true, dropped };
-  if (!info || !info.alive) return { stopped: false, run: null, reaped: false, dropped };
+  // A dead worker's lock the reaper left (its host outlived the wait) is a turn still finishing.
+  if (!info || !info.alive) return { stopped: false, run: info && info.run ? info.run : null, reaped: false, dropped, finishing: !!(info && info.run) };
   const run = info.run;
   if (sameProcess(info.child, info.childStart)) signal(info.child, 'SIGTERM');
   else if (sameProcess(info.pid, info.start)) signal(info.pid, 'SIGTERM'); // no host yet: the worker stops it when it comes
@@ -1056,7 +1059,7 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   // Whether the host exited or is still there after the wait: what it posted until now is denied; a card a host that
   // never exits posts later is left to expire.
   lateCards();
-  return { stopped: gone(), run, reaped: !!reaped, dropped };
+  return { stopped: gone(), run, reaped: !!reaped, dropped, finishing: !gone() };
 }
 
 /** See the module comment. */

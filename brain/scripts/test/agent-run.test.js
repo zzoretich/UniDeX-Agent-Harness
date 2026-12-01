@@ -690,6 +690,33 @@ test('a host still alive after the wait: stop still denies what it posted; the r
   } finally { z.release(); }
 });
 
+// PR 1 hardening part 4 (G4): a turn whose lock is still held when stop is done waiting (a worker slow to end its turn,
+// waiting on the guard lock say, or a dead worker's host the reaper could not kill yet) is still finishing it: stop says
+// so, and never that the agent is not running.
+test('stop says a turn whose lock is still held after its waits is still finishing, never that it is not running (G4)', async () => {
+  const w = world();
+  const P = AR.pathsFor(w.vault, 'assistant', w.env);
+  const lock = (rec) => { fs.mkdirSync(P.ctl, { recursive: true }); fs.writeFileSync(path.join(P.ctl, 'running.json'), JSON.stringify(rec)); };
+  // a worker that has no host yet and takes its time over the SIGTERM stop sends it
+  const slow = nodeSpawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1 << 30);"], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise((resolve) => slow.stdout.once('data', resolve));
+  const z = await unkillableHost();
+  const real = AR.stopAgent;
+  AR.stopAgent = (v, id, o) => real(v, id, { ...o, graceMs: 200, pollMs: 20 });
+  try {
+    lock({ pid: slow.pid, start: await waitFor(() => T.processStart(slow.pid), 'the worker'), run: 'run_slow' });
+    let r = await cli(w, ['stop', 'assistant']);
+    assert.deepEqual([r.code, r.out.trim()], [0, 'assistant is still finishing its turn']);
+    assert.ok(alive(slow.pid), 'the worker was never killed');
+    // a dead worker whose host outlives the reaper's wait
+    lock({ pid: 999999, start: 1, run: 'run_orphan', child: z.pid, childStart: z.start });
+    r = await cli(w, ['stop', 'assistant']);
+    assert.deepEqual([r.code, r.out.trim()], [0, 'assistant is still finishing its turn']);
+    fs.rmSync(path.join(P.ctl, 'running.json'));
+    assert.equal((await cli(w, ['stop', 'assistant'])).out.trim(), 'assistant is not running', 'no lock: not running');
+  } finally { AR.stopAgent = real; slow.kill('SIGKILL'); z.release(); }
+});
+
 test('codex: a refused action ends the turn with one codex-blocked card; the next turn resumes the thread', async () => {
   const w = world({ agents: { assistant: 'codex' } });
   fs.mkdirSync(w.ctl(), { recursive: true });
