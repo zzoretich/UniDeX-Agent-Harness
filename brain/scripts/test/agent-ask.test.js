@@ -78,10 +78,11 @@ test('the Chief of Staff asks: ask, asked and answer rows joined by ref; the ans
     assert.match(lines[3], /^\S+ text assistant: done$/);
     assert.match(lines[5], /^\S+ answer agent:assistant: done$/);
     assert.equal(textOf(await call(client, 'agent_read', { id: 'assistant', last: 2 })).split('\n').length, 2);
-    // at most 50 rows, the torn line skipped, a row's line breaks folded
+    // at most 50 rows, the torn line skipped (not counted in the 50), a row's line breaks folded
     const long = textOf(await call(client, 'agent_read', { id: 'researcher', last: 500 })).split('\n');
-    assert.equal(long.length, 49, 'the last 50 lines less the torn one');
-    assert.match(long[48], /text researcher: the last line$/);
+    assert.equal(long.length, 50, 'the last 50 rows; the torn line takes no slot');
+    assert.match(long[0], /text researcher: line 11$/);
+    assert.match(long[49], /text researcher: the last line$/);
     assert.equal(long.some((l) => l.includes('cut sho')), false);
     const none = await call(client, 'agent_read', { id: 'penny' });
     assert.notEqual(none.isError, true);
