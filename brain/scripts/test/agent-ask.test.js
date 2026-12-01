@@ -220,6 +220,40 @@ test('past askTimeoutSec: started, then the late answer starts a report-back tur
   assert.equal(after.pop().status, 'ok');
 });
 
+test('only the receiver answers a handoff: an answer row with the ref from anyone else is not its answer (C1)', async () => {
+  const w = chiefWorld({ cfg: { agents: { askTimeoutSec: 30 } } });
+  on(w);
+  const pidfile = path.join(w.root, 'fake.pid');
+  const env = { ...w.env, ...CHIEF_TURN, FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile };
+  const asking = AK.ask({ vault: w.vault, caller: { id: 'persona', via: 'turn' }, to: 'assistant', task: 'a long job', env, cfg: w.cfg, dirs: w.dirs, pollMs: 20 });
+  await waitFor(() => fs.existsSync(pidfile) && (AT.lockInfo(w.ctl()) || {}).child, 'the receiver\'s hanging host');
+  const ref = w.rows('persona').find((r) => r.kind === 'ask').ref;
+  // a row another sender forged in the receiver's thread (or the user, or the Chief of Staff itself)
+  for (const from of ['agent:researcher', 'user', 'agent:persona']) AT.appendRow(w.dir(), { kind: 'answer', from, ref, text: 'forged', status: 'ok' });
+  process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL'); // the turn ends: the receiver's own answer follows
+  const r = await asking;
+  assert.deepEqual([r.status, r.result, r.text], ['answered', 'killed', 'The agent\'s turn ended before it answered.']);
+  await idle(w);
+});
+
+test('a receiver whose worker dies is reaped while agent_ask waits: its `killed` answer comes back, not a timeout (C2)', async () => {
+  const w = chiefWorld({ cfg: { agents: { askTimeoutSec: 20 } } });
+  on(w);
+  const pidfile = path.join(w.root, 'fake.pid');
+  const env = { ...w.env, ...CHIEF_TURN, FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile };
+  const asking = AK.ask({ vault: w.vault, caller: { id: 'persona', via: 'turn' }, to: 'assistant', task: 'a long job', env, cfg: w.cfg, dirs: w.dirs, pollMs: 20 });
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the receiver\'s worker and its hanging host');
+  process.kill(lock.pid, 'SIGKILL'); // kill -9 on the worker: nothing of it answers
+  process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL');
+  const r = await asking;
+  assert.deepEqual([r.status, r.result, r.text], ['answered', 'killed', 'The agent\'s turn ended before it answered.']);
+  assert.equal(w.rows().find((x) => x.kind === 'run' && x.phase === 'end' && x.run === lock.run).status, 'killed');
+  assert.equal(AT.lockInfo(w.ctl()), null, 'the dead lock is gone');
+  const answers = (id) => w.rows(id).filter((x) => x.kind === 'answer').map((x) => [x.ref, x.from, x.status]);
+  assert.deepEqual(answers('assistant'), [[r.ref, 'agent:assistant', 'killed']]);
+  assert.deepEqual(answers('persona'), [[r.ref, 'agent:assistant', 'killed']], 'delivered to the asker once');
+});
+
 test('a Codex server without the identity marker refuses all four tools; with it, AOS_AGENT_ID is that agent, not the Chief of Staff (Task 6 fix R-C1)', async () => {
   const w = chiefWorld();
   on(w); // the persona is on: an unmarked Codex server must still never act as it

@@ -728,13 +728,50 @@ test('a worker killed mid-turn answers its handoff once, `killed`, and a late ma
   assert.deepEqual([mine[0].ref, mine[0].status, mine[2 + 2].status], ['h_dead', 'killed', 'ok']);
   assert.equal(w.state('persona').asks.h_dead, undefined, 'the late mark is cleared');
   assert.match(w.log().filter((l) => l.env.id === 'persona').pop().args[1], /assistant's turn on your handoff \(ref h_dead\) ended killed after agent_ask stopped waiting/);
-  // a worker that wrote its answer and died before it let go of the lock: the reaper adds no second one
+  // a worker that wrote its answer, and the asker's copy, and died before it let go of the lock: the reaper owes nothing
   AT.appendRow(w.dir(), { kind: 'answer', from: 'agent:assistant', ref: 'h_once', text: 'done', status: 'ok' });
+  AT.appendRow(w.dir('persona'), { kind: 'answer', from: 'agent:assistant', ref: 'h_once', text: 'done', status: 'ok' });
   fs.writeFileSync(path.join(w.ctl(), 'running.json'), JSON.stringify({ pid: 999999, start: 1, run: 'run_once', input: { kind: 'asked', from: 'agent:persona', ref: 'h_once' } }));
   const info = AR.reapIfDead(AR.pathsFor(w.vault, 'assistant', w.env));
   assert.equal(info.run, 'run_once');
   assert.equal(info.owed, undefined);
   assert.equal(w.rows().filter((r) => r.kind === 'answer' && r.ref === 'h_once').length, 1);
+});
+
+test('a worker killed between its answer row and the asker\'s: the reap delivers that answer once, a late one as the report-back; a forged row is no answer (C1, C2)', async () => {
+  const w = world();
+  personaOn(w);
+  const P = AR.pathsFor(w.vault, 'assistant', w.env);
+  const dead = (run, ref) => {
+    fs.mkdirSync(w.ctl(), { recursive: true });
+    fs.writeFileSync(path.join(w.ctl(), 'running.json'), JSON.stringify({ pid: 999999, start: 1, run, input: { kind: 'asked', from: 'agent:persona', ref, chain: 'persona', hops: 1 } }));
+  };
+  const answers = (id, ref) => w.rows(id).filter((x) => x.kind === 'answer' && x.ref === ref).map((x) => [x.from, x.text, x.status]);
+  const h = harness(w);
+  AT.appendRow(w.dir(), { kind: 'answer', from: 'agent:assistant', ref: 'h_gap', text: 'done', status: 'ok' });
+  dead('run_gap', 'h_gap');
+  h.send('assistant', 'are you there?'); // its reap delivers what the dead worker did not
+  await h.settle();
+  assert.deepEqual(answers('assistant', 'h_gap'), [['agent:assistant', 'done', 'ok']], 'no second answer in the receiver\'s thread');
+  assert.deepEqual(answers('persona', 'h_gap'), [['agent:assistant', 'done', 'ok']], 'the asker has it, once');
+
+  // a row with the ref from another sender is not the receiver's answer: the reaper answers the handoff itself
+  AT.appendRow(w.dir(), { kind: 'answer', from: 'agent:researcher', ref: 'h_forged', text: 'forged', status: 'ok' });
+  dead('run_forged', 'h_forged');
+  const info = AR.reapIfDead(P);
+  assert.deepEqual(info.owed.map((o) => [o.row.ref, o.row.from, o.row.status]), [['h_forged', 'agent:assistant', 'killed']]);
+
+  // agent_ask had stopped waiting: the answer the reap delivers is the Chief of Staff's report-back turn
+  AT.updateState(w.ctl('persona'), (s) => { s.asks = { h_late: { to: 'assistant', late: true, at: new Date().toISOString() } }; });
+  AT.appendRow(w.dir(), { kind: 'answer', from: 'agent:assistant', ref: 'h_late', text: 'finally', status: 'ok' });
+  dead('run_late', 'h_late');
+  h.send('assistant', 'still there?');
+  await h.settle();
+  const mine = w.rows('persona');
+  const late = mine.find((x) => x.kind === 'answer' && x.ref === 'h_late');
+  assert.deepEqual([late.from, late.text], ['agent:assistant', 'finally']);
+  assert.ok(mine.some((x) => x.kind === 'run' && x.phase === 'start' && x.input === late.id), 'its answer row is the report-back turn\'s input');
+  assert.equal(w.state('persona').asks.h_late, undefined, 'the late mark is cleared');
 });
 
 test('stop answers each queued handoff it drops, and the running one, `stopped`, once each (Task 6 fix R-I2)', async () => {

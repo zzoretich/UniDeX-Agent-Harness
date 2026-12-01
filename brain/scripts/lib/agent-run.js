@@ -73,9 +73,14 @@
  *     unless it has one, a host that outlived its worker is stopped, and stray running.*.tmp files are swept. No process
  *     is ever signalled unless the lock recorded its start time and that time still matches. When the run served a
  *     handoff, its `killed` answer goes in the thread and the record's `owed` lists it, for deliverAnswers once the state
- *     lock is released. The run's guard snapshot, left when its worker died before the check (a Codex turn), is checked
- *     as that check would have been (duty-guard checkLeftover, `notify` its notifier): its tamper restored with the
- *     trust-files card, and its snapshot no longer refuses the user's writes.
+ *     lock is released; when the worker had written its answer (from agent:<id>; a row from anyone else is not it) but
+ *     died before the asker had it, `owed` lists that row, so the asker still gets it (or its report-back turn). The
+ *     run's guard snapshot, left when its worker died before the check (a Codex turn), is checked as that check would
+ *     have been (duty-guard checkLeftover, `notify` its notifier): its tamper restored with the trust-files card, and its
+ *     snapshot no longer refuses the user's writes.
+ *   reapAgent(vault, id, { env, deps })  →  the reaped lock record, or null: reapIfDead under the agent's state lock, then
+ *     deliverAnswers for what it owes. agent_ask calls it for the receiver at each look (agent-ask.js), so a receiver
+ *     whose worker died answers `killed` while the asker waits.
  *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22).
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
@@ -469,16 +474,30 @@ function reapIfDead(P, { now = Date.now(), notify } = {}) {
     try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }); } catch { /* the thread cannot be written: runs.jsonl has it */ }
   }
   if (P.vault && P.guard) guardLeftover(P, notify); // its trust files come back, and its snapshot stops refusing user writes
-  // The handoff this run served is answered once: here, unless the worker wrote its answer before it died.
+  // The handoff this run served is answered once: here, unless the worker wrote its answer before it died; and one it
+  // wrote but died before delivering is delivered from here.
   const input = info.input && typeof info.input === 'object' ? info.input : null;
   if (owesAnswer(input)) {
     const id = path.basename(P.thread);
     try {
-      if (!answered(P.thread, input.ref)) info.owed = [{ input, row: AT.appendRow(P.thread, answerRow(id, input, ENDED)) }];
+      const have = answerIn(P.thread, input.ref, id);
+      if (!have) info.owed = [{ input, row: AT.appendRow(P.thread, answerRow(id, input, ENDED)) }];
+      else if (P.vault && !delivered(P.vault, id, input)) info.owed = [{ input, row: have }];
     } catch { /* the thread cannot take the row: agent_ask times out */ }
   }
   AT.releaseLock(P.ctl);
   return info;
+}
+
+/** See the module comment. */
+function reapAgent(vault, id, { env = process.env, deps = {} } = {}) {
+  const P = pathsFor(vault, id, env);
+  const info = AT.lockInfo(P.ctl);
+  if (!info || info.alive) return null; // the cheap look first: the state lock only for a lock that may be dead
+  let reaped = null;
+  underStateLock(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify }); });
+  if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
+  return reaped;
 }
 
 /** The lock's record while it is `run`'s, else null. */
@@ -598,9 +617,17 @@ function owesAnswer(input) {
   return !!input && !!input.ref && typeof input.from === 'string' && input.from.startsWith('agent:') && input.kind !== 'answer';
 }
 
-/** Whether the thread's tail already holds the answer to `ref`. */
-function answered(thread, ref) {
-  return AT.readRows(thread, { last: REAP_SCAN_ROWS }).rows.some((r) => r.kind === 'answer' && r.ref === ref);
+/** The answer to `ref` from agent `id` in the thread's tail, or null (a row with the ref from anyone else is not it). */
+function answerIn(thread, ref, id) {
+  return AT.readRows(thread, { last: REAP_SCAN_ROWS }).rows.find((r) => r.kind === 'answer' && r.ref === ref && r.from === `agent:${id}`) || null;
+}
+
+/** Whether the asker of handoff `input` already has agent `id`'s answer (deliverAnswer's row, or the report-back input
+ *  it became): true when there is no other agent to deliver to. */
+function delivered(vault, id, input) {
+  const asker = String(input.from).slice('agent:'.length);
+  if (asker === id || !T.AGENT_RE.test(asker)) return true;
+  return !!answerIn(AT.threadDir(vault, asker), input.ref, id);
 }
 
 /** The `answer` row agent `id` owes `input`, from an outcome { status, text }. */
@@ -1216,7 +1243,7 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
 }
 
 module.exports = {
-  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, reapIfDead, noteRow, listThreads,
+  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, reapIfDead, reapAgent, noteRow, listThreads,
   newAgent, setWorkdirs, attachAgent, releaseHold, nativeHosts, workerFailed,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,

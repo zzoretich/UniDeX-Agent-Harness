@@ -347,7 +347,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   what the runtime trusts: the queue, sessions, working folders, cards and allow list live in the control folder, the
   runtime never appends through a thread swapped for a link (a symlink, or a hard link that would make it write another
   agent's thread), and `decide` acts on the request file alone, and only when the rule or text the user saw is the one
-  requested: an agent that rewrites its card row gets that answer refused.
+  requested: an agent that rewrites its card row gets that answer refused. A handoff's answer counts only from its
+  receiver (`from: agent:<id>`), so an answer row with the ref from anyone else is not taken as it.
 - **Codex forwards the agent's identity, and fails closed.** The agenticos MCP server learns whose turn calls it from the
   worker's `AOS_AGENT_*` variables. Codex starts the server with only the variables its config names, so the plugin's
   `.mcp.json` and the direct-mode registration forward exactly those and say so with `AOS_MCP_IDENTITY=1`. The

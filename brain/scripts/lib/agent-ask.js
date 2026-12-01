@@ -18,10 +18,11 @@
  *     empty task or one over TASK_MAX. Then an `ask` row { to, task, ref, via } in the caller's thread, and the receiver's
  *     turn starts with an `asked` row as its input (agent-run startTurn: the chain, one more hop, via), run by a detached
  *     worker that writes the `answer` row to both threads when the turn ends, however it ends. ask polls the receiver's
- *     thread for that answer up to agents.askTimeoutSec; past it, under the caller's state lock (the one the worker checks
- *     the mark under), it looks once more in both threads and else marks the ref late in the caller's state.json (`asks:
- *     { <ref>: { to, late: true, at } }`, a week's marks kept), so the answer becomes a report-back turn (D25). `result`
- *     is the answer's status (ok, failed, killed, blocked).
+ *     thread for that answer (a row from agent:<to> only) up to agents.askTimeoutSec, reaping the receiver at each look
+ *     (agent-run reapAgent), so a worker that died answers `killed` at once; past it, under the caller's state lock (the
+ *     one the worker checks the mark under), it looks once more in both threads and else marks the ref late in the
+ *     caller's state.json (`asks: { <ref>: { to, late: true, at } }`, a week's marks kept), so the answer becomes a
+ *     report-back turn (D25). `result` is the answer's status (ok, failed, killed, blocked).
  *   readThread({ vault, caller, id, last })  →  the last min(last, READ_MAX) rows of an agent's thread, one line each:
  *     `<ts> <kind> <from>: <text>` (white space folded, cut at LINE_MAX; a torn line skipped). Only the Chief of Staff.
  *   addTodo({ vault, caller, text })  →  { line }: `- [ ] <text> #agent/<id>` as the last item under `## Open` in
@@ -119,9 +120,10 @@ function chainOf(caller, env) {
 /** h_<base36 ms><4 hex>, as card ids are c_… */
 const newRef = () => `h_${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
 
-/** The thread's `answer` row for `ref` among its last rows, or null. */
-function findAnswer(dir, ref) {
-  return AT.readRows(dir, { last: SCAN_ROWS }).rows.find((r) => r.kind === 'answer' && r.ref === ref) || null;
+/** The thread's `answer` row for `ref` from the receiver `to` among its last rows, or null: a row with the ref from
+ *  anyone else (another agent, the user) is not its answer. */
+function findAnswer(dir, ref, to) {
+  return AT.readRows(dir, { last: SCAN_ROWS }).rows.find((r) => r.kind === 'answer' && r.ref === ref && r.from === `agent:${to}`) || null;
 }
 
 /** What changes when a row is appended (or the file rewritten): a poll reads the rows only then. */
@@ -169,16 +171,20 @@ async function ask({ vault, caller, to, task, env = process.env, cfg, spawn, dir
     const stamp = threadStamp(theirs);
     if (stamp !== seen) {
       seen = stamp;
-      const a = findAnswer(theirs, ref);
+      const a = findAnswer(theirs, ref, to);
       if (a) return answered(a, ref);
     }
+    // A receiver whose worker died answers nothing: reap it, so its `killed` answer is in the very next look.
+    let reaped = null;
+    try { reaped = AR.reapAgent(vault, to, { env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs } }); } catch { /* the next poll tries again */ }
+    if (reaped) continue;
     const left = deadline - Date.now();
     if (left <= 0) break;
     await sleep(Math.min(pollMs, left));
   }
   let found = null;
   AT.updateState(AT.approvalDir(caller.id, env), (s) => {
-    found = findAnswer(theirs, ref) || findAnswer(mine, ref);
+    found = findAnswer(theirs, ref, to) || findAnswer(mine, ref, to);
     if (found) return;
     const now = Date.now();
     const asks = {};
