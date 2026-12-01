@@ -380,6 +380,32 @@ test('a member\'s card posts in the group with its id, decide <member> answers i
   assert.ok(fs.existsSync(path.join(w.ctl('assistant'), 'cards', `${card.card}.request.json`)), 'the approval state stays in the member\'s control folder');
 });
 
+test('a member\'s instructions and routine cards from its group turn post in the group tagged agent: <member>, and decide <member> answers each there (H8)', async () => {
+  const w = groupWorld();
+  personaOn(w);
+  await makeCrew(w);
+  const AA = require('../lib/agent-approve.js');
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_g1', AOS_AGENT_FROM: 'user', AOS_AGENT_GROUP: 'crew' };
+  const text = 'You are assistant. Keep the reading list in notes/reading.md.';
+  const i = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: turn, cfg: w.cfg, dirs: w.dirs });
+  const rt = AA.requestRoutine({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, name: 'Morning brief', schedule: '0 9 * * 1-5', prompt: 'Summarise the inbox.', env: turn, cfg: w.cfg });
+  const cards = grows(w).filter((x) => x.kind === 'card');
+  // the tab answers a group's card with the id its row names (the same Cards.ts flows as a direct chat's)
+  assert.deepEqual(cards.map((c) => [c.type, c.card, c.from, c.agent]), [['instructions', i.card, 'agent:assistant', 'assistant'], ['routine', rt.card, 'agent:assistant', 'assistant']]);
+  assert.equal(fs.existsSync(w.dir('assistant')), false, 'nothing in its own thread');
+  const sha = (s) => require('crypto').createHash('sha256').update(s, 'utf8').digest('hex');
+  let r = await cli(w, ['decide', 'assistant', i.card, 'allow', '--expect', sha(cards[0].body)]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'), /Keep the reading list in notes\/reading\.md\./);
+  const routines = { cli: require(path.join(__dirname, '..', '..', '..', 'cli', 'routines.js')), installSchedules: () => ({ platform: 'linux', written: [], removed: [], labels: [], warnings: [] }) };
+  r = await cli(w, ['decide', 'assistant', rt.card, 'allow', '--expect', sha(cards[1].body)], { deps: { routines } });
+  assert.equal(r.code, 0, r.err);
+  assert.match(fs.readFileSync(path.join(w.vault, 'brain', 'routines', 'morning-brief.md'), 'utf8'), /^agent: assistant$/m, 'it runs as the member, and posts to its own chat');
+  const decided = grows(w).filter((x) => x.kind === 'decision');
+  assert.deepEqual(decided.map((d) => [d.card, d.choice, d.agent]), [[i.card, 'allow', 'assistant'], [rt.card, 'allow', 'assistant']]);
+  assert.equal(fs.existsSync(w.dir('assistant')), false, 'its decisions stay in the group too');
+});
+
 test('a Codex member\'s group turn runs in its own chat folder, never the group\'s; GROUP.md is a guarded file', async () => {
   const w = groupWorld({ agents: { assistant: 'codex', researcher: 'claude', penny: 'claude' } });
   personaOn(w);

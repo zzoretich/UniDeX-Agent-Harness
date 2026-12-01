@@ -756,6 +756,8 @@ function requestRoutine({ vault, caller, name, schedule, prompt, env = process.e
     AT.appendRow(where.dir, {
       kind: 'card', type: 'routine', id: card, card, from: where.from, run, slug, name: title, schedule: req.schedule, agent: caller.id,
       body: routineBody(req), actions: ['allow', 'deny'], expiresAt, title: `${label(caller.id)} proposed a routine: ${title}`,
+      // in a group, whose card it is (G3, H8): the tab answers it with this id; the routine's own runs-as is the same id
+      ...where.tag,
     });
   } catch (e) {
     try { fs.unlinkSync(requestFile(cdir, card)); } catch { /* decide finds no card either way */ }
