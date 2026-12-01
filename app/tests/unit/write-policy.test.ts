@@ -13,7 +13,10 @@ import { copyArgs } from "../../../hud/src/data/mcpServers";
 import { addArgs, hostArgs, type AddSpec } from "../../../hud/src/data/mcpManage";
 import { importArgs, IMPORT_KINDS, migrateImportArgs } from "../../../hud/src/data/importModel";
 import { migrateArgs } from "../../../hud/src/data/goLocal";
-import { LIST_ARGS, PERSONA_ON_ARGS, agentIdFrom, attachArgs, decideArgs, newAgentArgs, sendArgs, setWorkdirsArgs, stopArgs } from "../../../hud/src/data/agentWriter";
+import {
+  LIST_ARGS, PERSONA_ON_ARGS, agentIdFrom, attachArgs, decideArgs, groupAddArgs, groupIdFrom, groupRemoveArgs, groupSendArgs, newAgentArgs, newGroupArgs, sendArgs,
+  setWorkdirsArgs, stopArgs,
+} from "../../../hud/src/data/agentWriter";
 import { postArgs } from "../../../hud/src/data/teamWriter";
 
 const VAULT = "/vaults/demo";
@@ -1137,6 +1140,10 @@ test("every argv the Agents tab builds (hud/src/data/agentWriter.ts) is one the 
     setWorkdirsArgs("assistant", ["persona/assistant"]), setWorkdirsArgs("assistant", [" notes/reading list ", "persona/assistant/drafts/"]), setWorkdirsArgs("assistant", []),
     stopArgs("assistant"), attachArgs("assistant"),
     newAgentArgs(agentIdFrom("Penny Lane") ?? "", "Penny Lane"), newAgentArgs(agentIdFrom("Penny") ?? "", "  Penny ", "codex"), newAgentArgs("penny", "Penny", "claude"),
+    // group chats (rulings H2-H4): the composer's message to a group, New group, the group panel's Add and Remove
+    groupSendArgs("crew", `@assistant two lines:${LF}here`), groupSendArgs("crew", ` ${"x".repeat(8000)} `), groupSendArgs("crew", "--not a flag"),
+    newGroupArgs(groupIdFrom("The Crew") ?? "", " The Crew ", []), newGroupArgs("crew", "The crew", ["assistant", "researcher"]),
+    groupAddArgs("crew", "penny"), groupRemoveArgs("crew", "assistant"),
   ];
   for (const a of built) assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
   assert.equal(none.canSpawn(NODE, agent(LIST_ARGS)), true, "the list is a background read");

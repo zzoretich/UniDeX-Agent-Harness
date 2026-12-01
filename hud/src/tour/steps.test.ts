@@ -88,14 +88,16 @@ test("a step's pane: a Spaces pane on Spaces, History on Code (remove-sessions D
   assert.equal(chapterById(BOOK, "sessions-history"), null);
 });
 
-test("agents-chat §4.7: chapter agents replaces agent-workspace: list, hero, chat, cards, panel, new agent, each since 2.11.0", () => {
+test("agents-chat §4.7: chapter agents replaces agent-workspace: list, hero, chat, cards, panel, new agent, groups, each since 2.11.0", () => {
   assert.equal(chapterById(BOOK, "agent-workspace"), null, "the console's chapter is gone with its panes (D16)");
   const c = chapterById(BOOK, "agents");
   assert.ok(c);
   assert.equal(c.tab, "agent-teams");
   assert.equal(chapterForTab(BOOK, "agent-teams")?.id, "agents");
-  assert.deepEqual(c.steps.map((s) => s.id), ["list", "hero", "chat", "cards", "panel", "new"]);
-  assert.deepEqual(c.steps.map((s) => s.anchor), ["agents-list", "agents-hero", "agents-chat", "agents-cards", "agents-panel", "agents-new"].map((a) => `[data-tour="${a}"]`));
+  assert.deepEqual(c.steps.map((s) => s.id), ["list", "hero", "chat", "cards", "panel", "new", "groups"]);
+  assert.deepEqual(c.steps.map((s) => s.anchor), ["agents-list", "agents-hero", "agents-chat", "agents-cards", "agents-panel", "agents-new", "agents-groups"].map((a) => `[data-tour="${a}"]`));
+  // Group chats (H5): + New group at the list's foot, there whatever is selected and with no group yet.
+  assert.match(c.steps.find((s) => s.id === "groups")!.body, /\+ New group/);
   for (const s of c.steps) {
     assert.equal(s.since, "2.11.0", s.id);
     assert.equal(s.tab, "agent-teams", s.id);

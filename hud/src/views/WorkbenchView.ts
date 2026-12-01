@@ -109,8 +109,8 @@ export interface WorkbenchTarget {
   mode?: BrainMode | null;
   queue?: ReviewQueue | null;
   memory?: string | null;
-  /** Agents only: the row to show, "agent:<id>", "team:<id>" (its lead, whose chat holds its work, agents-chat D16) or
-   *  "needs" (the Needs you chip, D17). */
+  /** Agents only: the row to show, "agent:<id>", "team:<id>" (its lead, whose chat holds its work, agents-chat D16),
+   *  "group:<id>" (a group's chat, §4.6) or "needs" (the Needs you chip, D17). */
   node?: string;
 }
 /** What a tab's reveal() is handed: the target without its tab, only the fields that were set. */
@@ -472,7 +472,7 @@ export class WorkbenchView extends ItemView {
       const root = this.plugin.vaultRoot();
       if (!paths || this.agentsTeams?.root !== root) this.agentsTeams = { root, teams: await readTeams(diskAdapter(root), { boardOnly: true }) };
       this.agentChats.read(paths ?? null);
-      this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.all().values()), seq);
+      this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.every()), seq);
     } catch { /* unreadable: no badge */ }
   }
 
@@ -482,7 +482,7 @@ export class WorkbenchView extends ItemView {
     const seq = this.nextAgentsRead();
     try {
       this.agentChats.read();
-      if (this.agentsTeams?.root === this.plugin.vaultRoot()) this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.all().values()), seq);
+      if (this.agentsTeams?.root === this.plugin.vaultRoot()) this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.every()), seq);
     } catch { /* unreadable: no badge */ }
   }
 

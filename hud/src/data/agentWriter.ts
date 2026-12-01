@@ -8,7 +8,7 @@ import * as path from "path";
 import { failureText, runAos, runAosJson } from "./aosRun";
 import type { AosRunOptions, AosResult, AosJsonResult, SpawnFn } from "./aosRun";
 import type { AgentHost } from "./agents";
-import { AGENT_ID_RE, CHOICES, type Choice } from "./agentThreads";
+import { AGENT_ID_RE, CHOICES, GROUP_ID_RE, PERSONA_ID, type Choice } from "./agentThreads";
 import { shq } from "./teams";
 
 /** The vendored agent CLI, relative to the vault (`aos upgrade` copies brain/scripts). */
@@ -43,15 +43,18 @@ const SURFACE_OFF = /no write surface that allows it is on/;
 /** New agent with the Agents chat surface off (a read-only app, or AOS_APP_WRITE without agent-chat): the command for a
  *  terminal, never the name typed. */
 export const NO_AGENT_NEW = "Making agents is off in this app. In a terminal, run aos agent new <id> --name <text> [--host claude|codex].";
+/** New group with the Agents chat surface off: the command for a terminal, never the name typed. */
+export const NO_GROUP_NEW = "Changing groups is off in this app. In a terminal, run aos agent group new <g> --name <text> [--members <a,b>].";
 /** Turn on with the Agents chat surface off. */
 export const NO_PERSONA_ON = "Turning the Chief of Staff on is off in this app. In a terminal, run aos persona on.";
 
 /** The one line to show for a failed `aos agent` run: its own `agent: …` message (a refusal's reason), else why it did
- *  not run; a vault whose runtime has no agent.js yet asks for aos upgrade. `verb` "new": the app's surface refusal says
- *  how to make the agent in a terminal instead. */
+ *  not run; a vault whose runtime has no agent.js yet asks for aos upgrade. `verb` "new" (or "group", New group): the app's
+ *  surface refusal says how to make the agent (or the group) in a terminal instead. */
 export function agentFailure(r: AosResult, verb?: string): string {
   if (r.timedOut) return "aos agent did not answer in time";
   if (verb === "new" && SURFACE_OFF.test(`${r.error ?? ""}\n${r.stderr}`)) return NO_AGENT_NEW;
+  if (verb === "group" && SURFACE_OFF.test(`${r.error ?? ""}\n${r.stderr}`)) return NO_GROUP_NEW;
   if (r.error) return `could not run aos agent: ${r.error}`;
   if (/Cannot find module|MODULE_NOT_FOUND/.test(r.stderr)) return "This vault's runtime has no aos agent yet: run aos upgrade";
   const lines = r.stderr.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -195,6 +198,53 @@ export function agentIdFrom(name: string): string | null {
 /** What a New agent says first, sent once `new` has made it (D18, §4.8): `new` starts no turn, and the agent's stub
  *  answers its first message by asking for its job. */
 export const NEW_AGENT_HELLO = "Hello. I just made you in the Agents tab: ask me what your job is.";
+
+// ── group chats (spec §4.6, D14; rulings H2-H4): the agent-chat surface's group forms, one each ──
+
+export { GROUP_ID_RE };
+const groupArg = (g: string): string => arg(GROUP_ID_RE, g, "a group id");
+/** A group's member: an agent id, never the lead (the Chief of Staff leads every group, never a member) nor `everyone`
+ *  (which @everyone means), and no comma (a member list is comma-separated). */
+function memberArg(id: string): string {
+  const m = agentArg(id);
+  if (m === PERSONA_ID) throw new Error("The Chief of Staff leads every group: it is never a member to add or remove");
+  if (m.toLowerCase() === "everyone") throw new Error("everyone is reserved: @everyone means the whole group");
+  return m;
+}
+
+/** The composer's message to a group (H2): always from the user; the runtime routes it (an @mention to that member, else
+ *  the lead). The box's surrounding white space dropped, one argument after `--`. */
+export function groupSendArgs(g: string, text: string): string[] {
+  const t = String(text ?? "").trim();
+  if (!t) throw new Error("Nothing to send");
+  if (t.length > MSG_MAX) throw new Error(`A message is at most ${MSG_MAX} characters`);
+  return ["send", "--group", groupArg(g), "--from", "user", "--", t];
+}
+
+/** New group (H4): an id `group new` takes (groupIdFrom), the name as typed, trimmed, and its members, each once, only
+ *  when there are some. */
+export function newGroupArgs(g: string, name: string, members: readonly string[]): string[] {
+  if (!groupIdOk(g)) throw new Error(`Not an id aos agent group new takes: ${JSON.stringify(String(g).slice(0, 60))}`);
+  const n = arg(NAME_RE, String(name ?? "").trim(), "a group's name");
+  const list: string[] = [];
+  for (const m of members) if (!list.includes(memberArg(m))) list.push(m);
+  return ["group", "new", g, "--name", n, ...(list.length ? ["--members", list.join(",")] : [])];
+}
+
+/** The group panel's Add and Remove (H3): one member each; the lead is never either. */
+export function groupAddArgs(g: string, id: string): string[] { return ["group", "add", groupArg(g), memberArg(id)]; }
+export function groupRemoveArgs(g: string, id: string): string[] { return ["group", "remove", groupArg(g), memberArg(id)]; }
+
+/** An id `group new` takes by name (lib/agent-groups.js newGroup): a group id's shape, never reserved. Whether an agent or
+ *  another group has it is the dialog's to say (it knows them) and the runtime's to refuse. */
+const groupIdOk = (g: string): boolean => GROUP_ID_RE.test(g) && !RESERVED_IDS.includes(g);
+
+/** A New group's id from its name, as a New agent's (idFromName); null when nothing is left or the id is reserved. */
+export function groupIdFrom(name: string): string | null {
+  const id = idFromName(name);
+  return id && groupIdOk(id) ? id : null;
+}
+
 
 // ── the Chief of Staff off (D19, §4.8): the hero's Turn on and Set up… ──
 

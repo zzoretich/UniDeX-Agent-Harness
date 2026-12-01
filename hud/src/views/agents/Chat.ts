@@ -40,17 +40,23 @@ export interface ChatCtx extends Omit<CardCtx, "openCards" | "decided">, Compose
   teamsCtx(team: Team): TeamsCtx;
   /** The app's Markdown renderer for an agent's reply; without it a reply is text. */
   md?(el: HTMLElement, text: string): void;
+  /** A group's chat (GroupChat.ts): draws a speaker's avatar before its name, and its steps fold under its name. */
+  speaker?(host: HTMLElement, from: string): void;
 }
 
-type Item = { kind: "row"; row: ThreadRow } | { kind: "steps"; rows: ThreadRow[] } | { kind: "gate"; card: GateCard };
+export type Item = { kind: "row"; row: ThreadRow } | { kind: "steps"; rows: ThreadRow[] } | { kind: "gate"; card: GateCard };
 
+/** A `run` row the runtime wrote with no run (`from: aos`, `run: null`; a group's no-lead, max-hops, moved-on or failed
+ *  note, lib/agent-groups.js aosRow): a notice, never a turn that failed. */
+export const noticeRow = (r: ThreadRow): boolean => r.kind === "run" && r.phase === "end" && r.run === null && r.from === "aos";
 /** A run's end the chat says something about: one that failed, or was stopped or cut short. */
 const loudRun = (r: ThreadRow): boolean => r.phase === "end" && (r.status === "failed" || r.status === "killed");
-/** Rows the chat draws: not decisions (their card shows them), nor a run's start or quiet end. */
-const drawn = (r: ThreadRow): boolean => r.kind !== "decision" && (r.kind !== "run" || loudRun(r));
+/** Rows the chat draws: not decisions (their card shows them), nor a run's start or quiet end; the runtime's notices. */
+const drawn = (r: ThreadRow): boolean => r.kind !== "decision" && (r.kind !== "run" || loudRun(r) || noticeRow(r));
 const at = (iso: string | null): number => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? t : Infinity; };
 
-/** The chat's items in order: rows, consecutive steps as one run, and each gate before the first row after it opened. */
+/** The chat's items in order: rows, consecutive steps of one speaker as one run, and each gate before the first row after
+ *  it opened. */
 export function chatItems(rows: readonly ThreadRow[], gates: readonly GateCard[]): Item[] {
   const out: Item[] = [];
   const pending = [...gates].sort((a, b) => at(a.since) - at(b.since));
@@ -60,7 +66,7 @@ export function chatItems(rows: readonly ThreadRow[], gates: readonly GateCard[]
     const t = at(r.ts);
     while (g < pending.length && t !== Infinity && at(pending[g].since) <= t) out.push({ kind: "gate", card: pending[g++] });
     const last = out[out.length - 1];
-    if (r.kind === "step" && last?.kind === "steps") last.rows.push(r);
+    if (r.kind === "step" && last?.kind === "steps" && last.rows[0].from === r.from) last.rows.push(r);
     else out.push(r.kind === "step" ? { kind: "steps", rows: [r] } : { kind: "row", row: r });
   }
   while (g < pending.length) out.push({ kind: "gate", card: pending[g++] });
@@ -68,10 +74,10 @@ export function chatItems(rows: readonly ThreadRow[], gates: readonly GateCard[]
 }
 
 /** An agent id from a row's `from`: `agent:<id>` or the id itself. */
-const agentOf = (from: string): string => (from.startsWith("agent:") ? from.slice("agent:".length) : from);
+export const agentOf = (from: string): string => (from.startsWith("agent:") ? from.slice("agent:".length) : from);
 
 /** Who a message is from, in words: you, a routine, or an agent by its name. */
-function who(ctx: ChatCtx, from: string): string {
+export function who(ctx: Pick<ChatCtx, "name">, from: string): string {
   if (from === "user" || !from) return "You";
   if (from.startsWith("routine:")) return `Routine ${from.slice("routine:".length)}`;
   return ctx.name(agentOf(from));
@@ -111,8 +117,8 @@ export function renderChat(host: HTMLElement, ctx: ChatCtx): void {
     if (it.kind === "gate") {
       const box = log.createDiv({ cls: "aos-ag-gate", attr: { "data-item": "gate" } });
       renderGateCard(box, ctx.teamsCtx(it.card.team), it.card, { showTeam: true });
-    } else if (it.kind === "steps") steps(log, ctx, it.rows);
-    else row(log, ctx, it.row, cards);
+    } else if (it.kind === "steps") drawSteps(log, ctx, it.rows);
+    else drawRow(log, ctx, it.row, cards);
   }
   working(host, ctx);
   renderComposer(host.createDiv({ cls: "aos-ag-foot" }), ctx);
@@ -145,6 +151,7 @@ function head(host: HTMLElement, ctx: ChatCtx): void {
 function message(log: HTMLElement, ctx: ChatCtx, r: ThreadRow, kind: "user" | "text", md: boolean): void {
   const el = log.createDiv({ cls: `aos-ag-msg is-${kind === "user" && r.from === "user" ? "you" : kind === "user" ? "input" : "agent"}`, attr: { "data-item": kind, "data-row": r.id } });
   const meta = el.createDiv({ cls: "aos-ag-msgmeta" });
+  if (ctx.speaker && r.from !== "user" && r.from) ctx.speaker(meta, r.from);
   meta.createSpan({ cls: "aos-ag-who", text: who(ctx, r.from) });
   if (r.ts) meta.createSpan({ cls: "aos-ag-time", text: postTime(r.ts, ctx.now), attr: { title: r.ts } });
   const text = r.text ?? "";
@@ -186,7 +193,18 @@ function note(log: HTMLElement, ctx: ChatCtx, r: ThreadRow): void {
   if (r.text) el.createDiv({ cls: "aos-ag-msgtext", text: r.text });
 }
 
-function row(log: HTMLElement, ctx: ChatCtx, r: ThreadRow, cards: CardCtx): void {
+/** A notice the runtime wrote (noticeRow): its words, as one quiet line. */
+function notice(log: HTMLElement, r: ThreadRow): void {
+  const status = (r.status ?? "").replace(/[^a-z-]/gi, "");
+  log.createDiv({
+    cls: `aos-ag-notice${status ? ` is-${status}` : ""}`, text: r.error || r.text || "",
+    attr: { "data-item": "notice", "data-row": r.id, ...(status ? { "data-status": status } : {}) },
+  });
+}
+
+/** One row of a chat (any kind but a step: drawSteps draws those in runs); a card's buttons answer through `cards`. */
+export function drawRow(log: HTMLElement, ctx: ChatCtx, r: ThreadRow, cards: CardCtx): void {
+  if (noticeRow(r)) { notice(log, r); return; }
   switch (r.kind) {
     case "user": message(log, ctx, r, "user", false); break;
     case "text": message(log, ctx, r, "text", true); break;
@@ -197,20 +215,24 @@ function row(log: HTMLElement, ctx: ChatCtx, r: ThreadRow, cards: CardCtx): void
       const stopped = r.status === "killed" && /^stopped\b/.test(r.error ?? "");
       const text = r.status === "failed" ? `This turn failed: ${r.error || "no reason was given"}`
         : stopped ? "Stopped" : `This turn was cut short: ${r.error || "its worker ended"}`;
-      log.createDiv({ cls: `aos-ag-runend${stopped ? " is-stopped" : ""}`, text, attr: { "data-item": "run", "data-row": r.id } });
+      // In a group, whose turn it was.
+      const by = ctx.speaker && r.from ? `${who(ctx, r.from)}: ` : "";
+      log.createDiv({ cls: `aos-ag-runend${stopped ? " is-stopped" : ""}`, text: `${by}${text}`, attr: { "data-item": "run", "data-row": r.id } });
       break;
     }
     default: break;
   }
 }
 
-/** A run of tool steps, folded to a count and the last one's tool; opened, each step's tool and what it touched. */
-function steps(log: HTMLElement, ctx: ChatCtx, list: ThreadRow[]): void {
+/** A run of tool steps, folded to a count and the last one's tool (in a group, under whose they are); opened, each step's
+ *  tool and what it touched. */
+export function drawSteps(log: HTMLElement, ctx: ChatCtx, list: ThreadRow[]): void {
   const key = `steps:${list[0].id}`;
   const open = ctx.expanded.has(key);
   const el = log.createDiv({ cls: `aos-ag-steps${open ? " is-open" : ""}`, attr: { "data-item": "steps", "data-row": list[0].id } });
   const last = list[list.length - 1];
   const fold = el.createEl("button", { cls: "aos-ag-stepfold", attr: { type: "button", "aria-expanded": String(open) } });
+  if (ctx.speaker) fold.createSpan({ cls: "aos-ag-stepwho", text: `${who(ctx, list[0].from)} · ` });
   fold.createSpan({ cls: "aos-ag-stepcount", text: `${list.length} step${list.length === 1 ? "" : "s"}` });
   if (!open && last.tool) fold.createSpan({ cls: "aos-ag-steplast", text: ` · ${last.tool}` });
   fold.addEventListener("click", () => ctx.toggle(key));

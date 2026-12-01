@@ -417,8 +417,13 @@ export function installChatStubs(): void {
     usage: { input_tokens: CLAUDE_ANSWER.inputTokens, output_tokens: CLAUDE_ANSWER.outputTokens },
   });
   fs.writeFileSync(CLAUDE_STUB, `#!${node}
-// fixture stub: never reaches the real claude. Records the call, then answers as reply.json says.
+// fixture stub: never reaches the real claude. Records the call, then answers as reply.json says. \`claude auth status\`
+// answers from claude-auth.json when a test has put one there (chatAuth), and is not recorded; with none it is a call
+// like any other.
 const fs = require("fs");
+if (process.argv[2] === "auth") {
+  try { process.stdout.write(fs.readFileSync(${JSON.stringify(path.join(STUBS, "claude-auth.json"))}, "utf8")); process.exit(0); } catch {}
+}
 fs.appendFileSync(${JSON.stringify(path.join(STUBS, "claude-calls.jsonl"))}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: { AOS_HEADLESS: process.env.AOS_HEADLESS ?? null, CLAUDECODE: process.env.CLAUDECODE ?? null } }) + "\\n");
 let r = { stdout: ${JSON.stringify(answer)}, stderr: "", code: 0, delayMs: 0 };
 try { r = { ...r, ...JSON.parse(fs.readFileSync(${JSON.stringify(path.join(STUBS, "claude-reply.json"))}, "utf8")) }; } catch {}
@@ -452,6 +457,13 @@ process.stdin.on("end", () => {
 const jsonl = <T>(file: string): T[] => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as T) : []);
 export const claudeCalls = (): ClaudeCall[] => jsonl<ClaudeCall>(path.join(STUBS, "claude-calls.jsonl"));
 export const codexCalls = (): CodexCall[] => jsonl<CodexCall>(path.join(STUBS, "codex-calls.jsonl"));
+/** What the claude stub answers to `claude auth status --json` (the Chief of Staff's turn probes it, headless.js
+ *  resolveChief): signed in, or with null the stub's ordinary answer (no JSON, so signed out), as before. */
+export function chatAuth(loggedIn: boolean | null): void {
+  const file = path.join(STUBS, "claude-auth.json");
+  if (loggedIn === null) fs.rmSync(file, { force: true }); else fs.writeFileSync(file, `${JSON.stringify({ loggedIn, authMethod: "fixture" })}\n`);
+}
+
 /** Sets the claude stub's next answers; null goes back to CLAUDE_ANSWER. */
 export function chatReply(r: StubReply | null): void {
   const file = path.join(STUBS, "claude-reply.json");

@@ -6,7 +6,7 @@ import * as path from "path";
 import { createRequire } from "module";
 import {
   ROW_KINDS, CARD_TYPES, CHAT_WINDOW, PERSONA_ID, ThreadRow, ListInput, ListModel, parseThread, readThread, threadIds, threadView, openCards, decisions,
-  statusOf, parseLive, readPersona, identityLead, displayName, colourOf, ACCENTS, INK, chiefTeamOf, listModel, needsYou,
+  statusOf, parseLive, readPersona, identityLead, displayName, colourOf, ACCENTS, INK, chiefTeamOf, listModel, needsYou, parseGroups, groupInputs,
 } from "./agentThreads";
 import { readAgents, parseAgents, AgentRow } from "./agents";
 import { readTeams, diskAdapter, Team } from "./teams";
@@ -284,4 +284,88 @@ test("needsYou: rows with an open card, oldest first, and pending gates on perso
   // nothing open, no gate: nobody
   const quiet = listModel(await input({ teams: [], threads: new Map() }));
   assert.deepEqual(needsYou(quiet), []);
+});
+
+// ── group chats (spec 2026-11-29-agents-chat D4, D14, D19; rulings H1, H6) ──
+
+/** Rows from JSON lines, as a thread file holds them. */
+const rowsOf = (...lines: Record<string, unknown>[]): ThreadRow[] => parseThread(lines.map((l) => JSON.stringify({ schema: 1, ...l })).join("\n")).rows;
+
+test("parseGroups: aos agent list --json's groups by id (name, members, last row, the members running a turn in it, a GROUP.md that won't parse)", () => {
+  const g = parseGroups({
+    schema: 1, agents: [],
+    groups: [
+      { id: "crew", name: "The crew", members: ["assistant", "researcher", "assistant", 7, "persona"], last: { id: "r_1", kind: "text", ts: "2026-11-27T10:00:00.000Z" }, running: ["persona", 3] },
+      { id: "broken", name: "broken", members: [], last: null, running: [], error: "group broken's GROUP.md does not parse (bad line 2)" },
+      { id: "Bad Id", name: "x", members: [], last: null, running: [] },
+      { name: "no id" },
+    ],
+  });
+  assert.deepEqual([...g.keys()], ["crew", "broken"]);
+  assert.deepEqual(g.get("crew"), {
+    id: "crew", name: "The crew", members: ["assistant", "researcher"], last: { id: "r_1", kind: "text", ts: "2026-11-27T10:00:00.000Z" }, running: ["persona"], error: null,
+  });
+  assert.equal(g.get("broken")!.error, "group broken's GROUP.md does not parse (bad line 2)");
+  // an older runtime (no groups) or anything else: none
+  assert.equal(parseGroups({ schema: 1, agents: [] }).size, 0);
+  assert.equal(parseGroups(null).size, 0);
+});
+
+test("GROUPS: each group a row with its faces (the lead first), its last line as speaker: text, Working while a member runs, a broken GROUP.md dim with its reason", async () => {
+  const live = parseLive({ schema: 1, agents: [{ id: "assistant", running: true, run: "run_g", held: false, queued: 0, workdirs: [], sessionHost: "claude", last: null }] });
+  const groups = parseGroups({
+    schema: 1, agents: [],
+    groups: [
+      { id: "crew", name: "The crew", members: ["assistant", "researcher"], last: null, running: ["assistant"] },
+      { id: "quiet", name: "Quiet", members: ["researcher"], last: null, running: [] },
+      { id: "broken", name: "broken", members: [], last: null, running: [], error: "group broken's GROUP.md does not parse (bad line 2)" },
+    ],
+  });
+  const threads = new Map<string, readonly ThreadRow[]>([
+    ["crew", rowsOf(
+      { id: "g1", ts: "2026-11-27T10:00:00.000Z", kind: "user", from: "user", text: "@assistant what is due?" },
+      { id: "g2", ts: "2026-11-27T10:00:05.000Z", kind: "text", from: "agent:assistant", text: "Two invoices,\n  both Friday." },
+    )],
+    ["quiet", rowsOf(
+      { id: "q1", ts: "2026-11-27T09:00:00.000Z", kind: "user", from: "user", text: "Morning" },
+      { id: "q2", ts: "2026-11-27T09:00:05.000Z", kind: "text", from: "agent:persona", text: "Morning! Nothing waits." },
+      { id: "q3", ts: "2026-11-27T09:00:06.000Z", kind: "run", from: "aos", phase: "end", run: null, status: "no-lead", error: "No lead took this message" },
+    )],
+  ]);
+  const m = listModel(await input({ live, groups: groupInputs(groups, threads) }));
+  assert.deepEqual(m.groups.map((r) => r.id), ["crew", "quiet", "broken"]);
+  const crew = m.groups[0];
+  assert.deepEqual([crew.name, crew.status, crew.last, crew.lastKind, crew.noAgent, crew.broken], ["The crew", "working", "assistant: Two invoices, both Friday.", "text", false, null]);
+  // the faces: the Chief of Staff (ink) first, then each member in GROUP.md order with its colour and name
+  assert.deepEqual(crew.faces, [{ id: PERSONA_ID, name: "Chief", colour: INK }, { id: "assistant", name: "assistant", colour: "var(--udx-chart-3)" }, { id: "researcher", name: "researcher", colour: colourOf({ id: "researcher" }) }]);
+  const quiet = m.groups[1];
+  assert.deepEqual([quiet.status, quiet.last], ["idle", "Chief: Morning! Nothing waits."], "a notice row is no last line; the lead speaks by its name");
+  const broken = m.groups[2];
+  assert.deepEqual([broken.status, broken.broken, broken.last], ["idle", "group broken's GROUP.md does not parse (bad line 2)", null]);
+  // a user's line reads You
+  const mine = listModel(await input({ groups: groupInputs(groups, new Map([["crew", rowsOf({ id: "g1", ts: "2026-11-27T10:00:00.000Z", kind: "user", from: "user", text: "hello all" })]])) }));
+  assert.equal(mine.groups[0].last, "You: hello all");
+});
+
+test("the direct row is not Working for group work: a member whose live turn serves a group reads idle in AGENTS, and the group reads Working (H6)", async () => {
+  const live = parseLive({ schema: 1, agents: [{ id: "researcher", running: true, run: "run_g", held: false, queued: 0, workdirs: [], sessionHost: "codex", last: null }] });
+  const busy = parseGroups({ schema: 1, agents: [], groups: [{ id: "crew", name: "The crew", members: ["researcher"], last: null, running: ["researcher"] }] });
+  const m = listModel(await input({ live, groups: groupInputs(busy, new Map()) }));
+  assert.equal(m.agents.find((r) => r.id === "researcher")!.status, "idle");
+  assert.equal(m.groups[0].status, "working");
+  // its own turn (no group runs it): Working, as before
+  const own = listModel(await input({ live, groups: groupInputs(parseGroups({ schema: 1, agents: [], groups: [{ id: "crew", name: "The crew", members: ["researcher"], last: null, running: [] }] }), new Map()) }));
+  assert.equal(own.agents.find((r) => r.id === "researcher")!.status, "working");
+  assert.equal(own.groups[0].status, "idle");
+});
+
+test("Needs you and Working list a group: an open card in its thread, or a member running in it", async () => {
+  const groups = parseGroups({ schema: 1, agents: [], groups: [{ id: "crew", name: "The crew", members: ["assistant"], last: null, running: [] }] });
+  const card = rowsOf(
+    { id: "g1", ts: "2026-11-27T06:00:00.000Z", kind: "user", from: "user", text: "@assistant run the tests" },
+    { id: "c1", ts: "2026-11-27T06:00:05.000Z", kind: "card", from: "agent:assistant", agent: "assistant", type: "approval", card: "c_grp00001", title: "assistant wants to use Bash", actions: ["allow", "always", "deny"], expiresAt: "2026-11-28T06:00:05.000Z" },
+  );
+  const m = listModel(await input({ groups: groupInputs(groups, new Map([["crew", card]])) }));
+  assert.deepEqual([m.groups[0].status, m.groups[0].cards, m.groups[0].needs], ["needs", 1, "assistant wants to use Bash"]);
+  assert.deepEqual(needsYou(m).map((r) => r.id), ["crew", "assistant", PERSONA_ID], "the oldest first, the group among them");
 });

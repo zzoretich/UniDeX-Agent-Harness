@@ -7,18 +7,21 @@
 // is one read and one redraw, an Asked pill scrolls to its exchange); the avatars' contrast in the dark theme. Read-only
 // first (no write surface on), then with the Agents chat surface on: a message through a stand-in claude to its reply,
 // Open in Code, a real approval card, an instructions card and a routine card answered and accepted by the runtime with
-// the hash the page computed, New agent, Turn on and the working folders. Gate approvals with Agent Teams on are in
-// teams-writes.spec.ts, share / unshare in sharing-writes.spec.ts, a Codex-only machine in variants.spec.ts.
+// the hash the page computed, New agent, Turn on and the working folders. Group chats (§4.6, D14, D19): GROUPS, a group's
+// chat and panel, @ completion and New group read-only; with the surface on, a group made, a message routed to the Chief
+// of Staff, an @mention routed to one member, a member's card answered in the group, the panel's Add and Remove, and a
+// message no lead takes with the Chief of Staff off. Gate approvals with Agent Teams on are in teams-writes.spec.ts,
+// share / unshare in sharing-writes.spec.ts, a Codex-only machine in variants.spec.ts.
 
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  FX, appEnv, badge, chatReply, claudeCalls, closeNotes, content, guardWrites, installChatStubs, notePath, openTab, pulseArea, rail, shareBothHosts,
+  FX, appEnv, badge, chatAuth, chatReply, claudeCalls, closeNotes, content, guardWrites, installChatStubs, notePath, openTab, pulseArea, rail, shareBothHosts,
   terminalText, useApp, type AppHandle,
 } from "./harness";
-import { NEW_AGENT_HELLO, NO_AGENT_NEW, NO_PERSONA_ON } from "../../../hud/src/data/agentWriter";
+import { NEW_AGENT_HELLO, NO_AGENT_NEW, NO_GROUP_NEW, NO_PERSONA_ON } from "../../../hud/src/data/agentWriter";
 
 const AGENTS = "brain/_index/agents.json";
 const SYNC = "▶ aos.js agents sync";
@@ -82,6 +85,28 @@ function agentsFixture(): void {
     { id: "r_a1", ts: ago(101), kind: "text", from: "assistant", text: "Found them: notes/tides.md." },
     ...later,
   ]);
+}
+
+const gthread = (g: string) => FX.v(`persona/groups/${g}/thread.jsonl`);
+const groupRows = (g: string): Row[] => (fs.existsSync(gthread(g)) ? fs.readFileSync(gthread(g), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Row) : []);
+
+/**
+ * The fixture of agentsFixture plus a group the vault's own `aos agent group new` makes (the crew: the Chief of Staff leads,
+ * assistant is its member), its chat as the runtime writes one (your message, the lead's handoff to assistant, assistant's
+ * reply and its folded answer, the lead's reply, a message no lead took), and a routine that runs as assistant.
+ */
+function groupsFixture(): void {
+  agentsFixture();
+  aos("agent", "group", "new", "crew", "--name", "The crew", "--members", "assistant");
+  fs.writeFileSync(gthread("crew"), [
+    { id: "r_g1", ts: ago(30), kind: "user", from: "user", text: "What is due this week?" },
+    { id: "r_g2", ts: ago(29), kind: "ask", from: "agent:persona", to: "assistant", task: "List this week's invoices", ref: "h_g1", via: "turn" },
+    { id: "r_g3", ts: ago(28), kind: "text", from: "agent:assistant", text: "Two invoices, both due Friday." },
+    { id: "r_g4", ts: ago(28), kind: "answer", from: "agent:assistant", ref: "h_g1", status: "ok", text: "Two invoices, both due Friday.", via: "turn" },
+    { id: "r_g5", ts: ago(27), kind: "text", from: "agent:persona", text: "Both invoices are due Friday." },
+    { id: "r_g6", ts: ago(20), kind: "run", from: "aos", phase: "end", run: null, status: "no-lead", error: "No lead took this message: the Chief of Staff is off. @-mention a member to reach it." },
+  ].map((r) => `${JSON.stringify({ schema: 1, ...r })}\n`).join(""));
+  fs.writeFileSync(FX.v("brain/routines/inbox-sweep.md"), "---\nschema: 1\nname: Inbox sweep\nkind: prompt\nschedule: \"0 8 * * *\"\nenabled: true\nguarded: false\nagent: assistant\n---\nSweep the inbox.\n");
 }
 
 const railIds = (win: Page) => win.locator(".aos-wb-railtabs .aos-wb-railbtn").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.tab));
@@ -639,6 +664,142 @@ test.describe("Agents", () => {
   });
 });
 
+test.describe("Agents: group chats, read-only", () => {
+  const app = useApp({ prepare: groupsFixture });
+  const { list, row, main, log, panel } = agentsUi(app);
+  test.beforeEach(async () => { await openTab(app().win, "agent-teams"); });
+
+  test("GROUPS lists the group with its faces and last line; its chat names each speaker, folds the answer, draws the no-lead notice; @ completes members by key and mouse; Enter sends send --group, refused here", async () => {
+    const h = app();
+    const crew = row("group:crew");
+    // aos agent list --json lists it (its name, members, who runs in it); its chat's tail gives the last line.
+    await expect(crew.locator(".aos-ag-name")).toHaveText("The crew", { timeout: 15_000 });
+    await expect(list().locator(".aos-ag-sec")).toHaveText(["AGENTS", "GROUPS"]);
+    await expect(crew.locator(".aos-ag-stack .aos-ag-avatar")).toHaveText(["★", "A"]);
+    await expect(crew.locator(".aos-ag-last")).toHaveText("Nimbus: Both invoices are due Friday.");
+    await expect(crew).toHaveAttribute("role", "treeitem");
+    await crew.click();
+    await expect(main()).toHaveAttribute("data-key", "group:crew");
+    await expect(main().locator(".aos-ag-chattitle")).toHaveText("The crew");
+    await expect(main().locator(".aos-ag-chathead .aos-ag-tag")).toHaveText("GROUP");
+    await expect(main().locator(".aos-ag-chatabout")).toHaveText("Led by Nimbus · assistant");
+    // Each row names its speaker beside its avatar; the lead's handoff says who asked whom; the answer is folded.
+    await expect(log().locator(".aos-ag-msg .aos-ag-who")).toHaveText(["You", "assistant", "Nimbus"]);
+    await expect(log().locator(".aos-ag-msg.is-agent").first().locator(".aos-ag-avatar")).toHaveText("A");
+    await expect(log().locator(".aos-ag-handoff.is-ask .aos-ag-who")).toHaveText("Nimbus asked assistant");
+    const answer = log().locator(".aos-ag-answer");
+    await expect(answer.locator(".aos-ag-answerwho")).toHaveText("assistant answered Nimbus · ok");
+    await expect(answer.locator(".aos-ag-msgtext")).toHaveCount(0);
+    await answer.locator("button.aos-ag-answerfold").click();
+    await expect(log().locator(".aos-ag-answer .aos-ag-msgtext")).toHaveText("Two invoices, both due Friday.");
+    await expect(log().locator(".aos-ag-notice[data-status='no-lead']")).toHaveText(/^No lead took this message/);
+    await expect(log().locator(".aos-ag-runend")).toHaveCount(0);
+    // The composer: @ opens the members and @everyone; ↓ walks, Enter puts one in; a press on one puts it in too.
+    const box = main().locator("textarea.aos-ag-msgbox");
+    await box.click();
+    await box.pressSequentially("Thanks @");
+    const opts = main().locator(".aos-ag-mentions .aos-ag-mention");
+    await expect(opts).toHaveCount(2);
+    expect(await opts.evaluateAll((els) => els.map((e) => e.getAttribute("data-id")))).toEqual(["assistant", "everyone"]);
+    await expect(main().locator(".aos-ag-mentions")).toHaveAttribute("role", "listbox");
+    await box.press("ArrowDown");
+    await expect(box).toHaveAttribute("aria-activedescendant", (await opts.nth(1).getAttribute("id"))!);
+    await box.press("Enter");
+    await expect(box).toHaveValue("Thanks @everyone ");
+    await expect(main().locator(".aos-ag-mentions")).toBeHidden();
+    await box.pressSequentially("and @a");
+    await opts.first().click();
+    await expect(box).toHaveValue("Thanks @everyone and @assistant ");
+    await expect(box).toBeFocused();
+    // Enter sends the group's own form; this app writes nothing, so the refusal shows and nothing is written.
+    await box.press("Enter");
+    await expect(main().locator(".aos-ag-compose .aos-at-error")).toContainText("refused; no write surface that allows it is on");
+    await expect.poll(async () => (await h.guard()).filter((e) => e.kind === "spawn" && / send /.test(e.what)).map((e) => e.what))
+      .toEqual([expect.stringMatching(/\/agent\.js send --group crew --from user -- Thanks @everyone and @assistant$/)]);
+    expect(groupRows("crew").length).toBe(6);
+    await h.win.evaluate(() => { (window as unknown as { aosHost: { guard: { log: unknown[] } } }).aosHost.guard.log.length = 0; });
+  });
+
+  test("the group panel: the Chief of Staff LEAD and never removable, assistant with Remove, Add's picker of your other agents, how it routes, assistant's routine; Hide panel folds it", async () => {
+    const { win } = app();
+    await row("group:crew").click();
+    await expect(panel()).toHaveAttribute("aria-label", "The crew: members, routing and routines");
+    expect(await panel().locator(".aos-ag-psec").evaluateAll((els) => els.map((e) => e.getAttribute("data-sec")))).toEqual(["members", "routing", "routines"]);
+    const members = panel().locator("[data-sec='members'] .aos-ag-member");
+    expect(await members.evaluateAll((els) => els.map((e) => e.getAttribute("data-member")))).toEqual(["persona", "assistant"]);
+    await expect(members.first().locator(".aos-ag-memberlead")).toHaveText("LEAD");
+    await expect(members.first().locator("button")).toHaveCount(0);
+    await expect(members.nth(1).locator("button")).toHaveText("Remove");
+    const offered = await panel().locator(".aos-ag-memberadd select option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
+    expect(offered[0]).toBe("");
+    expect(offered).not.toContain("assistant");
+    expect(offered).not.toContain("persona");
+    expect(offered).toContain("team-builder");
+    await expect(panel().locator("[data-sec='routing'] .aos-ag-ptext")).toContainText("A message naming nobody goes to Nimbus");
+    await expect(panel().locator("[data-sec='routines'] .aos-ag-psub")).toHaveText(["assistant"]);
+    await expect(panel().locator("[data-sec='routines'] .aos-ag-routinename")).toHaveText("Inbox sweep");
+    await expect(panel().locator("input[type='text'], textarea")).toHaveCount(0);
+    await panel().locator("[data-sec='routines'] a.aos-ag-routinename").click();
+    await expect(rail(win, "routines")).toHaveClass(/is-active/);
+    await openTab(win, "agent-teams");
+    await expect(main()).toHaveAttribute("data-key", "group:crew");
+    await panel().locator("button.aos-ag-paneltoggle").click();
+    await expect(panel()).toHaveClass(/is-folded/);
+    await panel().locator("button.aos-ag-paneltoggle").click();
+    await expect(panel().locator(".aos-ag-psec")).toHaveCount(3);
+  });
+
+  test("every avatar a group shows (its row's faces, its speakers, its members) carries its initials at 4.5:1 or more in both themes (D5; C1)", async () => {
+    const h = app();
+    await row("group:crew").click();
+    await expect(panel().locator(".aos-ag-member")).toHaveCount(2);
+    const theme = (s: string) => h.app.evaluate((_e, v) => { (globalThis as unknown as { __aosMain: { setTheme(s: string): unknown } }).__aosMain.setTheme(v); }, s);
+    try {
+      for (const t of ["light", "dark"]) {
+        await theme(t);
+        await expect(h.win.locator("body")).toHaveClass(new RegExp(`\\btheme-${t}\\b`));
+        const ratios = await h.win.evaluate(() => {
+          const rgb = (c: string): number[] => c.match(/\d+(\.\d+)?/g)!.map(Number).slice(0, 3);
+          const lum = ([r, g, b]: number[]) => [r, g, b].map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; })
+            .reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+          const ratio = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+          return Array.from(document.querySelectorAll<HTMLElement>(".aos-ag .aos-ag-stack .aos-ag-avatar, .aos-ag-log .aos-ag-avatar, .aos-ag-panel .aos-ag-member .aos-ag-avatar"))
+            .map((el) => { const cs = getComputedStyle(el); return { where: el.parentElement?.className ?? "", r: ratio(rgb(cs.backgroundColor), rgb(cs.color)) }; });
+        });
+        expect(ratios.length).toBeGreaterThanOrEqual(6);
+        for (const x of ratios) expect(x.r, `${t}: ${x.where}`).toBeGreaterThanOrEqual(4.5);
+      }
+    } finally {
+      await theme("light");
+    }
+  });
+
+  test("+ New group opens its dialog: the id follows the name, an agent's id or a group's is refused, members are your agents; Create is refused in this read-only app with the command for a terminal", async () => {
+    const h = app();
+    const { win } = h;
+    await list().locator("button", { hasText: "+ New group" }).click();
+    const dlg = win.locator(".modal.mod-ag-newgroup");
+    await expect(dlg.locator("h3")).toHaveText("New group");
+    const name = dlg.locator("input.aos-ag-newname");
+    await expect(name).toBeFocused();
+    await name.fill("Crew");
+    await expect(dlg.locator(".aos-ag-newwhy")).toHaveText("A group with the id crew already exists.");
+    await name.fill("Assistant");
+    await expect(dlg.locator(".aos-ag-newwhy")).toHaveText("assistant is an agent's id: a group needs a name no agent has.");
+    await name.fill("Field team");
+    await expect(dlg.locator(".aos-ag-newid")).toHaveText("id field-team · persona/groups/field-team/");
+    await dlg.locator(".aos-ag-newmember", { hasText: "assistant" }).locator("input[type='checkbox']").check();
+    await dlg.locator("button", { hasText: "Create" }).click();
+    await expect(dlg.locator(".aos-ag-newerror")).toHaveText(NO_GROUP_NEW);
+    await expect.poll(async () => (await h.guard()).filter((e) => e.kind === "spawn" && / group /.test(e.what)).map((e) => e.what))
+      .toEqual([expect.stringMatching(/\/agent\.js group new field-team --name Field team --members assistant$/)]);
+    expect(fs.existsSync(FX.v("persona/groups/field-team"))).toBe(false);
+    await win.keyboard.press("Escape");
+    await expect(dlg).toHaveCount(0);
+    await h.win.evaluate(() => { (window as unknown as { aosHost: { guard: { log: unknown[] } } }).aosHost.guard.log.length = 0; });
+  });
+});
+
 test.describe("Agents: the avatars in both themes", () => {
   const app = useApp({ prepare: agentsFixture });
   const theme = (h: AppHandle, s: string) => h.app.evaluate((_e, v) => { (globalThis as unknown as { __aosMain: { setTheme(s: string): unknown } }).__aosMain.setTheme(v); }, s);
@@ -888,5 +1049,111 @@ test.describe("Agents with the Agents chat surface on", () => {
     await expect(sec.locator(".aos-ag-workdirname")).toHaveText([folder], { timeout: 15_000 });
     await sec.locator(".aos-ag-workdir button", { hasText: "Remove" }).click();
     await expect(sec.locator(".aos-ag-pempty")).toHaveText("None yet: it writes only its chat folder.", { timeout: 15_000 });
+  });
+
+  // ── group chats (§4.6, D14, D19; rulings H2-H4) ──
+
+  /** The group the first of these tests makes, made by the vault's own aos when a test runs without it (a fresh worker). */
+  const ensureCrew = async (): Promise<void> => {
+    if (!fs.existsSync(FX.v("persona/groups/the-crew/GROUP.md"))) aos("agent", "group", "new", "the-crew", "--name", "The crew", "--members", "assistant");
+    await expect(row("group:the-crew")).toHaveCount(1, { timeout: 15_000 });
+    await row("group:the-crew").click();
+    await expect(main()).toHaveAttribute("data-key", "group:the-crew");
+  };
+
+  test("+ New group makes a group and selects it; a message naming nobody runs the Chief of Staff's turn there; an @mention picked with the keyboard runs that member's turn alone", async () => {
+    const { win } = app();
+    // The Chief of Staff's turn runs on a host it is signed in to (headless.js resolveChief probes it): the stand-in claude.
+    chatAuth(true);
+    try {
+      const direct = rowsOf("assistant").length;
+      await list().locator("button", { hasText: "+ New group" }).click();
+      const dlg = win.locator(".modal.mod-ag-newgroup");
+      await dlg.locator("input.aos-ag-newname").fill("The crew");
+      await dlg.locator(".aos-ag-newmember", { hasText: "assistant" }).locator("input[type='checkbox']").check();
+      await dlg.locator("button", { hasText: "Create" }).click();
+      await expect(dlg).toHaveCount(0, { timeout: 15_000 });
+      expect(fs.readFileSync(FX.v("persona/groups/the-crew/GROUP.md"), "utf8")).toMatch(/^members: \[assistant\]$/m);
+      await expect(main()).toHaveAttribute("data-key", "group:the-crew");
+      await expect(row("group:the-crew").locator(".aos-ag-name")).toHaveText("The crew");
+      // A message naming nobody: the Chief of Staff's turn, its reply in the group under its name.
+      const box = main().locator("textarea.aos-ag-msgbox");
+      await box.click();
+      await box.fill("What is on today?");
+      await box.press("Enter");
+      await expect(box).toHaveValue("");
+      await expect(log().locator(".aos-ag-msg.is-agent").last().locator(".aos-ag-msgtext")).toHaveText(REPLY, { timeout: 20_000 });
+      await expect(log().locator(".aos-ag-msg.is-agent").last().locator(".aos-ag-who")).toHaveText("Nimbus");
+      expect(groupRows("the-crew").filter((r) => r.kind === "text").map((r) => r.from)).toEqual(["agent:persona"]);
+      // An @mention, completed from the list with Tab: assistant's turn alone, in its group session.
+      await expect.poll(() => groupRows("the-crew").some((r) => r.kind === "run" && r.phase === "end"), { timeout: 20_000 }).toBe(true);
+      const before = claudeCalls().length;
+      await box.pressSequentially("@as");
+      await expect(main().locator(".aos-ag-mentions .aos-ag-mention")).toHaveCount(1);
+      await box.press("Tab");
+      await box.pressSequentially("which invoices are due?");
+      await expect(box).toHaveValue("@assistant which invoices are due?");
+      await box.press("Enter");
+      await expect.poll(() => groupRows("the-crew").filter((r) => r.kind === "text").map((r) => r.from), { timeout: 20_000 }).toEqual(["agent:persona", "agent:assistant"]);
+      await expect(log().locator(".aos-ag-msg.is-agent").last().locator(".aos-ag-who")).toHaveText("assistant");
+      const calls = claudeCalls().slice(before);
+      expect(calls.map((c) => (c.argv.includes("--agent") ? c.argv[c.argv.indexOf("--agent") + 1] : "lead"))).toEqual(["assistant"]);
+      expect(groupRows("the-crew").filter((r) => r.kind === "user").map((r) => [r.from, r.text])).toEqual([["user", "What is on today?"], ["user", "@assistant which invoices are due?"]]);
+      expect(rowsOf("assistant").length, "the member's own chat gets none of the group's rows").toBe(direct);
+    } finally {
+      chatAuth(null);
+    }
+  });
+
+  test("a member's approval card in the group is answered with Allow once through the member's id; the panel's Add and Remove change who is in it", async () => {
+    await ensureCrew();
+    const lib = FX.v("brain/scripts/lib/agent-approve.js");
+    const child: ChildProcess = spawn(process.execPath, ["-e",
+      `require(${JSON.stringify(lib)}).requestApproval({ vault: ${JSON.stringify(FX.vault)}, id: "assistant", run: "run_g2e", toolName: "Bash", input: { command: "git log --oneline -1" }, from: "user", pollMs: 50 }).then((a) => process.stdout.write(JSON.stringify(a)))`],
+      { env: appEnv({ AOS_HEADLESS: undefined, AOS_AGENT_GROUP: "the-crew" }), stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout!.on("data", (d) => { out += String(d); });
+    try {
+      const card = log().locator(".aos-ag-card.is-approval.is-open");
+      await expect(card.locator(".aos-ag-cardtitle")).toHaveText("assistant wants to use Bash", { timeout: 15_000 });
+      await card.locator("button", { hasText: "Allow once" }).click();
+      await expect.poll(() => out, { timeout: 15_000 }).toContain('"behavior":"allow"');
+      await expect(log().locator(".aos-ag-card.is-approval").last().locator(".aos-ag-cardout")).toHaveText("Allowed once");
+      expect(groupRows("the-crew").filter((r) => r.kind === "decision").pop()).toMatchObject({ choice: "allow", by: "user", agent: "assistant" });
+    } finally {
+      child.kill();
+    }
+    // Add: one of your other agents joins; Remove: it leaves; the lead stays.
+    const sec = panel().locator("[data-sec='members']");
+    const pick = sec.locator(".aos-ag-memberadd select");
+    const id = (await pick.locator("option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value)))[1];
+    expect(id).toBeTruthy();
+    await pick.selectOption(id);
+    await sec.locator(".aos-ag-memberadd button", { hasText: "Add" }).click();
+    await expect(sec.locator(`.aos-ag-member[data-member='${id}']`)).toHaveCount(1, { timeout: 15_000 });
+    expect(fs.readFileSync(FX.v("persona/groups/the-crew/GROUP.md"), "utf8")).toMatch(new RegExp(`^members: \\[assistant, ${id}\\]$`, "m"));
+    await sec.locator(`.aos-ag-member[data-member='${id}'] button`, { hasText: "Remove" }).click();
+    await expect(sec.locator(`.aos-ag-member[data-member='${id}']`)).toHaveCount(0, { timeout: 15_000 });
+    await expect(sec.locator(".aos-ag-member[data-member='persona'] .aos-ag-memberlead")).toHaveText("LEAD");
+  });
+
+  test("with the Chief of Staff off, the group's composer says a message naming nobody gets no answer; one sent gets the no-lead notice and runs no turn (D19)", async () => {
+    const flag = FX.v("persona/DISABLED");
+    fs.writeFileSync(flag, `disabled ${new Date().toISOString()}\n`);
+    try {
+      await ensureCrew();
+      await expect(main().locator(".aos-ag-composenote")).toHaveText("The Chief of Staff is off: a message naming nobody gets no answer until it is back. @name still reaches a member.");
+      const before = claudeCalls().length;
+      const box = main().locator("textarea.aos-ag-msgbox");
+      await box.click();
+      await box.fill("Anyone there?");
+      await box.press("Enter");
+      await expect(log().locator(".aos-ag-notice[data-status='no-lead']").last()).toHaveText(/^No lead took this message/, { timeout: 15_000 });
+      expect(groupRows("the-crew").filter((r) => r.kind === "run" && r.status === "no-lead")).toHaveLength(1);
+      await new Promise((r) => setTimeout(r, 1_000));
+      expect(claudeCalls().length).toBe(before);
+    } finally {
+      fs.rmSync(flag, { force: true });
+    }
   });
 });

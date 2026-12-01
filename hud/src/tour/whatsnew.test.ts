@@ -59,7 +59,7 @@ test("agents-chat: 2.11.0's entry says Agent Workspace is now Agents and shows t
   const release = WHATS_NEW.releases.find((r) => r.version === "2.11.0");
   assert.ok(release);
   assert.deepEqual(release.entries.map((e) => e.id), ["agents-chat"]);
-  assert.deepEqual(release.entries[0].steps, ["agents.list", "agents.hero", "agents.chat", "agents.cards", "agents.panel", "agents.new"]);
+  assert.deepEqual(release.entries[0].steps, ["agents.list", "agents.hero", "agents.chat", "agents.cards", "agents.panel", "agents.new", "agents.groups"]);
   assert.match(release.entries[0].body, /Agent Workspace is now Agents/);
   // 2.8.0's note (Agent Workspace) keeps a Show me: the list and the panel that took its place.
   assert.deepEqual(WHATS_NEW.releases.find((r) => r.version === "2.8.0")!.entries.find((e) => e.id === "agent-workspace")!.steps, ["agents.list", "agents.panel"]);

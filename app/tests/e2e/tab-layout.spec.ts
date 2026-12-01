@@ -163,6 +163,15 @@ test("Agents in a narrow tab (the window at its narrowest, a drawer open beside 
     expect(Math.abs(aside.x - list.x)).toBeLessThan(2);
     expect(aside.x + aside.width).toBeLessThanOrEqual(chat.x + chat.width + 1);
     expect(await C().locator(".aos-ag-body").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    // The list's foot (+ New agent, + New group, + New team: the tour's agents.new and agents.groups) wraps inside the list,
+    // each button with a box of its own.
+    const foot = await box(win, ".aos-ag-listacts");
+    expect(foot.x + foot.width).toBeLessThanOrEqual(list.x + list.width + 1);
+    for (const anchor of ["agents-new", "agents-groups"]) {
+      const b = await box(win, `[data-tour="${anchor}"]`);
+      expect(b.width * b.height, anchor).toBeGreaterThan(0);
+      expect(b.x + b.width, anchor).toBeLessThanOrEqual(list.x + list.width + 1);
+    }
   } finally {
     const close = drawer(win).locator(".aos-wb-draweractions a", { hasText: "✕" });
     if (await close.count()) await close.click();

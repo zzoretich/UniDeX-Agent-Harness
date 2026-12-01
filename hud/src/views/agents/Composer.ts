@@ -4,7 +4,10 @@
 // why, when the chat cannot take a message: a plugin agent, a thread whose agent is gone, the Chief of Staff off, no
 // host on, or a conversation whose host is off (a session never resumes on the other host). A turn that could not run
 // for a reason only the runtime sees (a host signed out) leaves its cap card last; the composer says so and stays on, so
-// the next message tries again. No runtime import of obsidian here.
+// the next message tries again. A group's composer (GroupChat.ts, spec §4.6, ruling H2) is this box with the group's own
+// argv and state, and an @ that completes its members: typing @ opens a list of them narrowed as you type (role=listbox,
+// each a role=option the box names with aria-activedescendant), ↓ ↑ walk it, Enter or Tab puts the one picked in, Escape
+// closes it, and a press on one puts it in without taking the keyboard from the box. No runtime import of obsidian here.
 import { ListRow, ThreadRow, PERSONA_ID, openCards } from "../../data/agentThreads";
 import type { AgentLive } from "../../data/agentThreads";
 import type { SessionHost } from "../../data/aosConfig";
@@ -29,7 +32,41 @@ export interface ComposerCtx {
   error(key: string): string | null;
   run: AgentRun;
   fail(key: string, text: string): void;
+  /** A group's composer (GroupChat.ts): its argv (groupSendArgs) in place of `send <id>`, its state in place of
+   *  composerState's, what its empty box says, and the names its @ completes (H2). A direct chat leaves them out. */
+  argsFor?(text: string): string[];
+  state?: ComposerState;
+  placeholder?: string;
+  mentions?: readonly Mention[];
 }
+
+/** A name the composer's @ completes: the id it puts in, the name it shows and matches, and a word on it (not matched). */
+export interface Mention { id: string; label: string; hint?: string }
+
+/** A character of a mentioned id (lib/agent-groups.js MENTION_RE). */
+const MENTION_CHAR = /[A-Za-z0-9._-]/;
+
+/**
+ * The mention the caret is in, or null (lib/agent-groups.js routeGroup's rule): an @ at the start of the text or after a
+ * character that is no part of an id (nor @), then id characters up to the caret. `query` is what was typed after the @.
+ */
+export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+  let i = Math.max(0, Math.min(caret, text.length));
+  const end = i;
+  while (i > 0 && MENTION_CHAR.test(text[i - 1])) i--;
+  if (i === 0 || text[i - 1] !== "@") return null;
+  const at = i - 1;
+  if (at > 0 && /[A-Za-z0-9._@-]/.test(text[at - 1])) return null;
+  return { start: at, query: text.slice(i, end) };
+}
+
+/** The names a query completes, in their order: those whose id, or a word of whose name, starts with it (any case). */
+export function mentionMatches(query: string, list: readonly Mention[]): Mention[] {
+  const q = query.toLowerCase();
+  return list.filter((m) => m.id.toLowerCase().startsWith(q) || m.label.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q)));
+}
+
+let mentionSeq = 0;
 
 export interface ComposerState {
   /** Why it is off; null when it takes a message. */
@@ -80,18 +117,20 @@ const oneLine = (s: string): string => {
 };
 
 export function renderComposer(host: HTMLElement, ctx: ComposerCtx): void {
-  const st = composerState(ctx);
+  const st = ctx.state ?? composerState(ctx);
   const key = `send:${ctx.id}`;
   const busy = ctx.busy(key);
   const form = host.createEl("form", { cls: `aos-ag-compose${st.why ? " is-off" : ""}`, attr: { "data-tour": "agents-chat" } });
   if (st.why) form.createDiv({ cls: "aos-ag-composewhy", text: st.why, attr: { role: "status" } });
   else if (st.note) form.createDiv({ cls: "aos-ag-composenote", text: st.note, attr: { role: "status" } });
+  // A group's @ list, above the box (the composer is the chat's foot).
+  const pop = ctx.mentions && !st.why ? form.createDiv({ cls: "aos-ag-mentions is-hidden", attr: { role: "listbox", id: `aos-ag-mentions-${++mentionSeq}`, "aria-label": "Members to mention" } }) : null;
   const line = form.createDiv({ cls: "aos-ag-composerow" });
   const box = line.createEl("textarea", {
     cls: "aos-ag-msgbox",
     attr: {
       rows: "2", maxlength: String(MSG_MAX), "aria-label": `Message to ${ctx.row.name}`,
-      placeholder: st.why ? "" : `Message ${ctx.row.name}. Enter sends, Shift+Enter adds a line.`,
+      placeholder: st.why ? "" : ctx.placeholder ?? `Message ${ctx.row.name}. Enter sends, Shift+Enter adds a line.`,
     },
   });
   box.value = ctx.draft;
@@ -108,13 +147,97 @@ export function renderComposer(host: HTMLElement, ctx: ComposerCtx): void {
     // Sent with the Send button, the keyboard goes back to the box, where the next message is typed.
     box.focus();
     let args: string[];
-    try { args = sendArgs(ctx.id, box.value); } catch (e) { ctx.fail(key, e instanceof Error ? e.message : String(e)); return; }
+    try { args = ctx.argsFor ? ctx.argsFor(box.value) : sendArgs(ctx.id, box.value); } catch (e) { ctx.fail(key, e instanceof Error ? e.message : String(e)); return; }
     void ctx.run(key, args, { onDone: (ok) => { if (ok) ctx.setDraft(""); } });
   };
+  const mention = pop && ctx.mentions ? mentions(pop, box, ctx.mentions, (v) => { ctx.setDraft(v); send.disabled = !ready(v); }) : null;
   box.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (mention?.key(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
   });
   form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
   if (!st.why && st.hint) form.createDiv({ cls: "aos-ag-composehint", text: st.hint });
   errorLine(form, ctx.error(key));
+}
+
+/** The @ list of a group's composer (`pop`, the listbox above the box): what the caret's mention completes, kept in step
+ *  with the box (its input, its caret moving, a redraw putting the caret back: the tab's `aos-ag-caret`). `key` takes the
+ *  keys the open list answers and says whether it took one; `changed` hears the box's new text after a pick. */
+function mentions(pop: HTMLElement, box: HTMLTextAreaElement, list: readonly Mention[], changed: (text: string) => void): { key(e: KeyboardEvent): boolean } {
+  const id = pop.getAttribute("id") ?? "";
+  box.setAttr("aria-autocomplete", "list");
+  let open: { start: number; query: string; matches: Mention[]; index: number } | null = null;
+  /** The @ the user closed with Escape: it stays closed while the caret is in that mention. */
+  let dismissed: number | null = null;
+  // A press anywhere in the list (its scrollbar too) keeps the keyboard in the box.
+  pop.addEventListener("mousedown", (e: MouseEvent) => e.preventDefault());
+
+  const close = (): void => {
+    open = null;
+    pop.empty();
+    pop.toggleClass("is-hidden", true);
+    box.removeAttribute("aria-controls");
+    box.removeAttribute("aria-activedescendant");
+  };
+  const draw = (): void => {
+    const o = open;
+    if (!o) return;
+    pop.empty();
+    pop.toggleClass("is-hidden", false);
+    o.matches.forEach((m, i) => {
+      const on = i === o.index;
+      const opt = pop.createDiv({ cls: `aos-ag-mention${on ? " is-active" : ""}`, attr: { role: "option", id: `${id}-${i}`, "aria-selected": String(on), "data-id": m.id } });
+      opt.createSpan({ cls: "aos-ag-mentionid", text: `@${m.id}` });
+      if (m.label && m.label !== m.id) opt.createSpan({ cls: "aos-ag-mentionname", text: m.label });
+      if (m.hint) opt.createSpan({ cls: "aos-ag-mentionhint", text: m.hint });
+      // A press picks it and keeps the keyboard in the box.
+      opt.addEventListener("mousedown", (e: MouseEvent) => { e.preventDefault(); pick(i); });
+    });
+    box.setAttr("aria-controls", id);
+    box.setAttr("aria-activedescendant", `${id}-${o.index}`);
+  };
+  const refresh = (): void => {
+    const caret = box.selectionStart ?? box.value.length;
+    const at = box.selectionStart === box.selectionEnd ? mentionAt(box.value, caret) : null;
+    if (!at) { dismissed = null; close(); return; }
+    if (dismissed === at.start) { close(); return; }
+    dismissed = null;
+    const matches = mentionMatches(at.query, list);
+    if (!matches.length) { close(); return; }
+    const index = open && open.start === at.start && open.query === at.query ? Math.min(open.index, matches.length - 1) : 0;
+    open = { ...at, matches, index };
+    draw();
+  };
+  const pick = (i: number): void => {
+    const o = open;
+    const m = o?.matches[i];
+    if (!o || !m) return;
+    const caret = box.selectionStart ?? box.value.length;
+    const after = box.value.slice(caret);
+    const put = after.startsWith(" ") ? `@${m.id}` : `@${m.id} `;
+    box.value = `${box.value.slice(0, o.start)}${put}${after}`;
+    const to = o.start + put.length + (after.startsWith(" ") ? 1 : 0);
+    box.setSelectionRange(to, to);
+    close();
+    box.focus();
+    changed(box.value);
+  };
+  box.addEventListener("input", refresh);
+  box.addEventListener("click", refresh);
+  box.addEventListener("aos-ag-caret", refresh);
+  box.addEventListener("blur", close);
+  box.addEventListener("keyup", (e: KeyboardEvent) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) refresh(); });
+  return {
+    key: (e: KeyboardEvent): boolean => {
+      const o = open;
+      if (!o || e.isComposing) return false;
+      const n = o.matches.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { o.index = (o.index + (e.key === "ArrowDown" ? 1 : n - 1)) % n; draw(); }
+      else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") pick(o.index);
+      else if (e.key === "Escape") { dismissed = o.start; close(); e.stopPropagation(); }
+      else return false;
+      e.preventDefault();
+      return true;
+    },
+  };
 }
