@@ -80,8 +80,12 @@
  *     have been (duty-guard checkLeftover, `notify` its notifier): its tamper restored with the trust-files card, and its
  *     snapshot no longer refuses the user's writes.
  *   reapAgent(vault, id, { env, deps })  →  the reaped lock record, or null: reapIfDead under the agent's state lock, then
- *     deliverAnswers for what it owes. agent_ask calls it for the receiver at each look (agent-ask.js), so a receiver
- *     whose worker died answers `killed` while the asker waits.
+ *     deliverAnswers for what it owes. When the reap freed the lock and inputs are still queued (a handoff queued behind
+ *     the dead run), it starts their worker as startTurn would (the spawn marker; deps.workerSpawn, else a real fork).
+ *     agent_ask calls it for the receiver at each look (agent-ask.js), so a receiver whose worker died answers `killed`,
+ *     and a handoff queued behind it runs, while the asker waits.
+ *   answerIn(thread, ref, id)  →  agent `id`'s `answer` row to handoff `ref` in the thread's tail, or null (a row with
+ *     the ref from anyone else is not it); agent_ask looks for its answer with it.
  *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22).
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
@@ -499,8 +503,18 @@ function reapAgent(vault, id, { env = process.env, deps = {} } = {}) {
   const info = AT.lockInfo(P.ctl);
   if (!info || info.alive) return null; // the cheap look first: the state lock only for a lock that may be dead
   let reaped = null;
-  underStateLock(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify }); });
+  let started = false;
+  const marker = Date.now();
+  AT.updateState(P.ctl, (s) => {
+    reaped = reapIfDead(P, { notify: deps.guardNotify });
+    // What queued behind the dead run (a handoff, say) gets a worker, as a send would start one.
+    started = !!reaped && !liveHold(s) && s.queue.length > 0 && !starting(s) && !AT.lockInfo(P.ctl);
+    if (started) s.spawning = { at: marker };
+  });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
+  if (started) {
+    try { spawnWorker(vault, id, { env, spawn: deps.workerSpawn || nodeSpawn, marker }); } catch { AT.updateState(P.ctl, (s) => { delete s.spawning; }); }
+  }
   return reaped;
 }
 
@@ -1251,7 +1265,7 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
 }
 
 module.exports = {
-  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, reapIfDead, reapAgent, noteRow, listThreads,
+  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, reapIfDead, reapAgent, answerIn, noteRow, listThreads,
   newAgent, setWorkdirs, attachAgent, releaseHold, nativeHosts, workerFailed,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,

@@ -18,8 +18,9 @@
  *     empty task or one over TASK_MAX. Then an `ask` row { to, task, ref, via } in the caller's thread, and the receiver's
  *     turn starts with an `asked` row as its input (agent-run startTurn: the chain, one more hop, via), run by a detached
  *     worker that writes the `answer` row to both threads when the turn ends, however it ends. ask polls the receiver's
- *     thread for that answer (a row from agent:<to> only) up to agents.askTimeoutSec, reaping the receiver at each look
- *     (agent-run reapAgent), so a worker that died answers `killed` at once; past it, under the caller's state lock (the
+ *     thread for that answer (a row from agent:<to> only: agent-run answerIn) up to agents.askTimeoutSec, reaping the
+ *     receiver at each look (agent-run reapAgent), so a worker that died answers `killed` by the next look and a handoff
+ *     queued behind it gets a worker; each look waits its poll, a reap or not; past it, under the caller's state lock (the
  *     one the worker checks the mark under), it looks once more in both threads and else marks the ref late in the
  *     caller's state.json (`asks: { <ref>: { to, late: true, at } }`, a week's marks kept), so the answer becomes a
  *     report-back turn (D25). `result` is the answer's status (ok, failed, killed, blocked).
@@ -56,8 +57,6 @@ const TODO_MAX = 500;
 const TITLE_MAX = 120;
 const BODY_MAX = 4000;
 const POLL_MS = 500;
-/** How many of a thread's last rows a look for the answer scans. */
-const SCAN_ROWS = 500;
 /** A late mark whose answer never came is dropped after a week. */
 const LATE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** The variables a worker sets on its turn's host (agent-run runTurn): the receiver's worker gets its own, never these. */
@@ -130,12 +129,6 @@ function chainOf(caller, env) {
 /** h_<base36 ms><4 hex>, as card ids are c_… */
 const newRef = () => `h_${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
 
-/** The thread's `answer` row for `ref` from the receiver `to` among its last rows, or null: a row with the ref from
- *  anyone else (another agent, the user) is not its answer. */
-function findAnswer(dir, ref, to) {
-  return AT.readRows(dir, { last: SCAN_ROWS }).rows.find((r) => r.kind === 'answer' && r.ref === ref && r.from === `agent:${to}`) || null;
-}
-
 /** What changes when a row is appended (or the file rewritten): a poll reads the rows only then. */
 function threadStamp(dir) {
   try { const st = fs.statSync(path.join(dir, 'thread.jsonl')); return `${st.size}:${st.mtimeMs}`; } catch { return null; }
@@ -181,20 +174,20 @@ async function ask({ vault, caller, to, task, env = process.env, cfg, spawn, dir
     const stamp = threadStamp(theirs);
     if (stamp !== seen) {
       seen = stamp;
-      const a = findAnswer(theirs, ref, to);
+      const a = AR.answerIn(theirs, ref, to);
       if (a) return answered(a, ref);
     }
-    // A receiver whose worker died answers nothing: reap it, so its `killed` answer is in the very next look.
-    let reaped = null;
-    try { reaped = AR.reapAgent(vault, to, { env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs } }); } catch { /* the next poll tries again */ }
-    if (reaped) continue;
+    // A receiver whose worker died answers nothing: reap it, so its `killed` answer is in the next look (and what queued
+    // behind it gets a worker). The sleep and the deadline hold all the same: a lock that cannot be removed reads as dead
+    // at every look.
+    try { AR.reapAgent(vault, to, { env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs } }); } catch { /* the next poll tries again */ }
     const left = deadline - Date.now();
     if (left <= 0) break;
     await sleep(Math.min(pollMs, left));
   }
   let found = null;
   AT.updateState(AT.approvalDir(caller.id, env), (s) => {
-    found = findAnswer(theirs, ref, to) || findAnswer(mine, ref, to);
+    found = AR.answerIn(theirs, ref, to) || AR.answerIn(mine, ref, to);
     if (found) return;
     const now = Date.now();
     const asks = {};

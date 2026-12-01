@@ -20,7 +20,7 @@ const AK = require('../lib/agent-ask.js');
 const AR = require('../lib/agent-run.js');
 const AT = require('../lib/agent-threads.js');
 const NT = require('../lib/notifications.js');
-const { world, harness, waitFor, withClient } = require('./agent-world.js');
+const { world, harness, cli, waitFor, withClient } = require('./agent-world.js');
 
 /** The env of the Chief of Staff's own chat turn, as the worker sets it on its host (and so on this MCP server). */
 const CHIEF_TURN = { AOS_HEADLESS: '1', AOS_AGENT_ID: 'persona', AOS_AGENT_RUN: 'run_chief', AOS_AGENT_CHAIN: 'persona', AOS_AGENT_HOPS: '0', AOS_AGENT_FROM: 'user' };
@@ -252,6 +252,60 @@ test('a receiver whose worker dies is reaped while agent_ask waits: its `killed`
   const answers = (id) => w.rows(id).filter((x) => x.kind === 'answer').map((x) => [x.ref, x.from, x.status]);
   assert.deepEqual(answers('assistant'), [[r.ref, 'agent:assistant', 'killed']]);
   assert.deepEqual(answers('persona'), [[r.ref, 'agent:assistant', 'killed']], 'delivered to the asker once');
+});
+
+test('a lock that cannot be removed never makes agent_ask spin: each look still waits its poll and the deadline holds (J2)', async () => {
+  const w = chiefWorld({ cfg: { agents: { askTimeoutSec: 1 } } });
+  on(w);
+  // the receiver's running.json is a folder, long stale: it reads as dead at every look, and its unlink always fails
+  const lock = path.join(w.ctl(), 'running.json');
+  fs.mkdirSync(lock, { recursive: true });
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lock, old, old);
+  const h = harness(w);
+  const real = AR.reapAgent;
+  let looks = 0;
+  let reaps = 0;
+  AR.reapAgent = (...args) => {
+    looks++;
+    if (looks > 200) throw new Error('the poll spins'); // breaks a spin, so a regression fails here instead of hanging
+    const r = real(...args);
+    if (r) reaps++;
+    return r;
+  };
+  const t0 = Date.now();
+  let r;
+  try {
+    r = await AK.ask({ vault: w.vault, caller: { id: 'persona', via: 'turn' }, to: 'assistant', task: 'a job', env: { ...w.env, ...CHIEF_TURN }, cfg: w.cfg, dirs: w.dirs, spawn: h.spawn, pollMs: 100 });
+  } finally { AR.reapAgent = real; }
+  assert.ok(reaps > 0, 'the unremovable lock was reaped at a look');
+  assert.ok(looks <= 15, `one look per poll over the 1 s wait, not ${looks}`);
+  assert.equal(r.status, 'started', 'the deadline still ends the wait');
+  assert.ok(Date.now() - t0 >= 1000);
+  assert.equal(h.spawns.length, 0, 'no worker while the lock is there');
+  assert.ok(fs.statSync(lock).isDirectory(), 'the lock is still there');
+});
+
+test('a reap starts a worker for what the dead run left queued: a handoff behind it is answered, not timed out (J4)', async () => {
+  const w = chiefWorld({ cfg: { agents: { askTimeoutSec: 8 } } });
+  on(w);
+  const pidfile = path.join(w.root, 'fake.pid');
+  // the receiver is busy with the user's message: a real detached worker whose host hangs
+  const sent = await cli(w, ['send', 'assistant', '--', 'a long job'], { env: { ...w.env, FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile } });
+  assert.equal(sent.code, 0, sent.err);
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the receiver\'s worker and its hanging host');
+  const h = harness(w);
+  const asking = AK.ask({ vault: w.vault, caller: { id: 'persona', via: 'turn' }, to: 'assistant', task: 'a quick job', env: { ...w.env, ...CHIEF_TURN }, cfg: w.cfg, dirs: w.dirs, spawn: h.spawn, pollMs: 20 });
+  await waitFor(() => w.state().queue.some((q) => q.kind === 'asked'), 'the handoff queued behind the running turn');
+  assert.equal(h.spawns.length, 0, 'queued: the running worker would have taken it next');
+  process.kill(lock.pid, 'SIGKILL'); // kill -9 on the worker, then its host: nothing is left to drain the queue
+  process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL');
+  const r = await asking;
+  assert.deepEqual([r.status, r.result, r.text], ['answered', 'ok', 'done']);
+  assert.equal(h.spawns.length, 1, 'the reap started one worker for the queue');
+  await h.settle();
+  assert.equal(w.rows().find((x) => x.kind === 'run' && x.phase === 'end' && x.run === lock.run).status, 'killed');
+  assert.deepEqual([w.state().queue, w.state().spawning, AT.lockInfo(w.ctl())], [[], undefined, null], 'drained, the marker cleared, the lock released');
 });
 
 test('a Codex server without the identity marker refuses all four tools; with it, AOS_AGENT_ID is that agent, not the Chief of Staff (Task 6 fix R-C1)', async () => {
