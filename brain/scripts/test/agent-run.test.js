@@ -1089,6 +1089,10 @@ test('set stores workdirs; a path with .. or outside the vault is refused', asyn
     assert.ok(r.err.includes(bad), `${bad}: the refusal names it (${r.err})`);
     assert.deepEqual(stored(), ['persona/assistant', 'notes/reading list', 'notes/x'], `${bad}: unchanged`);
   }
+  // each folder is trimmed before it is read, so none is led or ended by white space (F3)
+  r = await cli(w, ['set', 'assistant', '--workdirs', ' notes/padded ,\tpersona/assistant\u00A0']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(stored(), ['notes/padded', 'persona/assistant']);
   // an empty value clears
   r = await cli(w, ['set', 'assistant', '--workdirs', '']);
   assert.equal(r.code, 0, r.err);
@@ -1338,14 +1342,20 @@ test('attach holds the session, runs the host with --resume, copies the new tran
     { type: 'assistant', sessionId: sid, timestamp: ts, message: { id: 'm1', role: 'assistant', model: 'claude-sonnet-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'hello' }] } },
   ].map((o) => `${JSON.stringify(o)}\n`).join(''));
   const before = w.rows().length;
-  w.env.FAKE_SLEEP_MS = '600';
+  // the Code session says it is up (its pid) and stays open until the test lets it close (FAKE_GO): no timing window
+  const pidfile = path.join(w.root, 'code.pid');
+  const go = path.join(w.root, 'code.go');
+  Object.assign(w.env, { FAKE_PIDFILE: pidfile, FAKE_GO: go });
   const run = cli(w, ['attach', 'assistant'], { spawn: h.spawn });
-  await waitFor(() => w.state().held, 'the hold');
+  await waitFor(() => fs.existsSync(pidfile), 'the Code session');
+  assert.ok(w.state().held, 'held while the Code session is open');
   const q = h.send('assistant', 'while you were in Code');
   assert.deepEqual([q.started, q.queued, q.held], [false, true, true], 'a background turn waits for the terminal');
   assert.equal(h.spawns.length, 1, 'no worker while the session is held');
   const twice = await cli(w, ['attach', 'assistant']);
   assert.deepEqual([twice.code, /open in Code/.test(twice.err)], [1, true], 'one terminal per session');
+  assert.ok(alive(Number(fs.readFileSync(pidfile, 'utf8'))), 'all of that while the Code session was still open');
+  fs.writeFileSync(go, '');
   const r = await run;
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /copied 3 row/);
@@ -1379,6 +1389,24 @@ test('attach holds the session, runs the host with --resume, copies the new tran
   AT.updateState(w.ctl(), (s) => { s.held = { at: new Date().toISOString(), pid: 999999, start: 1, host: 'claude', session: sid }; });
   const after = h.send('assistant', 'still there?');
   assert.deepEqual([after.started, after.held], [true, false]);
+  await h.settle();
+});
+
+test('attach refuses before it holds the session when the transcript cannot be read, so no later mirror copies the whole conversation in (F1)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  await h.settle();
+  const before = w.rows().length;
+  // the session has no transcript here: nothing could say which of its turns the Code session added
+  const r = await cli(w, ['attach', 'assistant'], { spawn: h.spawn });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /the session's transcript could not be read/);
+  assert.equal(w.state().held, null, 'never held');
+  assert.equal(w.log().some((x) => x.bin === 'claude' && !x.args.includes('-p')), false, 'the Code session never started');
+  assert.equal(w.rows().length, before, 'nothing copied');
+  // a message still runs at once: no hold was left behind
+  assert.equal(h.send('assistant', 'still there?').started, true);
   await h.settle();
 });
 

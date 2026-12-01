@@ -112,7 +112,8 @@ const MCP_ARG = /[^\0\n\r\u2028\u2029]{1,1024}/;
 // flag; a card id as lib/agent-approve.js mints it; the rule an Always card shows (agent-approve.js RULE_RE, on one line); the
 // lowercase hex SHA-256 of the text an instructions card shows, which its Allow names (agent-approve.js textHash); a
 // note's slug and status (agent-run.js SLUG_RE, STATUS_RE); and a working-folder list: vault-relative folders,
-// comma-separated, none led by "/", "~" or "-", no "." or ".." segment, no comma, NUL or line break in a name (empty clears).
+// comma-separated, none led by "/", "~" or "-", none led or ended by white space (the runtime trims each), no "." or ".."
+// segment, no comma, NUL or line break in a name (empty clears).
 const AGENT = /[A-Za-z0-9][A-Za-z0-9._-]{0,80}/;
 const MSG = /[\s\S]{1,8000}/;
 const CARD = /c_[a-z0-9]{6,32}/;
@@ -120,7 +121,7 @@ const RULE = /[A-Za-z0-9_][A-Za-z0-9_-]{0,199}(?:\([^\0\n\r\u2028\u2029]*\))?/;
 const HEX64 = /[0-9a-f]{64}/;
 const NOTE_SLUG = /[A-Za-z0-9][A-Za-z0-9._-]{0,80}/;
 const NOTE_STATUS = /[a-z][a-z-]{0,30}/;
-const WORKDIR = String.raw`(?![~-])(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+(?:/(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+)*`;
+const WORKDIR = String.raw`(?![~\s-])(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+(?:/(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+)*(?<!\s)`;
 const REL_LIST = new RegExp(`(?:${WORKDIR}(?:,${WORKDIR})*)?`);
 export const MCP_MAX_ARGS = 32;
 export const MCP_MAX_ENV = 16;

@@ -1073,6 +1073,9 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["set", "assistant", "--workdirs", "../x"], ["set", "assistant", "--workdirs", "notes/../../x"], ["set", "assistant", "--workdirs", "notes,.."], ["set", "assistant", "--workdirs", "/abs/x"],
     ["set", "assistant", "--workdirs", "~/x"], ["set", "assistant", "--workdirs", "notes,/abs"], ["set", "assistant", "--workdirs", `notes${LF}x`], ["set", "assistant", "--workdirs", "notes,,x"],
     ["set", "assistant", "--workdirs", "./notes"], ["set", "assistant", "--workdirs", "notes/"], ["set", "assistant", "--workdir", "notes"], ["set", "assistant"],
+    // no folder led or ended by white space: the runtime trims each, so the page never sends one it would not store as shown
+    ["set", "assistant", "--workdirs", " notes"], ["set", "assistant", "--workdirs", "notes "], ["set", "assistant", "--workdirs", "notes, drafts"],
+    ["set", "assistant", "--workdirs", "notes/x ,drafts"], ["set", "assistant", "--workdirs", "notes\t"], ["set", "assistant", "--workdirs", "\u00A0notes"],
     // new: a name on one line, the host one of the two, in that one order
     ["new", "penny", "--name", `Pen${LF}ny`], ["new", "penny", "--name", "-dash"], ["new", "penny", "--host", "codex", "--name", "Penny"], ["new", "penny", "--name", "Penny", "--host", "cursor"],
     ["new", "penny"], ["new", "-penny", "--name", "Penny"],

@@ -19,8 +19,9 @@ const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
 
 // FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff). `vars` in the log: the agent variables
 // its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS). Without -p it is an interactive
-// session (`aos agent attach`): it sleeps FAKE_SLEEP_MS, then leaves one turn in the session's transcript under
-// <CLAUDE_CONFIG_DIR>/projects/ (the one already there, else a new one) and exits FAKE_EXIT.
+// session (`aos agent attach`): it writes its pid to FAKE_PIDFILE and waits until the file FAKE_GO exists (each when set),
+// then leaves one turn in the session's transcript under <CLAUDE_CONFIG_DIR>/projects/ (the one already there, else a new
+// one) and exits FAKE_EXIT.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs');
 const args = process.argv.slice(2);
@@ -35,7 +36,9 @@ if (!args.includes('-p')) {
   const have = (fs.existsSync(projects) ? fs.readdirSync(projects) : []).map((d) => path.join(projects, d, id + '.jsonl')).find((f) => fs.existsSync(f));
   const file = have || path.join(projects, 'attached', id + '.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (e.FAKE_SLEEP_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(e.FAKE_SLEEP_MS));
+  if (e.FAKE_PIDFILE) fs.writeFileSync(e.FAKE_PIDFILE, String(process.pid));
+  const until = Date.now() + 60000; // never hangs a test run: a test that forgets FAKE_GO times out on its own wait
+  while (e.FAKE_GO && !fs.existsSync(e.FAKE_GO) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   const ts = new Date().toISOString();
   const line = (o) => fs.appendFileSync(file, JSON.stringify({ sessionId: id, timestamp: ts, ...o }) + '\\n');
   line({ type: 'user', uuid: 'u-term', message: { role: 'user', content: 'from the terminal' } });

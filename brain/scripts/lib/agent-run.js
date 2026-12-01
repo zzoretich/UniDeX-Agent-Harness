@@ -100,7 +100,8 @@
  *     wholly for one bad path.
  *   attachAgent(vault, id, { env, cfg, dirs, spawn, deps })  →  Promise<{ host, session, status, signal, error, copied, note }>
  *     (D29, Open in Code): refused headless, for an agent with no saved session, a session whose host is off or has no CLI,
- *     a session held already, and an agent with a turn running or starting. Holds the session (state.held: this process's
+ *     a session whose transcript cannot be read (before the hold: nothing could tell its new turns from the chat's), a
+ *     session held already, and an agent with a turn running or starting. Holds the session (state.held: this process's
  *     pid and start), runs the host in this terminal (headless.js attachArgs; stdio inherited, the agent's id in
  *     AOS_AGENT_ID for its tools), and when it exits copies the turns it added to the transcript (code-mirror.js mirrorOnce,
  *     the turns past the last one before it started) in as `user`, `text` and `step` rows marked `via: code`, then
@@ -1105,10 +1106,11 @@ function setWorkdirs(vault, id, list, { env = process.env, cfg, dirs } = {}) {
   const WA = require('./write-areas.js');
   const out = [];
   for (const raw of String(list === undefined || list === null ? '' : list).split(',')) {
-    if (!raw.trim()) continue;
-    const v = WA.vaultRel(raw);
+    const seg = raw.trim(); // no folder led or ended by white space
+    if (!seg) continue;
+    const v = WA.vaultRel(seg);
     const bad = v.why || workdirRefusal(v.rel);
-    if (bad) throw new T.Refusal(`${raw.trim()}: ${bad}`);
+    if (bad) throw new T.Refusal(`${seg}: ${bad}`);
     if (!out.includes(v.rel)) out.push(v.rel);
   }
   const file = path.join(pathsFor(vault, id, env).ctl, 'agent.json');
@@ -1133,7 +1135,7 @@ function cacheEvents(file) {
   return out;
 }
 
-/** The last turn a mirror holds (0 when there is no transcript yet). */
+/** The last turn a mirror holds (0 when it holds none). */
 const lastTurn = (m) => (m && m.ok ? cacheEvents(m.cache).reduce((n, e) => Math.max(n, Number(e.turn) || 0), 0) : 0);
 
 /** The transcript events of turns past `after` as rows in the thread, marked via: code; → how many. */
@@ -1212,6 +1214,12 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
   const r = H.resolveRunner({ cfg: c, env, kind: 'agents', host, lookup: deps.lookup, candidates: deps.candidates });
   if (!r.host) throw new T.Refusal(`${label}'s conversation is a ${HOST_NAMES[host]} session, and ${r.reason}`);
   if (host === 'claude' && !persona && !T.agentFiles(id, d).claude) throw new T.Refusal(`${id} has no Claude Code agent file, which claude --agent needs`);
+  // The turns the Code session adds are the ones past the transcript's last turn now. A transcript that cannot be read
+  // refuses before the hold, so a mirror that reads it later never copies the whole conversation in again.
+  const hostDirs = require('./host.js').hostDirs(host, { env, userConfig: c });
+  const base = CM.mirrorOnce({ host, id: saved.id, vault, dirs: hostDirs });
+  if (!base.ok) throw new T.Refusal(`the session's transcript could not be read (${base.reason}), so ${label}'s new turns could not be told from the ones in the chat`);
+  const before = lastTurn(base);
   let refusal = null;
   let reaped = null;
   AT.updateState(P.ctl, (s) => {
@@ -1222,13 +1230,10 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
   });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps: { ...deps, workerSpawn: spawn, cfg: c, dirs: d } });
   if (refusal) throw new T.Refusal(refusal);
-  const hostDirs = require('./host.js').hostDirs(host, { env, userConfig: c });
-  let before = 0;
   let res = { status: null, signal: null, error: null };
   let copied = 0;
   let note = null;
-  try {
-    before = lastTurn(CM.mirrorOnce({ host, id: saved.id, vault, dirs: hostDirs }));
+  try { // everything after the hold is set is in here, so the hold is always let go
     const childEnv = { ...env, ...(r.home && !env.CODEX_HOME ? { CODEX_HOME: r.home } : {}), ...(persona ? {} : { AOS_AGENT_ID: id }) };
     const cwd = host === 'claude' ? vault : P.thread;
     fs.mkdirSync(cwd, { recursive: true });
