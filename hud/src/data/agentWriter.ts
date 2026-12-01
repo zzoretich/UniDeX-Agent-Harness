@@ -5,7 +5,7 @@
 // on a value the surface would refuse (so what the runtime refuses is a real refusal, never a line the app would not
 // run; the runtime checks every value again), plus one runner, so tests drive the real agent.js against a fixture vault.
 import * as path from "path";
-import { runAos, runAosJson } from "./aosRun";
+import { failureText, runAos, runAosJson } from "./aosRun";
 import type { AosRunOptions, AosResult, AosJsonResult, SpawnFn } from "./aosRun";
 import type { AgentHost } from "./agents";
 import { AGENT_ID_RE, CHOICES, type Choice } from "./agentThreads";
@@ -38,10 +38,20 @@ export function agentRunner(o: AosRunOptions, spawnFn?: SpawnFn): AgentRunner {
  */
 export const DECIDE_TIMEOUT_MS = 10 * 60_000;
 
+/** The app's refusal of a spawn no enabled write surface admits (main/policy, through the bridge). */
+const SURFACE_OFF = /no write surface that allows it is on/;
+/** New agent with the Agents chat surface off (a read-only app, or AOS_APP_WRITE without agent-chat): the command for a
+ *  terminal, never the name typed. */
+export const NO_AGENT_NEW = "Making agents is off in this app. In a terminal, run aos agent new <id> --name <text> [--host claude|codex].";
+/** Turn on with the Agents chat surface off. */
+export const NO_PERSONA_ON = "Turning the Chief of Staff on is off in this app. In a terminal, run aos persona on.";
+
 /** The one line to show for a failed `aos agent` run: its own `agent: …` message (a refusal's reason), else why it did
- *  not run; a vault whose runtime has no agent.js yet asks for aos upgrade. */
-export function agentFailure(r: AosResult): string {
+ *  not run; a vault whose runtime has no agent.js yet asks for aos upgrade. `verb` "new": the app's surface refusal says
+ *  how to make the agent in a terminal instead. */
+export function agentFailure(r: AosResult, verb?: string): string {
   if (r.timedOut) return "aos agent did not answer in time";
+  if (verb === "new" && SURFACE_OFF.test(`${r.error ?? ""}\n${r.stderr}`)) return NO_AGENT_NEW;
   if (r.error) return `could not run aos agent: ${r.error}`;
   if (/Cannot find module|MODULE_NOT_FOUND/.test(r.stderr)) return "This vault's runtime has no aos agent yet: run aos upgrade";
   const lines = r.stderr.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -163,9 +173,33 @@ export function attachCommand(id: string, vaultRoot: string, node: string): stri
   return `AOS_VAULT=${shq(vaultRoot)} ${shq(node)} ${shq(path.join(vaultRoot, AGENT_CLI))} ${attachArgs(id).map(shq).join(" ")}`;
 }
 
-/** A New agent's id from its name: ASCII lowercase words joined by `-`, at most 64 characters; null when nothing is left
- *  or the id is one `new` refuses by name (reserved, or a host's built-in agent's). */
+/** The id a New agent's name makes before `new`'s own refusals: ASCII lowercase words joined by `-`, at most 64
+ *  characters, "" when nothing is left (an emoji-only name). */
+export function idFromName(name: string): string {
+  return codexName(String(name ?? "").normalize("NFKD").replace(/[^\x00-\x7f]/g, ""));
+}
+
+/** A New agent's id from its name (idFromName); null when nothing is left or the id is one `new` refuses by name
+ *  (reserved, or a host's built-in agent's). */
 export function agentIdFrom(name: string): string | null {
-  const id = codexName(String(name ?? "").normalize("NFKD").replace(/[^\x00-\x7f]/g, ""));
+  const id = idFromName(name);
   return id && newIdOk(id) ? id : null;
+}
+
+/** What a New agent says first, sent once `new` has made it (D18, §4.8): `new` starts no turn, and the agent's stub
+ *  answers its first message by asking for its job. */
+export const NEW_AGENT_HELLO = "Hello. I just made you in the Agents tab: ask me what your job is.";
+
+// ── the Chief of Staff off (D19, §4.8): the hero's Turn on and Set up… ──
+
+/** Turn on: `aos persona on` (the vendored aos CLI through runAos), which removes persona/DISABLED. */
+export const PERSONA_ON_ARGS: readonly string[] = ["persona", "on"];
+/** Set up…: the interview, typed into a Code terminal (WorkbenchView.runInTerm), as Proposals' setup line names it. */
+export const PERSONA_SETUP_COMMAND = "aos persona";
+
+/** The one line to show for a failed Turn on: the app's surface refusal says how to run it in a terminal, anything
+ *  else is the aos CLI's own words (aosRun failureText). */
+export function personaOnFailure(r: AosResult): string {
+  if (!r.timedOut && SURFACE_OFF.test(`${r.error ?? ""}\n${r.stderr}`)) return NO_PERSONA_ON;
+  return failureText(r);
 }

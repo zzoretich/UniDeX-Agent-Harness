@@ -1,0 +1,175 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import Module from "node:module";
+import type * as NewAgent from "./NewAgentModal";
+
+// New agent (spec 2026-11-29-agents-chat D18, §4.8): what Create would make of the fields, and the dialog itself drawn into
+// a small fake of Obsidian's Modal and DOM helpers. A name gives the id; a host is asked for only when both hosts are on;
+// Create builds `aos agent new`'s argv and hands it to the tab's runner (`onCreate`), waits for the verdict, closes on
+// success and shows a refusal in place.
+type Opts = { cls?: string; text?: string; attr?: Record<string, string>; value?: string };
+type Ev = { key?: string; isComposing?: boolean };
+const doc: { activeElement: El | null } = { activeElement: null };
+class El {
+  kids: El[] = [];
+  cls = new Set<string>();
+  attrs = new Map<string, string>();
+  own: string;
+  value: string;
+  disabled = false;
+  parent: El | null = null;
+  private on = new Map<string, ((e: unknown) => void)[]>();
+  constructor(public tag: string, o: Opts = {}) {
+    for (const c of (o.cls ?? "").split(/\s+/).filter(Boolean)) this.cls.add(c);
+    for (const [k, v] of Object.entries(o.attr ?? {})) this.attrs.set(k, v);
+    this.own = o.text ?? "";
+    this.value = o.value ?? "";
+  }
+  createEl(tag: string, o?: Opts): El { const e = new El(tag, o); e.parent = this; this.kids.push(e); return e; }
+  createDiv(o?: Opts): El { return this.createEl("div", o); }
+  createSpan(o?: Opts): El { return this.createEl("span", o); }
+  setAttr(k: string, v: string): void { this.attrs.set(k, v); }
+  getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
+  removeAttribute(k: string): void { this.attrs.delete(k); }
+  addClass(c: string): void { this.cls.add(c); }
+  empty(): void { this.kids = []; }
+  setText(s: string): void { this.own = s; this.kids = []; }
+  remove(): void { if (this.parent) this.parent.kids = this.parent.kids.filter((k) => k !== this); this.parent = null; }
+  focus(): void { doc.activeElement = this; }
+  addEventListener(ev: string, fn: (e: unknown) => void): void { this.on.set(ev, [...(this.on.get(ev) ?? []), fn]); }
+  fire(ev: string, e: Ev = {}): void { for (const fn of this.on.get(ev) ?? []) fn({ preventDefault() {}, stopPropagation() {}, target: this, ...e }); }
+  get text(): string { return this.own + this.kids.map((k) => k.text).join(""); }
+  all(): El[] { return [this, ...this.kids.flatMap((k) => k.all())]; }
+  one(cls: string): El { const e = this.all().find((x) => x.cls.has(cls)); assert.ok(e, `no .${cls}`); return e; }
+  get options(): El[] { return this.kids.filter((k) => k.tag === "option"); }
+}
+
+const body = new El("body");
+class FakeModal {
+  modalEl: El;
+  contentEl: El;
+  closed = 0;
+  constructor(public app: unknown) {
+    this.modalEl = body.createDiv({ cls: "modal" });
+    this.contentEl = this.modalEl.createDiv({ cls: "modal-content" });
+  }
+  open(): void { void (this as unknown as { onOpen(): void }).onOpen(); }
+  close(): void { this.closed++; void (this as unknown as { onClose(): void }).onClose(); this.modalEl.remove(); }
+}
+
+const STUB = "obsidian-stub-newagent";
+const M = Module as unknown as { _resolveFilename(request: string, ...rest: unknown[]): string };
+const resolve = M._resolveFilename;
+M._resolveFilename = function (request: string, ...rest: unknown[]) {
+  return request === "obsidian" ? STUB : resolve.call(this, request, ...rest);
+};
+class Stub {}
+require.cache[STUB] = { id: STUB, filename: STUB, loaded: true, exports: { Modal: FakeModal, FuzzySuggestModal: Stub, App: Stub } } as unknown as NodeJS.Module;
+
+const { NewAgentModal, newAgentCheck } = require("./NewAgentModal") as typeof NewAgent;
+
+const flush = async (): Promise<void> => { for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r)); };
+type Host = "claude" | "codex";
+
+/** Opens the dialog; `verdicts` answers each Create in turn. */
+function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[]; taken?: string[] } = {}) {
+  body.kids = [];
+  doc.activeElement = null;
+  const calls: { args: string[]; id: string }[] = [];
+  let release: (() => void) | null = null;
+  const m = new NewAgentModal({} as never, {
+    hosts: o.hosts ?? ["claude"], taken: new Set(o.taken ?? ["assistant"]),
+    onCreate: async (args, id) => {
+      calls.push({ args, id });
+      await new Promise<void>((r) => { release = r; });
+      return verdicts.shift() ?? false;
+    },
+    failure: () => o.failure ?? null,
+  });
+  m.open();
+  const modal = body.kids[0];
+  const name = modal.all().find((e) => e.tag === "input")!;
+  const host = modal.all().find((e) => e.tag === "select") ?? null;
+  const create = modal.all().find((e) => e.tag === "button" && e.text.startsWith("Creat"))!;
+  const type = (v: string) => { name.value = v; name.fire("input"); };
+  const answer = async () => { await flush(); release?.(); await flush(); };
+  return { m: m as unknown as FakeModal, modal, name, host, create, type, calls, answer };
+}
+
+test("New agent: a name gives an id; Create runs new (with a host only when both are on)", async () => {
+  // What Create makes of the fields: the id from the name, and the first thing that keeps Create off.
+  const taken = new Set(["assistant"]);
+  const check = (name: string, hosts: Host[] = ["claude"]) => newAgentCheck(name, taken, hosts);
+  assert.deepEqual(check("  Penny  "), { id: "penny", reason: null });
+  assert.deepEqual(check("Penny Lane"), { id: "penny-lane", reason: null });
+  assert.deepEqual(check("Café Bot 2"), { id: "cafe-bot-2", reason: null });
+  assert.equal(check("").reason, "Name the agent: its id is made from the name.");
+  assert.equal(check("   ").id, null);
+  assert.deepEqual(check("🚢🌊"), { id: null, reason: "No agent id can be made from this name: put a letter (a–z) in it." });
+  assert.equal(check("-penny").reason, "A name cannot start with -.");
+  assert.equal(check("tab\there").reason, "A name is one line, with no control character.");
+  assert.equal(check("x".repeat(61)).reason, "A name is at most 60 characters.");
+  assert.deepEqual(check("Assistant"), { id: "assistant", reason: "An agent with the id assistant already exists." });
+  assert.deepEqual(check("Persona"), { id: null, reason: "persona is a name the runtime keeps for itself: pick another." });
+  assert.deepEqual(check("Explore"), { id: null, reason: "explore is a host's built-in agent: pick another name." });
+  assert.equal(check("Penny", []).reason, "No host is on: turn Claude Code or Codex on in Settings, then make an agent.");
+
+  // One host on: no host picker, and Create runs `new <id> --name <name>`, the host left to the runtime's default.
+  const one = open([true]);
+  assert.equal(one.modal.getAttribute("role"), "dialog");
+  assert.equal(one.modal.getAttribute("aria-modal"), "true");
+  const title = one.modal.all().find((e) => e.tag === "h3")!;
+  assert.equal(title.text, "New agent");
+  assert.equal(one.modal.getAttribute("aria-labelledby"), title.getAttribute("id"));
+  assert.equal(doc.activeElement, one.name, "the name field has the keyboard");
+  assert.equal(one.name.getAttribute("maxlength"), "60");
+  assert.equal(one.host, null, "no host picker with one host on");
+  assert.equal(one.create.disabled, true);
+  assert.equal(one.modal.one("aos-ag-newwhy").text, "Name the agent: its id is made from the name.");
+  one.type("Assistant");
+  assert.equal(one.modal.one("aos-ag-newwhy").text, "An agent with the id assistant already exists.");
+  assert.equal(one.name.getAttribute("aria-invalid"), "true");
+  one.name.fire("keydown", { key: "Enter" });
+  assert.deepEqual(one.calls, [], "Enter does nothing while Create is off");
+  one.type("Penny");
+  assert.equal(one.modal.one("aos-ag-newid").text, "id penny · persona/agents/penny/");
+  assert.equal(one.modal.one("aos-ag-newwhy").text, "");
+  assert.equal(one.name.getAttribute("aria-invalid"), null);
+  assert.equal(one.create.disabled, false);
+  one.name.fire("keydown", { key: "Enter", isComposing: true });
+  assert.deepEqual(one.calls, [], "an IME's Enter is not a submit");
+  one.name.fire("keydown", { key: "Enter" });
+  assert.deepEqual(one.calls, [{ args: ["new", "penny", "--name", "Penny"], id: "penny" }]);
+  assert.equal(one.create.text, "Creating…");
+  assert.equal(one.create.disabled, true);
+  assert.equal(one.name.disabled, true);
+  await one.answer();
+  assert.equal(one.m.closed, 1, "closed once the agent is made");
+
+  // Both hosts on: a host picker, Claude Code first; Codex picked sends --host codex.
+  const both = open([true], { hosts: ["claude", "codex"] });
+  assert.ok(both.host, "a host picker with both hosts on");
+  assert.deepEqual(both.host.options.map((x) => [x.value, x.text]), [["claude", "Claude Code"], ["codex", "Codex"]]);
+  assert.equal(both.host.value, "claude");
+  both.type("Penny");
+  both.host.value = "codex";
+  both.host.fire("change");
+  both.create.fire("click");
+  assert.deepEqual(both.calls, [{ args: ["new", "penny", "--name", "Penny", "--host", "codex"], id: "penny" }]);
+  await both.answer();
+  assert.equal(both.m.closed, 1);
+
+  // A refusal: the dialog stays open with the tab's words, the name kept and Create on again.
+  const refused = open([false], { failure: "Making agents is off in this app. In a terminal, run aos agent new <id> --name <text> [--host claude|codex]." });
+  refused.type("Penny");
+  refused.create.fire("click");
+  await refused.answer();
+  assert.equal(refused.m.closed, 0);
+  assert.equal(refused.modal.one("aos-ag-newerror").text, "Making agents is off in this app. In a terminal, run aos agent new <id> --name <text> [--host claude|codex].");
+  assert.equal(refused.name.value, "Penny");
+  assert.equal(refused.create.disabled, false);
+  assert.equal(refused.create.text, "Create");
+  // Typing again clears the refusal.
+  refused.type("Penny Lane");
+  assert.equal(refused.modal.one("aos-ag-newerror").text, "");
+});

@@ -1020,8 +1020,8 @@ export function useApp(opts: LaunchOptions = {}): () => AppHandle {
 
 // ── helpers the specs share ──────────────────────────────────────────
 
-/** The rail's three sections (spec 2026-10-09-rail-sections-code D1), a line between each. Agent Workspace keeps the id
- *  "agent-teams" and follows Code (agent-workspace D2, D3; remove-sessions D1: Sessions is gone, "chat" an alias). */
+/** The rail's three sections (spec 2026-10-09-rail-sections-code D1), a line between each. Agents keeps the id
+ *  "agent-teams" and follows Code (agents-chat D2; remove-sessions D1: Sessions is gone, "chat" an alias). */
 export const RAIL_SECTIONS = [
   ["notifications", "pulse", "term", "agent-teams"],
   ["todo", "spaces", "files", "routines", "proposals"],

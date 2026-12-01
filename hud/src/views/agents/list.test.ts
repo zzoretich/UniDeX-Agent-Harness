@@ -6,6 +6,7 @@ import { CHAT_WINDOW, PERSONA_ID, INK, ListInput, ListModel, colourOf, listModel
 import { readAgents, parseAgents } from "../../data/agents";
 import { readTeams, diskAdapter } from "../../data/teams";
 import { agentsBadge, touchesBadges } from "../../data/badges";
+import { PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND } from "../../data/agentWriter";
 import { renderList, AgentsCtx, ListFilter } from "./List";
 
 // The Agents tab's list (spec 2026-11-29-agents-chat D4, D5, D17): the Chief of Staff's hero card, the All · Needs you ·
@@ -116,6 +117,65 @@ test("the hero card shows the name, CHIEF OF STAFF, the one line and Needs you �
   assert.ok(sel.cls.has("is-selected"));
   sel.fire("click");
   assert.deepEqual(h.selects, [PERSONA_ID]);
+});
+
+test("persona off: the hero reads Chief of Staff is off with Turn on (aos persona on) and Set up…", async () => {
+  // What the buttons run: Turn on is `aos persona on` (the agent-chat surface admits it); Set up… types `aos persona`, the
+  // interview, into a Code terminal.
+  assert.deepEqual(PERSONA_ON_ARGS, ["persona", "on"]);
+  assert.equal(PERSONA_SETUP_COMMAND, "aos persona");
+  const turns: string[] = [];
+  const persona = (o: { busy?: boolean; error?: string | null } = {}) => ({
+    busy: o.busy ?? false, error: o.error ?? null, on: () => { turns.push("on"); }, setUp: () => { turns.push("setUp"); },
+  });
+  const offModel = async (setUp: boolean) => listModel(await input({ persona: { setUp, disabled: true, name: "Chief", about: "The chief of staff of this fixture vault." } }));
+  // Off (persona/DISABLED), set up: the card says so, and beside it Turn on and Set up…, outside the card's own button.
+  const h = harness(await offModel(true));
+  const nav = draw({ ...h.ctx, persona: persona() });
+  const hero = nav.one("aos-ag-hero");
+  assert.equal(hero.one("aos-ag-about").text, "Chief of Staff is off");
+  assert.equal(hero.attrs.get("aria-label"), "Chief, Chief of Staff, off");
+  assert.equal(hero.find("aos-ag-btn").length, 0, "no button inside the card's role=button");
+  const acts = nav.one("aos-ag-heroacts");
+  assert.equal(acts.attrs.get("role"), "group");
+  assert.deepEqual(acts.find("aos-ag-btn").map((b) => b.text), ["Turn on", "Set up…"]);
+  const [on, setUp] = acts.find("aos-ag-btn");
+  assert.match(on.attrs.get("title") ?? "", /aos persona on/);
+  assert.match(setUp.attrs.get("title") ?? "", /aos persona/);
+  on.fire("click");
+  setUp.fire("click");
+  assert.deepEqual(turns, ["on", "setUp"]);
+  assert.deepEqual(h.selects, [], "a button beside the card selects nothing");
+  // While Turn on runs it says so and takes no second click; a refusal shows under the buttons.
+  const busy = draw({ ...h.ctx, persona: persona({ busy: true, error: "Turning the Chief of Staff on is off in this app. In a terminal, run aos persona on." }) }).one("aos-ag-heroacts");
+  const [b] = busy.find("aos-ag-btn");
+  assert.equal(b.text, "Turning on…");
+  assert.equal(b.disabled, true);
+  assert.equal(busy.one("aos-at-error").text, "Turning the Chief of Staff on is off in this app. In a terminal, run aos persona on.");
+  // Never set up: nothing to turn on, so Set up… alone.
+  const fresh = draw({ ...harness(await offModel(false)).ctx, persona: persona() });
+  assert.deepEqual(fresh.one("aos-ag-heroacts").find("aos-ag-btn").map((x) => x.text), ["Set up…"]);
+  // On: no such buttons.
+  assert.equal(draw({ ...harness(listModel(await input())).ctx, persona: persona() }).find("aos-ag-heroacts").length, 0);
+});
+
+test("+ New agent sits at the list's foot beside + New team, under every chip, and asks the tab for the dialog", async () => {
+  const m = listModel(await input());
+  let made = 0;
+  let teams = 0;
+  for (const filter of ["all", "needs", "working"] as const) {
+    const h = harness(m, { filter });
+    const nav = draw({ ...h.ctx, newAgent: () => { made++; }, newTeam: () => { teams++; } });
+    const acts = nav.one("aos-ag-listacts");
+    assert.deepEqual(acts.find("aos-ag-btn").map((b) => b.text), ["+ New agent", "+ New team"], filter);
+    const add = acts.find("aos-ag-btn")[0];
+    assert.equal(add.attrs.get("data-tour"), "agents-new");
+    add.fire("click");
+  }
+  assert.equal(made, 3);
+  assert.equal(teams, 0);
+  // A tab that offers neither draws no foot.
+  assert.equal(draw(harness(m).ctx).find("aos-ag-listacts").length, 0);
 });
 
 test("chips All · Needs you · Working filter the rows", async () => {

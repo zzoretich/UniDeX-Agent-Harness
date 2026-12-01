@@ -13,7 +13,7 @@ import { copyArgs } from "../../../hud/src/data/mcpServers";
 import { addArgs, hostArgs, type AddSpec } from "../../../hud/src/data/mcpManage";
 import { importArgs, IMPORT_KINDS, migrateImportArgs } from "../../../hud/src/data/importModel";
 import { migrateArgs } from "../../../hud/src/data/goLocal";
-import { LIST_ARGS, agentIdFrom, attachArgs, decideArgs, newAgentArgs, sendArgs, setWorkdirsArgs, stopArgs } from "../../../hud/src/data/agentWriter";
+import { LIST_ARGS, PERSONA_ON_ARGS, agentIdFrom, attachArgs, decideArgs, newAgentArgs, sendArgs, setWorkdirsArgs, stopArgs } from "../../../hud/src/data/agentWriter";
 import { postArgs } from "../../../hud/src/data/teamWriter";
 
 const VAULT = "/vaults/demo";
@@ -1095,6 +1095,14 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["stop", "assistant", "--now"], ["attach", "assistant", "--resume", "x"], ["list"], ["list", "--json", "--all"], ["--worker", "assistant"], ["group", "new", "g"],
   ];
   for (const a of no) assert.equal(all.canSpawn(NODE, agent(a)), false, `never: ${JSON.stringify(a)}`);
+  // The hero's Turn on (D19, §4.8): `aos persona on` alone, which removes persona/DISABLED; never off, the interview, a
+  // rename or a flag. Set up… types `aos persona` into a Code terminal, which spawns nothing through the page.
+  const aos = (a: readonly string[]): string[] => [`${S}/cli/aos.js`, ...a];
+  assert.equal(p.canSpawn(NODE, aos(["persona", "on"])), true);
+  assert.equal(others.canSpawn(NODE, aos(["persona", "on"])), false, "only with the Agents chat on");
+  for (const a of [["persona"], ["persona", "off"], ["persona", "on", "--yes"], ["persona", "rename", "x"], ["persona", "--persona-json", "x"], ["persona", "On"]]) {
+    assert.equal(all.canSpawn(NODE, aos(a)), false, `never: ${JSON.stringify(a)}`);
+  }
   assert.equal(p.canWrite(v("persona/agents/assistant/thread.jsonl")), false, "the runtime writes the threads; the page never does");
   const s = SURFACES.find((x) => x.id === "agent-chat");
   assert.equal(s?.verified, false, "off by default until its live check on each host");
@@ -1117,6 +1125,8 @@ test("every argv the Agents tab builds (hud/src/data/agentWriter.ts) is one the 
   ];
   for (const a of built) assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
   assert.equal(none.canSpawn(NODE, agent(LIST_ARGS)), true, "the list is a background read");
+  // Turn on runs through the aos CLI (aosRun runAos), as the page builds it.
+  assert.equal(p.canSpawn(NODE, [`${S}/cli/aos.js`, ...PERSONA_ON_ARGS]), true);
 });
 
 test("a channel post from the lead's side panel (teamWriter postArgs, leadRow off) is one the teams surface admits; from elsewhere too", () => {

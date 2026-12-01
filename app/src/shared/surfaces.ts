@@ -502,7 +502,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "agent-chat",
     label: "Agents chat",
-    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop and Open in Code (spec 2026-11-29-agents-chat §4.7, §4.8)",
+    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on (spec 2026-11-29-agents-chat §4.7, §4.8)",
     // The runtime writes, never the page: agent.js appends rows to persona/agents/<id>/thread.jsonl and keeps each agent's
     // control files (state, lock, workdirs, cards, allow list) in <config home>/agenticos-agents/<id>/, outside the vault;
     // `new` writes one agent file in a host's agents folder and a seat in the Chief of Staff's TEAM.md; an approved
@@ -529,9 +529,13 @@ export const SURFACES: readonly Surface[] = [
       })),
       // Open in Code (D29), in a Code terminal: the agent's session there; its turns come into the chat when it closes.
       { script: "agent.js", args: argv("attach", AGENT) },
+      // The Chief of Staff off (D19, §4.8): the hero's Turn on, which removes persona/DISABLED. Its Set up… types `aos
+      // persona` into a Code terminal, which spawns nothing through the page.
+      { script: "cli/aos.js", args: /^persona on$/ },
     ],
     // Off until its live check on each host (spec §4.7): a Claude Code agent and a Codex agent each answer a message, have
-    // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns.
+    // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns; the
+    // Chief of Staff turned off and back on from the hero.
     verified: false,
   },
   {

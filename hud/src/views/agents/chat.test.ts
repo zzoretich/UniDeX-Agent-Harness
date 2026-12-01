@@ -612,3 +612,17 @@ test("an agent:<id> link to an agent seated only in a folded team opens that tea
   // "needs": the Needs you chip and the agent that has waited longest.
   assert.deepEqual(linkTarget(m, { node: "needs", pane: null }), { key: "assistant", open: [], filter: "needs" });
 });
+
+test("the tour's chapter finds its places: the composer (agents-chat), the log its cards land in (agents-cards); a chief pane shows the Chief of Staff", async () => {
+  const { ctx } = await harness("assistant");
+  const main = draw(ctx);
+  assert.equal(main.one("aos-ag-compose").attrs.get("data-tour"), "agents-chat");
+  assert.equal(main.one("aos-ag-log").attrs.get("data-tour"), "agents-cards");
+  // An agent with no chat yet still has both: an empty log and its composer.
+  const empty = draw({ ...ctx, rows: [], gates: [] });
+  assert.equal(empty.one("aos-ag-log").attrs.get("data-tour"), "agents-cards");
+  assert.equal(empty.one("aos-ag-compose").attrs.get("data-tour"), "agents-chat");
+  // A tour step's pane "chief" selects the Chief of Staff, whatever waits (its chat is home, D7).
+  const m = listModel(await input());
+  assert.deepEqual(linkTarget(m, { node: null, pane: "chief" }), { key: PERSONA_ID, open: [] });
+});

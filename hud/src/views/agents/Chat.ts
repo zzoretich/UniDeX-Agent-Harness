@@ -92,7 +92,8 @@ export function renderChat(host: HTMLElement, ctx: ChatCtx): void {
   const r = ctx.row;
   host.setAttr("aria-label", r.name);
   head(host, ctx);
-  const log = host.createDiv({ cls: "aos-ag-log", attr: { role: "log", "aria-label": `Chat with ${r.name}` } });
+  // The tour's cards step spotlights the log the cards land in (agents-chat §4.7).
+  const log = host.createDiv({ cls: "aos-ag-log", attr: { role: "log", "aria-label": `Chat with ${r.name}`, "data-tour": "agents-cards" } });
   if (ctx.more) {
     const b = log.createEl("button", { cls: "aos-ag-older", text: "Show older messages", attr: { type: "button" } });
     b.addEventListener("click", () => ctx.older());

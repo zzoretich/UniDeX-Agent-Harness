@@ -7,7 +7,7 @@
 // opens a fold (on an open one it steps in); ← folds an open one (on a seat it goes up to its team). The tab owns the
 // state and redraws on each ask. No runtime import of obsidian here, so the list is unit-tested in a fake DOM.
 import { ListModel, ListRow, PERSONA_ID, TeamGroup, needsYou } from "../../data/agentThreads";
-import { since } from "../teams/ui";
+import { errorLine, since } from "../teams/ui";
 
 export type ListFilter = "all" | "needs" | "working";
 export const FILTERS: readonly { id: ListFilter; label: string }[] = [
@@ -36,6 +36,11 @@ export interface AgentsCtx {
   toggle(fold: string): void;
   /** + New team, when the tab offers it. */
   newTeam?(): void;
+  /** + New agent (D18), when the tab offers it. */
+  newAgent?(): void;
+  /** The Chief of Staff off (D19): Turn on (`aos persona on`, its run busy or refused) and Set up… (`aos persona` in a Code
+   *  terminal), when the tab offers them. */
+  persona?: { busy: boolean; error: string | null; on(): void; setUp(): void };
 }
 
 /** A row's key in the list. */
@@ -74,8 +79,8 @@ function teamTarget(m: ListModel, id: string): LinkTarget {
 /**
  * The row a link asks for (WorkbenchView.open's node and pane): "agent:<id>" that agent, its team's folds opened when it
  * sits only in a folded team; "team:<id>" the team's lead (teamTarget); "needs" the Needs you chip and the agent that has
- * waited longest; a tour step's pane by kind; a link that names nothing (a gate in the status bar) the agent that has
- * waited longest on you (D17).
+ * waited longest; a tour step's pane by kind ("chief" the Chief of Staff, home); a link that names nothing (a gate in the
+ * status bar) the agent that has waited longest on you (D17).
  */
 export function linkTarget(m: ListModel, want: { node: string | null; pane: string | null }): LinkTarget {
   const oldest = needsYou(m)[0];
@@ -89,6 +94,7 @@ export function linkTarget(m: ListModel, want: { node: string | null; pane: stri
   }
   if (node?.startsWith("team:")) return teamTarget(m, node.slice("team:".length));
   if (node === "needs" || pane === "needs") return { key: oldest ? rowKey(m, oldest) : null, open: [], filter: "needs" };
+  if (pane === "chief") return { key: PERSONA_ID, open: [] };
   if (pane === "team") return m.teams[0] ? teamTarget(m, m.teams[0].team.id) : { key: PERSONA_ID, open: [] };
   if (pane === "agent") return { key: m.agents[0]?.id ?? null, open: [] };
   return { key: !node && !pane && oldest ? rowKey(m, oldest) : null, open: [] };
@@ -135,17 +141,30 @@ export function renderList(host: HTMLElement, ctx: AgentsCtx): void {
     }
     teams(tree, ctx, stops);
     if (m.plugins.length) fold(tree, ctx, { key: PLUGINS_FOLD, name: "Plugin agents", depth: 0, rows: m.plugins, keyOf: (r) => pluginKey(r.id), expandable: true }, stops);
-    if (ctx.newTeam) {
-      const acts = host.createDiv({ cls: "aos-ag-listacts" });
-      const b = acts.createEl("button", { cls: "aos-ag-btn", text: "+ New team", attr: { type: "button", title: "Make a team with a lead you pick" } });
-      b.addEventListener("click", () => ctx.newTeam?.());
-    }
   }
+  listActs(host, ctx);
 
   // One tab stop for the walk: the selected row (its first, when an agent is listed twice), else the hero.
   const stop = stops.find((s) => !s.fold && s.key === ctx.selected) ?? stops[0];
   for (const s of stops) s.el.setAttr("tabindex", s === stop ? "0" : "-1");
   host.onkeydown = (e: KeyboardEvent) => walk(e, stops, ctx);
+}
+
+/** The list's foot, under every chip: + New agent (D4, D18) and + New team, each when the tab offers it. */
+function listActs(host: HTMLElement, ctx: AgentsCtx): void {
+  if (!ctx.newAgent && !ctx.newTeam) return;
+  const acts = host.createDiv({ cls: "aos-ag-listacts" });
+  if (ctx.newAgent) {
+    const b = acts.createEl("button", {
+      cls: "aos-ag-btn aos-ag-newagentbtn", text: "+ New agent",
+      attr: { type: "button", title: "Make an agent: it asks for its job in its chat", "data-tour": "agents-new" },
+    });
+    b.addEventListener("click", () => ctx.newAgent?.());
+  }
+  if (ctx.newTeam) {
+    const b = acts.createEl("button", { cls: "aos-ag-btn", text: "+ New team", attr: { type: "button", title: "Make a team with a lead you pick" } });
+    b.addEventListener("click", () => ctx.newTeam?.());
+  }
 }
 
 /** The tree the rows and folds sit in. */
@@ -215,6 +234,29 @@ function hero(host: HTMLElement, ctx: AgentsCtx, stops: Stop[]): void {
   else if (h.last) body.createDiv({ cls: "aos-ag-last", text: h.last });
   card.addEventListener("click", () => ctx.select(PERSONA_ID));
   stops.push({ el: card, key: PERSONA_ID, level: 1, fold: false, open: false, expandable: false });
+  if (h.off && ctx.persona) offActs(host, h.setUp, ctx.persona);
+}
+
+/** Off (D19, §4.8), under the card and outside its own button: Turn on (`aos persona on`, which removes persona/DISABLED;
+ *  none when it was never set up, since there is nothing to turn on) and Set up… (the interview, `aos persona`, in a Code
+ *  terminal), and why Turn on was refused. */
+function offActs(host: HTMLElement, setUp: boolean, p: NonNullable<AgentsCtx["persona"]>): void {
+  const acts = host.createDiv({ cls: "aos-ag-heroacts", attr: { role: "group", "aria-label": "Chief of Staff is off" } });
+  const row = acts.createDiv({ cls: "aos-ag-heroactsrow" });
+  if (setUp) {
+    const on = row.createEl("button", {
+      cls: "aos-ag-btn aos-ag-primary aos-ag-personaon", text: p.busy ? "Turning on…" : "Turn on",
+      attr: { type: "button", title: "aos persona on: the Chief of Staff's chat, duties and briefing come back" },
+    });
+    on.disabled = p.busy;
+    on.addEventListener("click", () => { if (!p.busy) p.on(); });
+  }
+  const set = row.createEl("button", {
+    cls: "aos-ag-btn aos-ag-personasetup", text: "Set up…",
+    attr: { type: "button", title: "Opens aos persona in a Code terminal: its questions set the Chief of Staff's name, voice and duties" },
+  });
+  set.addEventListener("click", () => p.setUp());
+  errorLine(acts, p.error);
 }
 
 /** All · Needs you · Working (D17): Needs you counts every agent waiting on you, the hero included. */

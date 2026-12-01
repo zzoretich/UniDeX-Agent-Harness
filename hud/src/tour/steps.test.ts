@@ -70,22 +70,40 @@ test("anchors are stable attributes or classes, never positional", () => {
   }
 });
 
-test("a step's pane: a Spaces pane on Spaces, History on Code (remove-sessions D13), a pane by kind on Agent Workspace (D18), nothing else", () => {
+test("a step's pane: a Spaces pane on Spaces, History on Code (remove-sessions D13), a pane by kind on Agents (D18), nothing else", () => {
   const book = (tab: string, pane: string) => ({
     schema: 1, core: "c", actions: [],
     chapters: [{ id: "c", title: "C", summary: "s", steps: [{ id: "a", tab, pane, anchor: ".x", title: "T", body: "B", advance: "next", since: "2.0.0" }] }],
   });
   assert.deepEqual(validateBook(book("spaces", "history")), []);
   assert.deepEqual(validateBook(book("term", "history")), []);
-  for (const pane of ["needs", "team", "agent"]) assert.deepEqual(validateBook(book("agent-teams", pane)), [], pane);
-  for (const [tab, pane] of [["term", "overview"], ["pulse", "history"], ["spaces", "nowhere"], ["agent-teams", "history"], ["spaces", "team"]]) {
-    assert.match(validateBook(book(tab, pane)).join("\n"), /needs tab spaces and a Spaces pane, tab term and history, or tab agent-teams and needs, team or agent/, `${tab} ${pane}`);
+  for (const pane of ["needs", "team", "agent", "chief"]) assert.deepEqual(validateBook(book("agent-teams", pane)), [], pane);
+  for (const [tab, pane] of [["term", "overview"], ["pulse", "history"], ["spaces", "nowhere"], ["agent-teams", "history"], ["spaces", "team"], ["spaces", "chief"]]) {
+    assert.match(validateBook(book(tab, pane)).join("\n"), /needs tab spaces and a Spaces pane, tab term and history, or tab agent-teams and needs, team, agent or chief/, `${tab} ${pane}`);
   }
   // remove-sessions D13: a pane on chat is refused, as the tab itself is.
   assert.match(validateBook(book("chat", "history")).join("\n"), /unknown tab chat/);
   assert.equal(chapterForTab(BOOK, "chat"), null);
   assert.equal(chapterById(BOOK, "sessions"), null);
   assert.equal(chapterById(BOOK, "sessions-history"), null);
+});
+
+test("agents-chat §4.7: chapter agents replaces agent-workspace: list, hero, chat, cards, panel, new agent, each since 2.11.0", () => {
+  assert.equal(chapterById(BOOK, "agent-workspace"), null, "the console's chapter is gone with its panes (D16)");
+  const c = chapterById(BOOK, "agents");
+  assert.ok(c);
+  assert.equal(c.tab, "agent-teams");
+  assert.equal(chapterForTab(BOOK, "agent-teams")?.id, "agents");
+  assert.deepEqual(c.steps.map((s) => s.id), ["list", "hero", "chat", "cards", "panel", "new"]);
+  assert.deepEqual(c.steps.map((s) => s.anchor), ["agents-list", "agents-hero", "agents-chat", "agents-cards", "agents-panel", "agents-new"].map((a) => `[data-tour="${a}"]`));
+  for (const s of c.steps) {
+    assert.equal(s.since, "2.11.0", s.id);
+    assert.equal(s.tab, "agent-teams", s.id);
+  }
+  // The chat, its cards and its panel are the Chief of Staff's (home, D7), whatever was selected before the tour.
+  assert.deepEqual(c.steps.filter((s) => s.pane === "chief").map((s) => s.id), ["hero", "chat", "cards", "panel"]);
+  // No step anywhere names the retired console's anchors.
+  assert.deepEqual(BOOK.chapters.flatMap((ch) => ch.steps).filter((s) => s.anchor.includes("agent-workspace")).map((s) => s.anchor), []);
 });
 
 test("remove-sessions D13: code.history routes to Code with pane history and anchors on Code ▸ History", () => {

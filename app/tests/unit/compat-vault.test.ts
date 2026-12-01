@@ -64,7 +64,7 @@ test("a file the watcher reports gone is a delete; a file it reports back is a c
 
 test("a folder removed whole, reported only as the folder, deletes every file the vault knew under it", () => {
   // A busy FSEvents queue can coalesce `rm -rf running/` into the folder's path alone: the files under it must still
-  // leave, or a tab that waits on their delete (the Agent Workspace's NOW) shows a run that has ended.
+  // leave, or a tab that waits on their delete (an Agents side panel's NOW) shows a run that has ended.
   const v = watched({
     "persona/teams/example/running/example-a-builder.json": "{}",
     "persona/teams/example/running2/keep.json": "{}",

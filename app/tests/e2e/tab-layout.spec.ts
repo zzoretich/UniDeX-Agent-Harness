@@ -13,7 +13,7 @@ const box = async (win: Page, selector: string) => {
   return b;
 };
 
-test("after Code and Agent Workspace, the content area carries none of their classes", async () => {
+test("after Code and Agents, the content area carries none of their classes", async () => {
   const { win } = app();
   await openTab(win, "agent-teams");
   await openTab(win, "term");
@@ -21,7 +21,7 @@ test("after Code and Agent Workspace, the content area carries none of their cla
     await openTab(win, t);
     const cls = ((await C().getAttribute("class")) ?? "").split(/\s+/);
     expect(cls, t).toContain("aos-wb-content");
-    expect(cls.filter((c) => c.startsWith("aos-term") || c === "aos-at" || c.startsWith("aos-aw")), t).toEqual([]);
+    expect(cls.filter((c) => c.startsWith("aos-term") || c === "aos-at" || c.startsWith("aos-aw") || c.startsWith("aos-ag")), t).toEqual([]);
   }
 });
 
@@ -53,14 +53,17 @@ test("after a visit to Code, the tabs keep their layout: lists beside their read
   expect(xs.length).toBeGreaterThan(2);
   expect(new Set(xs).size).toBe(1);
 
-  // Agent Workspace (agent-workspace D4): the header above, the tree on the left, the selected node's pane beside it.
+  // Agents (agents-chat D3): the list on the left, the chat beside it, the side panel on the right, all on one row with
+  // no header above.
   await openTab(win, "agent-teams");
-  const head = await box(win, ".aos-aw-head");
-  const tree = await box(win, ".aos-aw-side");
-  const node = await box(win, ".aos-aw-pane");
-  expect(head.y + head.height).toBeLessThanOrEqual(tree.y + 1);
-  expect(tree.x + tree.width).toBeLessThanOrEqual(node.x + 1);
-  expect(Math.abs(tree.y - node.y)).toBeLessThan(2);
+  const list = await box(win, ".aos-ag-list");
+  const chat = await box(win, ".aos-ag-main");
+  const aside = await box(win, ".aos-ag-panel");
+  expect(list.x + list.width).toBeLessThanOrEqual(chat.x + 1);
+  expect(chat.x + chat.width).toBeLessThanOrEqual(aside.x + 1);
+  expect(Math.abs(list.y - chat.y)).toBeLessThan(2);
+  expect(Math.abs(chat.y - aside.y)).toBeLessThan(2);
+  expect(await C().locator(".aos-aw-head, .aos-ag-mainhead").count()).toBe(0);
 });
 
 test("after a visit to Code, Spaces keeps its three panes side by side, and below 1100 px folds the right pane under the dossier (spaces-redesign D3)", async () => {

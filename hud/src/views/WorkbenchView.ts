@@ -99,9 +99,10 @@ export interface WorkbenchTarget {
   /** A workspace name: Spaces selects it; Code scopes its list to it. */
   workspace?: string | null;
   /** Spaces: the pane to show for the workspace (statusline.ts SPACES_PANES); Code: "history" shows Code ▸ History
-   *  (remove-sessions D3; the tour routes there); Agents: a pane by kind (workspace.ts WORKSPACE_PANES): "needs" shows the
-   *  Needs you chip, "team" the first team's lead, "agent" the first agent. */
-  pane?: SpacesPane | WorkspacePane | null;
+   *  (remove-sessions D3; the tour routes there); Agents: a pane by kind (workspace.ts WORKSPACE_PANES, and "chief"):
+   *  "needs" shows the Needs you chip, "team" the first team's lead, "agent" the first agent, "chief" the Chief of Staff
+   *  (home, D7; the tour's chat, cards and panel steps). */
+  pane?: SpacesPane | WorkspacePane | "chief" | null;
   /** A thread id: Spaces shows it in the workspace's history (Code ignores it, remove-sessions D4). */
   thread?: string | null;
   /** Brain only (brain-hub D15): the mode to show, Review's queue, a memory path to show in Library. */

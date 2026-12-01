@@ -83,7 +83,7 @@ export function renderComposer(host: HTMLElement, ctx: ComposerCtx): void {
   const st = composerState(ctx);
   const key = `send:${ctx.id}`;
   const busy = ctx.busy(key);
-  const form = host.createEl("form", { cls: `aos-ag-compose${st.why ? " is-off" : ""}` });
+  const form = host.createEl("form", { cls: `aos-ag-compose${st.why ? " is-off" : ""}`, attr: { "data-tour": "agents-chat" } });
   if (st.why) form.createDiv({ cls: "aos-ag-composewhy", text: st.why, attr: { role: "status" } });
   else if (st.note) form.createDiv({ cls: "aos-ag-composenote", text: st.note, attr: { role: "status" } });
   const line = form.createDiv({ cls: "aos-ag-composerow" });

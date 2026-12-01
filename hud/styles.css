@@ -5395,24 +5395,25 @@ button.aos-aw-danger:not(.clickable-icon):hover:not(:disabled) { background: var
 .aos-aw-runsmore { font-size: 11.5px; }
 
 /* + New team (agent-workspace D14): a name with its id under it, a lead and a parent picker, why Create is off. */
-.modal.mod-aw-newteam { width: min(460px, calc(100vw - 32px)); }
-.aos-aw-newteam { color: var(--udx-text); font-family: var(--udx-sans); font-size: 13px; line-height: 1.45; }
-.aos-aw-newtitle { margin: 0; font-size: 15px; font-weight: 650; }
-.aos-aw-newsub { margin: 4px 0 0; color: var(--udx-text-2); font-size: 12.5px; }
-.aos-aw-newfield { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
-.aos-aw-newlabel { color: var(--udx-text-3); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
-.aos-aw-newteam input.aos-aw-newname {
+.modal.mod-aw-newteam, .modal.mod-ag-newagent { width: min(460px, calc(100vw - 32px)); }
+.aos-aw-newteam, .aos-ag-newagent { color: var(--udx-text); font-family: var(--udx-sans); font-size: 13px; line-height: 1.45; }
+/* + New team's dialog, and + New agent's (agents-chat D18), which shares its look. */
+.aos-aw-newtitle, .aos-ag-newtitle { margin: 0; font-size: 15px; font-weight: 650; }
+.aos-aw-newsub, .aos-ag-newsub { margin: 4px 0 0; color: var(--udx-text-2); font-size: 12.5px; }
+.aos-aw-newfield, .aos-ag-newfield { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
+.aos-aw-newlabel, .aos-ag-newlabel { color: var(--udx-text-3); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.aos-aw-newteam input.aos-aw-newname, .aos-ag-newagent input.aos-ag-newname {
   height: 30px; padding: 0 8px; box-sizing: border-box; border: 1px solid var(--udx-line-2); border-radius: 6px; background: var(--udx-field);
   box-shadow: none; color: var(--udx-text); font-family: var(--udx-sans); font-size: 13px;
 }
-.aos-aw-newteam input.aos-aw-newname:focus { border-color: var(--udx-focus); }
-.aos-aw-newteam input.aos-aw-newname[aria-invalid="true"] { border-color: var(--udx-danger-dot); }
-.aos-aw-newid { margin-top: 4px; color: var(--udx-text-3); font-family: var(--udx-mono); font-size: 11px; }
-.aos-aw-newteam select { font-size: 12px; }
-.aos-aw-newwhy { min-height: 1.45em; margin-top: 12px; color: var(--udx-text-2); font-size: 12px; }
-.aos-aw-newerror { margin-top: 6px; color: var(--udx-danger); font-size: 12px; }
-.aos-aw-newerror:empty { display: none; }
-.aos-aw-newacts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
+.aos-aw-newteam input.aos-aw-newname:focus, .aos-ag-newagent input.aos-ag-newname:focus { border-color: var(--udx-focus); }
+.aos-aw-newteam input.aos-aw-newname[aria-invalid="true"], .aos-ag-newagent input.aos-ag-newname[aria-invalid="true"] { border-color: var(--udx-danger-dot); }
+.aos-aw-newid, .aos-ag-newid { margin-top: 4px; color: var(--udx-text-3); font-family: var(--udx-mono); font-size: 11px; }
+.aos-aw-newteam select, .aos-ag-newagent select { font-size: 12px; }
+.aos-aw-newwhy, .aos-ag-newwhy { min-height: 1.45em; margin-top: 12px; color: var(--udx-text-2); font-size: 12px; }
+.aos-aw-newerror, .aos-ag-newerror { margin-top: 6px; color: var(--udx-danger); font-size: 12px; }
+.aos-aw-newerror:empty, .aos-ag-newerror:empty { display: none; }
+.aos-aw-newacts, .aos-ag-newacts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
 
 /* ── Agents (spec 2026-11-29-agents-chat D3-D5, D17): the list on the left (the Chief of Staff's hero card on top, the
    chips, then the rows) and the selected agent's chat beside it. An avatar is the agent's colour, the Chief of Staff's
@@ -5462,6 +5463,11 @@ button.aos-aw-danger:not(.clickable-icon):hover:not(:disabled) { background: var
 .aos-ag-hero.is-off .aos-ag-about { color: var(--udx-text-3); }
 .aos-ag-needs { color: var(--udx-gate); font-size: 12px; font-weight: 550; }
 .aos-ag-hero .aos-ag-last { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+/* Off (D19): Turn on and Set up… sit under the card, outside its own button, as the card's foot. */
+.aos-ag-heroacts { flex: none; margin: -10px 0 10px; padding: 8px 12px 10px 58px; border: 1px solid var(--udx-line); border-top: 0; border-radius: 0 0 10px 10px; background: var(--udx-bg); }
+.aos-ag-heroactsrow { display: flex; flex-wrap: wrap; gap: 6px; }
+.aos-ag-hero.is-off:has(+ .aos-ag-heroacts) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.aos-ag-heroacts .aos-at-error { margin-top: 6px; }
 
 /* All · Needs you · Working (D17). */
 .aos-ag-chips { flex: none; display: flex; flex-wrap: wrap; gap: 4px; margin: 0 2px 6px; }
@@ -5513,6 +5519,10 @@ button.aos-ag-btn:not(.clickable-icon) {
 }
 button.aos-ag-btn:not(.clickable-icon):hover:not(:disabled) { background: var(--udx-raised); }
 button.aos-ag-btn:not(.clickable-icon):disabled { color: var(--udx-text-3); cursor: default; }
+/* A dialog's or the hero's one primary action (New agent's Create, Turn on). */
+button.aos-ag-btn.aos-ag-primary:not(.clickable-icon) { border-color: var(--udx-inv); background: var(--udx-inv); color: var(--udx-inv-text); font-weight: 600; }
+button.aos-ag-btn.aos-ag-primary:not(.clickable-icon):hover:not(:disabled) { background: var(--udx-inv-hover); }
+button.aos-ag-btn.aos-ag-primary:not(.clickable-icon):disabled { opacity: 0.5; color: var(--udx-inv-text); }
 
 /* The chat (§4.7): its head, the thread's rows in a column that scrolls, the working line, the composer at its foot.
    Thread text is shown as written (white space kept); a reply the Markdown renderer draws keeps its own layout. */

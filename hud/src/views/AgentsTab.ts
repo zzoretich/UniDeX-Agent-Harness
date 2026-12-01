@@ -5,13 +5,16 @@ import type AgenticOSPlugin from "../../main";
 import type { RevealTarget, WorkbenchView } from "./WorkbenchView";
 import { ConfirmModal } from "../ui/ConfirmModal";
 import { NewTeamModal } from "../ui/NewTeamModal";
+import { NewAgentModal } from "../ui/NewAgentModal";
 import { PERSONA_IDENTITY_PATH, readAgenticosJson, sessionHosts, SessionHost, claudeConfigDir as envClaudeConfigDir } from "../data/aosConfig";
 import { AgentsCache, AGENTS_PATH, emptyAgents, readAgents, agentsStale } from "../data/agents";
 import type { AgentRow } from "../data/agents";
-import { AOS_CLI, failureText } from "../data/aosRun";
+import { AOS_CLI, failureText, runAos } from "../data/aosRun";
 import { Team, TEAMS_DIR, readTeams, diskAdapter, touchesTeams, teamCommand, envPrefix } from "../data/teams";
 import { TeamRunner, teamRunner, teamFailure, presetsOf, Presets, ListJson, LIST_ARGS as TEAM_LIST_ARGS } from "../data/teamWriter";
-import { AgentRunner, agentRunner, agentFailure, LIST_ARGS as AGENT_LIST_ARGS } from "../data/agentWriter";
+import {
+  AgentRunner, agentRunner, agentFailure, sendArgs, personaOnFailure, LIST_ARGS as AGENT_LIST_ARGS, NEW_AGENT_HELLO, PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND,
+} from "../data/agentWriter";
 import { AgentLive, ListModel, ListRow, PERSONA_ID, PersonaState, gatesFor, listModel, parseLive, readPersona } from "../data/agentThreads";
 import { PanelData, readPanel, vaultFolders, walkable } from "../data/agentPanel";
 import { agentsBadge } from "../data/badges";
@@ -39,6 +42,10 @@ const SYNC_EVERY_MS = 60_000;
 const TAB = "agent-teams";
 /** The busy and error key of + New team's `aos team new`. */
 const NEW_KEY = "new";
+/** The busy and error key of + New agent's `aos agent new`. */
+const NEW_AGENT_KEY = "new-agent";
+/** The busy and error key of the hero's Turn on (`aos persona on`). */
+const PERSONA_ON_KEY = "persona-on";
 /** The Chief of Staff's kill switch (D19): the hero reads it. */
 const PERSONA_DISABLED = "persona/DISABLED";
 /** How near its end the chat counts as read to the end, where a new row keeps it there. */
@@ -62,7 +69,9 @@ const touchesPanel = (p: string): boolean => p === TODO_PATH || p === ROUTINES_S
  * and the persona's files itself; every chat's tail comes from WorkbenchView's one ChatTails, which the view reads when a
  * chat file changes and this tab only listens to (a hidden tab draws nothing). It asks `aos agent list --json` who is
  * running and writes only through the runtime (`aos agent`, `aos team`), whose file events re-render it; a periodic
- * `aos team list` sweeps team runs whose dispatcher died. The rail keeps the id "agent-teams" (D2), and its badge counts
+ * `aos team list` sweeps team runs whose dispatcher died. + New agent (ui/NewAgentModal.ts, D18) runs `aos agent new` and
+ * then sends the new agent its first message; with the Chief of Staff off, the hero's Turn on runs `aos persona on` and
+ * Set up… opens `aos persona` in a Code terminal (D19). The rail keeps the id "agent-teams" (D2), and its badge counts
  * pending gates plus open cards (D17); WorkbenchView keeps it current, and so does each read here.
  */
 export class AgentsTab {
@@ -129,6 +138,9 @@ export class AgentsTab {
   private folders: { root: string; at: number; list: string[] } | null = null;
   /** The model the last render drew, for the links a card or a gate follows. */
   private model: ListModel | null = null;
+  /** Agents New agent made that agents.json does not list yet: the background `aos agents sync` lists them, and until it
+   *  does their row is not called gone ("no agent"), so the chat and its composer stay on. */
+  private made = new Set<string>();
   /** The Markdown renderer's lifetime for agents' replies. */
   private md = new Component();
 
@@ -197,6 +209,9 @@ export class AgentsTab {
   }
 
   async refresh(): Promise<void> {
+    // A hidden tab reads nothing (a sweep or a sync that ends after another tab is shown asks for a read): setTab reads it
+    // when it is shown again, and WorkbenchView keeps the rail's count meanwhile.
+    if (!this.wb.isTabActive(TAB)) return;
     // Reads overlap (mount, file events, actions, the clock): only the newest one's result is applied.
     const gen = ++this.readGen;
     const seq = this.wb.nextAgentsRead();
@@ -282,13 +297,22 @@ export class AgentsTab {
     this.liveBusy = true;
     this.liveAt = Date.now();
     const seq = ++this.liveStarts;
+    // An answer that changes nothing shown (the same live state, the same note) draws nothing: a thread write is one read
+    // and one redraw, not a second redraw when the list answers.
+    const was = this.liveKey();
     try {
       const r = await this.agentCli().json<unknown>(AGENT_LIST_ARGS);
       if (r.json) { this.live = parseLive(r.json); this.liveSeen = Math.max(this.liveSeen, seq); this.liveNote = null; }
       else this.liveNote = /Cannot find module/.test(r.stderr) ? "This vault's runtime has no aos agent yet: run aos upgrade" : `aos agent list failed: ${failureText(r)}`;
     } finally { this.liveBusy = false; }
     if (this.liveAgain) { this.liveAgain = false; this.wantLive(); }
-    this.render();
+    if (this.liveKey() !== was || this.panelUi.workdirHold.size) this.render();
+  }
+
+  /** What `aos agent list --json` last said that the tab draws, as one string: its rows less their last row (which moves
+   *  with every write, and the chat draws from the thread itself) and its note. */
+  private liveKey(): string {
+    return JSON.stringify([this.live ? [...this.live.values()].map(({ last: _last, ...shown }) => shown) : null, this.liveNote]);
   }
 
   /** `aos team <args>` (after `confirm`, when given): its verdict under `key`, then a full read. True on success. */
@@ -311,7 +335,7 @@ export class AgentsTab {
   /** `aos agent <args>` (a message, a card's answer, stop): its verdict under `key`; `onDone` hears it before the redraw.
    *  Then the chats are read (one stat each): the vault event may lag the CLI's exit, or never come for a vault outside
    *  the open one. True on success. */
-  private async agentAct(key: string, args: string[], o: { timeoutMs?: number; onDone?: (ok: boolean) => void } = {}): Promise<boolean> {
+  private async agentAct(key: string, args: string[], o: { timeoutMs?: number; onDone?: (ok: boolean) => void; verb?: string } = {}): Promise<boolean> {
     if (this.busyKeys.has(key)) return false;
     this.busyKeys.add(key);
     this.errors.delete(key);
@@ -320,7 +344,7 @@ export class AgentsTab {
     try {
       const r = await this.agentCli().run(args, { timeoutMs: o.timeoutMs });
       ok = r.code === 0;
-      if (!ok) this.errors.set(key, agentFailure(r));
+      if (!ok) this.errors.set(key, agentFailure(r, o.verb));
       else if (args[0] !== "send") { const line = r.stdout.trim().split("\n")[0]; if (line) new Notice(line); }
     } finally { this.busyKeys.delete(key); }
     o.onDone?.(ok);
@@ -387,14 +411,63 @@ export class AgentsTab {
     return { ...data, memory: { path: mem, exists: hostFs.existsSync(path.join(this.plugin.vaultRoot(), mem)) } };
   }
 
-  /** + New team (agent-workspace D14), one `aos team new` through act: the new team shows open under its name. */
+  /** + New team (agent-workspace D14), one `aos team new` through act: the new team shows open under its name (and every
+   *  team above it), its lead's chat and panel selected, as a team: link shows a team (D16). */
   private newTeam(): void {
     new NewTeamModal(this.plugin.app, {
       agents: this.agents.agents, teams: this.teams, hosts: this.hosts, scanned: this.agents.scannedAt !== null,
       // newTeamArgs: ["new", <id>, …]
-      onCreate: async (args) => { const ok = await this.act(NEW_KEY, args); if (ok) { this.open.add(teamFold(args[1])); this.render(); } return ok; },
+      onCreate: async (args) => {
+        const ok = await this.act(NEW_KEY, args);
+        if (ok) {
+          this.open.add(teamFold(args[1]));
+          const t = this.model ? linkTarget(this.model, { node: `team:${args[1]}`, pane: null }) : null;
+          for (const f of t?.open ?? []) this.open.add(f);
+          if (t?.key) this.select(t.key); else this.render();
+        }
+        return ok;
+      },
       failure: () => this.errors.get(NEW_KEY) ?? null,
     }).open();
+  }
+
+  /** + New agent (D18, §4.8): one `aos agent new` through agentAct. `new` starts no turn, so once it has made the agent
+   *  its first message is sent (the agent's stub answers it by asking for its job), its chat is selected, and a
+   *  background `aos agents sync` lists it. */
+  private newAgent(): void {
+    const taken = new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? [])]);
+    new NewAgentModal(this.plugin.app, {
+      hosts: this.hosts, taken,
+      onCreate: async (args, id) => {
+        const ok = await this.agentAct(NEW_AGENT_KEY, args, { verb: "new" });
+        if (ok) void this.afterNew(id);
+        return ok;
+      },
+      failure: () => this.errors.get(NEW_AGENT_KEY) ?? null,
+    }).open();
+  }
+
+  /** After New agent made `id`: its first message, then its chat shown, the agents list synced in the background. */
+  private async afterNew(id: string): Promise<void> {
+    this.made.add(id);
+    this.syncAgents();
+    let args: string[];
+    try { args = sendArgs(id, NEW_AGENT_HELLO); } catch { return; }
+    await this.agentAct(`send:${id}`, args);
+    this.select(id);
+  }
+
+  /** The hero's Turn on (D19): `aos persona on`, its verdict under PERSONA_ON_KEY, then a full read. */
+  private async personaOn(): Promise<void> {
+    if (this.busyKeys.has(PERSONA_ON_KEY)) return;
+    this.busyKeys.add(PERSONA_ON_KEY);
+    this.errors.delete(PERSONA_ON_KEY);
+    this.render();
+    try {
+      const r = await runAos([...PERSONA_ON_ARGS], this.runEnv());
+      if (r.code === 0) { const line = r.stdout.trim().split("\n")[0]; if (line) new Notice(line); } else this.errors.set(PERSONA_ON_KEY, personaOnFailure(r));
+    } finally { this.busyKeys.delete(PERSONA_ON_KEY); }
+    await this.refresh();   // the vault event may lag the CLI's exit
   }
 
   // ── selection ──
@@ -410,6 +483,13 @@ export class AgentsTab {
       if (t.key && t.key !== this.selected) { this.selected = t.key; this.focus = null; }
     }
     if (!findRow(m, this.selected)) { this.selected = PERSONA_ID; this.focus = null; }
+  }
+
+  /** An agent New agent just made is not gone while agents.json does not list it yet; once it does, it is forgotten. */
+  private unmade(m: ListModel): void {
+    if (!this.made.size) return;
+    for (const id of [...this.made]) if (this.agents.agents.some((a) => a.id === id)) this.made.delete(id);
+    for (const r of [...m.agents, ...m.teams.flatMap((t) => t.rows)]) if (r.noAgent && this.made.has(r.id)) r.noAgent = false;
   }
 
   /** Opens another agent's chat (an Asked pill, D8), its folds opened, at a handoff's ref read back to if it must be. */
@@ -455,6 +535,12 @@ export class AgentsTab {
       setFilter: (f) => { if (f !== this.filter) { this.filter = f; this.render(); } },
       toggle: (k) => { if (this.open.has(k)) this.open.delete(k); else this.open.add(k); this.render(); },
       newTeam: () => this.newTeam(),
+      newAgent: () => this.newAgent(),
+      persona: {
+        busy: this.busyKeys.has(PERSONA_ON_KEY), error: this.errors.get(PERSONA_ON_KEY) ?? null,
+        on: () => void this.personaOn(),
+        setUp: () => this.term(PERSONA_SETUP_COMMAND),
+      },
     };
   }
 
@@ -553,6 +639,7 @@ export class AgentsTab {
     this.notes(root);
     if (!this.loaded) return;
     const m = listModel({ agents: this.agents, teams: this.teams, threads: this.wb.agentChats.all(), live: this.live, persona: this.persona });
+    this.unmade(m);
     this.settle(m);
     this.model = m;
 
