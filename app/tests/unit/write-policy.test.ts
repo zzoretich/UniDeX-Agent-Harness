@@ -13,6 +13,7 @@ import { copyArgs } from "../../../hud/src/data/mcpServers";
 import { addArgs, hostArgs, type AddSpec } from "../../../hud/src/data/mcpManage";
 import { importArgs, IMPORT_KINDS, migrateImportArgs } from "../../../hud/src/data/importModel";
 import { migrateArgs } from "../../../hud/src/data/goLocal";
+import { LIST_ARGS, agentIdFrom, attachArgs, decideArgs, newAgentArgs, sendArgs, setWorkdirsArgs, stopArgs } from "../../../hud/src/data/agentWriter";
 
 const VAULT = "/vaults/demo";
 const v = (rel: string) => `${VAULT}/${rel}`;
@@ -1088,4 +1089,22 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
   const s = SURFACES.find((x) => x.id === "agent-chat");
   assert.equal(s?.verified, false, "off by default until its live check on each host");
   assert.equal(parseSurfaces(undefined).ids.includes("agent-chat"), false);
+});
+
+test("every argv the Agents tab builds (hud/src/data/agentWriter.ts) is one the agent-chat surface admits (agents-chat §4.7)", () => {
+  const p = new WritePolicy(VAULT, ["agent-chat"]);
+  const none = new WritePolicy(VAULT, []);
+  const agent = (a: readonly string[]): string[] => [`${S}/agent.js`, ...a];
+  const LF = String.fromCharCode(10);
+  const built: string[][] = [
+    sendArgs("assistant", `Two lines:${LF}- one${LF}- two`), sendArgs("persona", "--not a flag"), sendArgs("assistant", ` ${"x".repeat(8000)} `),
+    decideArgs("assistant", "c_mi3k0a1b2c", "allow"), decideArgs("persona", "c_mi3k0a1b2c", "deny"),
+    decideArgs("assistant", "c_mi3k0a1b2c", "always", { rule: "Bash(git status --short)" }), decideArgs("assistant", "c_mi3k0a1b2c", "always", { rule: "mcp__mail__search" }),
+    decideArgs("assistant", "c_mi3k0a1b2c", "allow", { expect: "0f".repeat(32) }),
+    setWorkdirsArgs("assistant", ["persona/assistant"]), setWorkdirsArgs("assistant", [" notes/reading list ", "persona/assistant/drafts/"]), setWorkdirsArgs("assistant", []),
+    stopArgs("assistant"), attachArgs("assistant"),
+    newAgentArgs(agentIdFrom("Penny Lane") ?? "", "Penny Lane"), newAgentArgs(agentIdFrom("Penny") ?? "", "  Penny ", "codex"), newAgentArgs("penny", "Penny", "claude"),
+  ];
+  for (const a of built) assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
+  assert.equal(none.canSpawn(NODE, agent(LIST_ARGS)), true, "the list is a background read");
 });

@@ -1,0 +1,7 @@
+{"schema":1,"id":"r_r1","ts":"2026-11-27T10:00:06.000Z","kind":"asked","from":"agent:persona","ref":"h_p1","text":"A short brief on this week's releases","via":"turn"}
+{"schema":1,"id":"r_r2","ts":"2026-11-27T10:00:07.000Z","kind":"run","from":"researcher","phase":"start","run":"run_r1","host":"codex","model":"gpt-5.5","session":"s_r1","input":"r_r1","ref":"h_p1"}
+{"schema":1,"id":"c_ab12cd34ef","ts":"2026-11-27T10:00:30.000Z","kind":"card","from":"researcher","type":"approval","card":"c_ab12cd34ef","run":"run_r1","title":"researcher wants to use WebFetch","body":"WebFetch https://example.com/releases","tool":"WebFetch","rule":"WebFetch","actions":["allow","always","deny"],"expiresAt":"2026-11-27T10:30:30.000Z"}
+{"schema":1,"id":"r_r4","ts":"2026-11-27T10:00:40.000Z","kind":"decision","from":"user","card":"c_ab12cd34ef","choice":"allow","by":"user","run":"run_r1","tool":"WebFetch"}
+{"schema":1,"id":"r_r5","ts":"2026-11-27T10:01:29.000Z","kind":"text","from":"researcher","text":"Three releases this week; the brief is in notes."}
+{"schema":1,"id":"r_r6","ts":"2026-11-27T10:01:30.000Z","kind":"run","from":"researcher","phase":"end","run":"run_r1","host":"codex","model":"gpt-5.5","session":"s_r1","usd":0.02,"status":"ok","error":null,"ms":83000}
+{"schema":1,"id":"r_r7","ts":"2026-11-27T12:00:00.000Z","kind":"text","from":"resea

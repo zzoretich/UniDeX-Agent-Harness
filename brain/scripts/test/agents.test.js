@@ -228,6 +228,27 @@ test('plugin agents are listed with namespaced invocations, never mirrored', () 
   assert.equal(fs.existsSync(codexFile(w, 'planner')), false);
 });
 
+test('agents.json rows carry color: the agent file\'s, one lowercase word, else null (agents-chat D5)', () => {
+  const w = world();
+  put(claudeFile(w, 'assistant'), md('assistant', 'Helps', 'x', 'color: Green\n'));
+  put(codexFile(w, 'researcher'), toml('researcher', 'Reads'));
+  put(codexFile(w, 'scout'), toml('scout', 'Scouts', 'x', 'color = "orange"\n'));
+  put(claudeFile(w, 'odd'), md('odd', 'Odd', 'x', 'color: "<b>red</b>"\n'));
+  const plug = path.join(w.base, 'cp', 'kit', '1.0.0');
+  put(path.join(plug, 'agents', 'planner.md'), md('planner', 'Plans', 'x', 'color: cyan\n'));
+  put(w.r.claudePlugins, JSON.stringify({ plugins: { 'kit@m': [{ installPath: plug }] } }));
+  put(w.r.codexConfig, '[agents.docs_researcher]\ndescription = "Mine"\n');
+  const { cache } = run(w);
+  assert.deepEqual(['assistant', 'researcher', 'scout', 'odd', 'kit:planner', 'docs_researcher'].map((id) => row(cache, id).color), ['green', null, 'orange', null, 'cyan', null]);
+  // the mirror the sync wrote leaves color out (Codex has no such key), and the row still carries the source's
+  assert.doesNotMatch(fs.readFileSync(codexFile(w, 'assistant'), 'utf8'), /^color/m);
+  assert.equal(row(S.readCache(S.cacheFile(w.vault)), 'assistant').color, 'green');
+  // an edited orphan copy is the user's own now: its own color
+  fs.rmSync(claudeFile(w, 'assistant'));
+  fs.writeFileSync(codexFile(w, 'assistant'), `${fs.readFileSync(codexFile(w, 'assistant'), 'utf8')}color = "blue"\n`);
+  assert.equal(row(run(w).cache, 'assistant').color, 'blue');
+});
+
 test('one host, or sharing off: nothing written, rows pending with the reason', () => {
   const w = world();
   put(claudeFile(w, 'a'), md('a', 'A'));

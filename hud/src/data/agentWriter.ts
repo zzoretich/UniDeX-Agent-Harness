@@ -1,0 +1,140 @@
+// agentWriter.ts — what the Agents tab runs (spec 2026-11-29-agents-chat §4.2, §4.7, §4.8): `aos agent`, the vendored
+// brain/scripts/agent.js, through runAos with its `cli` override, behind the agent-chat write surface
+// (app/src/shared/surfaces.ts), which admits each verb in one form and one order. The tab never writes a thread or a
+// control file itself: the runtime appends the rows, and the file event re-renders. Pure argument builders, each throwing
+// on a value the surface would refuse (so what the runtime refuses is a real refusal, never a line the app would not
+// run; the runtime checks every value again), plus one runner, so tests drive the real agent.js against a fixture vault.
+import * as path from "path";
+import { runAos, runAosJson } from "./aosRun";
+import type { AosRunOptions, AosResult, AosJsonResult, SpawnFn } from "./aosRun";
+import type { AgentHost } from "./agents";
+import { AGENT_ID_RE, CHOICES, type Choice } from "./agentThreads";
+import { shq } from "./teams";
+
+/** The vendored agent CLI, relative to the vault (`aos upgrade` copies brain/scripts). */
+export const AGENT_CLI = "brain/scripts/agent.js";
+
+export interface AgentRunner {
+  run(args: string[]): Promise<AosResult>;
+  json<T>(args: string[]): Promise<AosJsonResult<T>>;
+}
+
+/** Runs agent.js in the vault (or `o.cli`, for tests) with AOS_VAULT and AOS_CONFIG pinned, as runAos does. */
+export function agentRunner(o: AosRunOptions, spawnFn?: SpawnFn): AgentRunner {
+  const opts = { ...o, cli: o.cli ?? path.join(o.vault, AGENT_CLI) };
+  return { run: (args) => runAos(args, opts, spawnFn), json: <T>(args: string[]) => runAosJson<T>(args, opts, spawnFn) };
+}
+
+// ── the surface's argument kinds (surfaces.ts AGENT, MSG, CARD, RULE, HEX64, NAME, WORKDIR) ──
+
+/** A message: one argument after `--`, at most this many characters. */
+export const MSG_MAX = 8000;
+/** A card id as lib/agent-approve.js mints one (`c_` and lowercase base 36). */
+export const CARD_ID_RE = /^c_[0-9a-z]{6,32}$/;
+/** The rule an Always card shows (agent-approve.js RULE_RE), on one line. */
+export const RULE_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,199}(?:\([^\0\n\r\u2028\u2029]*\))?$/;
+/** The lowercase hex SHA-256 of the text an instructions or routine card rendered, which its Allow names. */
+export const HEX64_RE = /^[0-9a-f]{64}$/;
+/** A New agent's name: one line of 1 to 60 characters, no control or line separator, no space or dash first. */
+export const NAME_RE = /^[^\s\-\0-\x1f\x7f-\x9f\u2028\u2029][^\0-\x1f\x7f-\x9f\u2028\u2029]{0,59}$/;
+/** A working folder: vault-relative, no "." or ".." segment, not led by "/", "~" or "-", no comma, NUL or line break, not
+ *  led or ended by white space. */
+const WORKDIR = String.raw`(?![~\s-])(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+(?:/(?!\.\.?(?:[/,]|$))[^/,\0\n\r\u2028\u2029]+)*(?<!\s)`;
+export const WORKDIR_RE = new RegExp(`^(?:${WORKDIR})$`);
+
+/** Ids `aos agent new` never makes (lib/agent-run.js RESERVED_IDS): the Chief of Staff's, the names the vault reads as
+ *  instructions under persona/agents/, and the runtime's folders under persona/. */
+export const RESERVED_IDS: readonly string[] = ["persona", "duties", "routines", "skills", "identity.md", "playbook.md", "teams", "agents", "groups"];
+/** Each host's built-in agents (lib/agent-translate.js RESERVED), which `new` refuses too. */
+export const BUILT_IN_NAMES: readonly string[] = [
+  "general-purpose", "explore", "plan", "statusline-setup", "claude-code-guide", "output-style-setup", // Claude Code
+  "default", "worker", "explorer", // Codex
+];
+
+function arg(re: RegExp, v: unknown, what: string): string {
+  if (typeof v !== "string" || !re.test(v)) throw new Error(`Not ${what} the Agents tab can pass to aos agent: ${JSON.stringify(String(v ?? "").slice(0, 60))}`);
+  return v;
+}
+const agentArg = (id: string): string => arg(AGENT_ID_RE, id, "an agent id");
+
+/** lib/skill-translate.js codexName: lowercase letters, digits and hyphens, at most 64 ("" when nothing is left). */
+function codexName(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "").slice(0, 64).replace(/-+$/, "");
+}
+/** An id `new` takes (lib/agent-manage.js newAgent): both hosts load an agent by its name, so lowercase letters, digits
+ *  and hyphens; never reserved or a host's built-in agent's. */
+const newIdOk = (id: string): boolean =>
+  AGENT_ID_RE.test(id) && codexName(id) === id && !RESERVED_IDS.includes(id) && !BUILT_IN_NAMES.includes(id);
+
+// ── the verbs ──
+
+/** `list --json`: the live state of every chat (agentThreads parseLive); a background read, whatever surface is on. */
+export const LIST_ARGS = ["list", "--json"];
+
+/** A message from the user: the box's surrounding white space dropped, one argument after `--`, never --from or --ref. */
+export function sendArgs(id: string, text: string): string[] {
+  const t = String(text ?? "").trim();
+  if (!t) throw new Error("Nothing to send");
+  if (t.length > MSG_MAX) throw new Error(`A message is at most ${MSG_MAX} characters`);
+  return ["send", agentArg(id), "--", t];
+}
+
+/**
+ * A card's answer: allow or deny; always with the rule the card showed (`rule`); an instructions or routine card's
+ * allow with the SHA-256 of the text the card rendered (`expect`, computed by the view).
+ */
+export function decideArgs(id: string, card: string, choice: Choice, o: { rule?: string | null; expect?: string | null } = {}): string[] {
+  const head = ["decide", agentArg(id), arg(CARD_ID_RE, card, "a card id")];
+  if (!(CHOICES as readonly string[]).includes(choice)) throw new Error(`A card is answered allow, always or deny, not ${String(choice)}`);
+  if (choice === "always") {
+    if (o.expect != null) throw new Error("Always keeps a rule; only an instructions or routine card's Allow names a hash");
+    return [...head, "always", "--rule", arg(RULE_RE, o.rule, "the rule an Always card shows")];
+  }
+  if (o.rule) throw new Error("Only Always names a rule");
+  if (o.expect != null) {
+    if (choice !== "allow") throw new Error("Only Allow names the hash of the text it approves");
+    return [...head, "allow", "--expect", arg(HEX64_RE, o.expect, "a lowercase hex SHA-256")];
+  }
+  return [...head, choice];
+}
+
+/** The agent's working folders (D24): each trimmed, without a trailing slash, once; none clears them. */
+export function setWorkdirsArgs(id: string, dirs: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of dirs) {
+    const d = String(raw ?? "").trim().replace(/(.)\/+$/, "$1");
+    if (!d) continue;
+    arg(WORKDIR_RE, d, "a working folder");
+    if (!out.includes(d)) out.push(d);
+  }
+  return ["set", agentArg(id), "--workdirs", out.join(",")];
+}
+
+export function stopArgs(id: string): string[] { return ["stop", agentArg(id)]; }
+
+/** New agent (§4.8, D18): an id `new` takes (agentIdFrom), the name as typed, trimmed, and the host only when given. */
+export function newAgentArgs(id: string, name: string, host?: AgentHost | null): string[] {
+  if (!newIdOk(id)) throw new Error(`Not an id aos agent new takes: ${JSON.stringify(String(id).slice(0, 60))}`);
+  const n = arg(NAME_RE, String(name ?? "").trim(), "an agent's name");
+  if (host != null && host !== "claude" && host !== "codex") throw new Error(`An agent runs on claude or codex, not ${String(host)}`);
+  return ["new", id, "--name", n, ...(host ? ["--host", host] : [])];
+}
+
+/** Open in Code (D29): the agent's session in a Code terminal, its turns copied into the chat when it closes. */
+export function attachArgs(id: string): string[] { return ["attach", agentArg(id)]; }
+
+/**
+ * What Open in Code (and a codex-blocked card's Continue in Code) types into a Code terminal: this vault's own agent.js
+ * attach with AOS_VAULT set, as teams.ts teamCommand does; the `aos` launcher is not used, since it takes the vault from
+ * whichever agenticos.json the terminal's environment finds.
+ */
+export function attachCommand(id: string, vaultRoot: string, node: string): string {
+  return `AOS_VAULT=${shq(vaultRoot)} ${shq(node)} ${shq(path.join(vaultRoot, AGENT_CLI))} ${attachArgs(id).map(shq).join(" ")}`;
+}
+
+/** A New agent's id from its name: ASCII lowercase words joined by `-`, at most 64 characters; null when nothing is left
+ *  or the id is one `new` refuses by name (reserved, or a host's built-in agent's). */
+export function agentIdFrom(name: string): string | null {
+  const id = codexName(String(name ?? "").normalize("NFKD").replace(/[^\x00-\x7f]/g, ""));
+  return id && newIdOk(id) ? id : null;
+}

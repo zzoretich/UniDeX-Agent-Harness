@@ -1,0 +1,467 @@
+// agentThreads.ts — the Agents tab's read side (spec 2026-11-29-agents-chat §4.1, §4.7, D4, D5, D16, D17, D19, D30, D32).
+// The runtime writes every chat (`aos agent`, brain/scripts/lib/agent-threads.js): persona/agents/<id>/thread.jsonl, one
+// row per line, append-only, the Chief of Staff's under the reserved id `persona`. This module reads those rows by the
+// runtime's rules (a line that does not parse is an append cut short: skipped and counted), windows a long chat, and builds
+// the list: the Chief of Staff's hero card, AGENTS (its team's members and agents seated nowhere), GROUPS, every other team
+// folded lead first, plugin agents read-only, each row with its colour, its status and what it needs from you. Live state
+// (running, held, queued) is `aos agent list --json`'s, never the control files outside the vault. Pure over its inputs;
+// only readThread, threadIds and readPersona touch the filesystem.
+import * as path from "path";
+import { fs, utf8 } from "../host";
+import { AgentRow, AgentHost, AgentsCache, isYours } from "./agents";
+import { Team, Member, gateCards, orderTeams } from "./teams";
+import { PERSONA_IDENTITY_PATH, personaName } from "./aosConfig";
+import { DONUT_COLORS } from "./donut";
+
+export const AGENTS_DIR = "persona/agents";
+export const GROUPS_DIR = "persona/groups";
+export const THREAD_FILE = "thread.jsonl";
+/** The Chief of Staff's id: its chat folder and its `agent:` in a TEAM.md (D21, D30). */
+export const PERSONA_ID = "persona";
+/** The chat shows the last rows of a thread, then "older" (the plan's global constraints). */
+export const CHAT_WINDOW = 200;
+/** An agent id as the runtime takes one (lib/teams.js AGENT_RE; agent-threads.js checkId refuses "." and "..", which
+ *  the first character already rules out). */
+export const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+
+export const ROW_KINDS = ["user", "text", "step", "ask", "asked", "answer", "card", "decision", "routine", "team", "run"] as const;
+export type RowKind = typeof ROW_KINDS[number];
+export const CARD_TYPES = ["approval", "codex-blocked", "routine", "instructions", "agent", "cap"] as const;
+export type CardType = typeof CARD_TYPES[number];
+export const CHOICES = ["allow", "always", "deny"] as const;
+export type Choice = typeof CHOICES[number];
+export const DECIDED_BY = ["user", "expired", "moved-on", "stopped"] as const;
+export type DecidedBy = typeof DECIDED_BY[number];
+
+/** One row of a chat (§4.1): `{schema: 1, id, ts, kind, from, …}` with the fields its kind carries, as the runtime writes them. */
+export interface ThreadRow {
+  id: string; ts: string; kind: RowKind; from: string;
+  /** user, text, asked, answer, routine, team: what was said. */
+  text?: string;
+  /** step: a tool call summarised (drawn folded); a Codex patch names its files. */
+  tool?: string; toolKind?: string; summary?: string; filePath?: string | null; files?: string[];
+  /** ask: whom and what; ask, asked and answer join by `ref`; answer, routine, team and a run's end say how it ended. */
+  to?: string; task?: string; ref?: string; via?: string; status?: string;
+  /** card: its id and type, what it shows, its buttons and expiry; an approval's rule; a routine card's slug, name,
+   *  schedule and agent; an instructions card's target; a codex-blocked card's session. */
+  card?: string; type?: CardType; title?: string; body?: string; detail?: string; actions?: Choice[]; expiresAt?: string;
+  rule?: string | null; target?: string; slug?: string; name?: string; schedule?: string; agent?: string;
+  /** decision: the card it answers (by card id), the choice, and who made it. */
+  choice?: Choice; by?: DecidedBy;
+  /** run: its start or end, id, host, model and session; at its end the spend, status, error and duration. */
+  phase?: "start" | "end"; run?: string | null; host?: string; model?: string; session?: string | null;
+  usd?: number | null; error?: string | null; ms?: number | null;
+}
+
+const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const among = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === "string" && (list as readonly string[]).includes(v);
+const TEXT_FIELDS = ["text", "tool", "toolKind", "summary", "to", "task", "ref", "via", "status", "title", "body", "detail", "expiresAt", "target", "slug", "name", "schedule", "agent", "host", "model"] as const;
+const NULLABLE_TEXT = ["filePath", "rule", "run", "session", "error"] as const;
+const NUMBERS = ["usd", "ms"] as const;
+
+/** A row from one parsed line: null for anything that is not a row of a known kind (a newer runtime's, a hand edit). */
+export function rowFrom(v: unknown): ThreadRow | null {
+  const o = obj(v);
+  if (!o || !among(ROW_KINDS, o.kind)) return null;
+  const r: ThreadRow = { id: str(o.id) ?? "", ts: str(o.ts) ?? "", kind: o.kind, from: str(o.from) ?? "" };
+  const w = r as unknown as Record<string, unknown>;
+  for (const k of TEXT_FIELDS) if (typeof o[k] === "string") w[k] = o[k];
+  for (const k of NULLABLE_TEXT) if (typeof o[k] === "string" || o[k] === null) w[k] = o[k];
+  for (const k of NUMBERS) if ((typeof o[k] === "number" && Number.isFinite(o[k])) || o[k] === null) w[k] = o[k];
+  if (Array.isArray(o.files)) r.files = o.files.map((f) => str(obj(f)?.path) ?? str(f)).filter((f): f is string => !!f);
+  if (r.kind === "card") {
+    r.card = str(o.card) ?? str(o.id);
+    if (among(CARD_TYPES, o.type)) r.type = o.type;
+    if (Array.isArray(o.actions)) r.actions = o.actions.filter((a): a is Choice => among(CHOICES, a));
+  } else if (r.kind === "decision") {
+    r.card = str(o.card);
+    if (among(CHOICES, o.choice)) r.choice = o.choice;
+    if (among(DECIDED_BY, o.by)) r.by = o.by;
+  } else if (r.kind === "run" && (o.phase === "start" || o.phase === "end")) r.phase = o.phase;
+  return r;
+}
+
+export interface ParsedThread {
+  rows: ThreadRow[];
+  /** Lines that did not parse: an append cut short, the last line most often (Review focus 3). */
+  torn: number;
+  /** Lines that parsed but are no row this module knows. */
+  skipped: number;
+}
+
+/** A thread's text as rows, in file order. */
+export function parseThread(text: string | null): ParsedThread {
+  const out: ParsedThread = { rows: [], torn: 0, skipped: 0 };
+  if (!text) return out;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let v: unknown;
+    try { v = JSON.parse(line); } catch { out.torn++; continue; }
+    const r = rowFrom(v);
+    if (r) out.rows.push(r); else out.skipped++;
+  }
+  return out;
+}
+
+/** persona/agents/<id>/thread.jsonl (persona/groups/<id>/ for a group), vault-relative. Throws on a bad id. */
+export function threadPath(id: string, o: { group?: boolean } = {}): string {
+  if (!AGENT_ID_RE.test(id)) throw new Error(`bad agent id: ${id}`);
+  return `${o.group ? GROUPS_DIR : AGENTS_DIR}/${id}/${THREAD_FILE}`;
+}
+
+const BLOCK = 64 * 1024;
+const NL = 0x0a;
+const EMPTY = (): ParsedThread => ({ rows: [], torn: 0, skipped: 0 });
+
+/**
+ * A thread from the vault at `vaultRoot`; with `last`, only its last rows, read backwards from the end of the file in
+ * blocks (the list's tail of a 50,000-row chat). Missing, unreadable or a bad id reads as empty.
+ */
+export function readThread(vaultRoot: string, id: string, o: { group?: boolean; last?: number } = {}): ParsedThread {
+  if (!AGENT_ID_RE.test(id)) return EMPTY();
+  const file = path.join(vaultRoot, threadPath(id, o));
+  try {
+    const last = o.last && o.last > 0 ? Math.floor(o.last) : 0;
+    if (!last) return parseThread(fs.readFileSync(file, "utf8"));
+    let pos = fs.statSync(file).size;
+    const chunks: Uint8Array[] = [];
+    let newlines = 0;
+    while (pos > 0 && newlines <= last) {
+      const len = Math.min(BLOCK, pos);
+      pos -= len;
+      const b = fs.readBytesSync(file, pos, len);
+      for (let i = 0; i < b.length; i++) if (b[i] === NL) newlines++;
+      chunks.unshift(b);
+    }
+    const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) { bytes.set(c, at); at += c.length; }
+    // Read from inside the file: its first piece is the end of a line, cut on the byte before any character is decoded.
+    const start = pos > 0 ? bytes.indexOf(NL) + 1 : 0;
+    const p = parseThread(utf8(bytes.subarray(start)));
+    return { ...p, rows: p.rows.slice(-last) };
+  } catch { return EMPTY(); }
+}
+
+/** Every agent with a chat folder in the vault, by id (lib/agent-run.js listThreads' scan of persona/agents/). */
+export function threadIds(vaultRoot: string): string[] {
+  try {
+    return fs.readdirSync(path.join(vaultRoot, AGENTS_DIR), { withFileTypes: true }).filter((e) => e.isDirectory() && AGENT_ID_RE.test(e.name)).map((e) => e.name).sort();
+  } catch { return []; }
+}
+
+/** The chat's window: the newest `window` rows, in order, and how many came before them ("older"). */
+export function threadView(rows: readonly ThreadRow[], window = CHAT_WINDOW): { rows: ThreadRow[]; older: number } {
+  const start = Math.max(0, rows.length - Math.max(0, Math.floor(window)));
+  return { rows: rows.slice(start), older: start };
+}
+
+/** Each answered card's decision row, by card id. */
+export function decisions(rows: readonly ThreadRow[]): Map<string, ThreadRow> {
+  const out = new Map<string, ThreadRow>();
+  for (const r of rows) if (r.kind === "decision" && r.card && !out.has(r.card)) out.set(r.card, r);
+  return out;
+}
+
+/** The cards that wait for the user, oldest first (D17). A card is open until its decision row (paired by card id) or
+ *  its expiry (D28); a codex-blocked card (Continue in Code, D12) until the next turn or message; a cap card never (it
+ *  says why a turn could not run, and statusOf reads it as an error). */
+export function openCards(rows: readonly ThreadRow[], now = Date.now()): ThreadRow[] {
+  const decided = decisions(rows);
+  let lastTurn = -1;
+  rows.forEach((r, i) => { if (r.kind === "user" || (r.kind === "run" && r.phase === "start")) lastTurn = i; });
+  return rows.filter((r, i) => {
+    if (r.kind !== "card" || !r.card || decided.has(r.card) || r.type === "cap") return false;
+    if (r.type === "codex-blocked") return i > lastTurn;
+    if (!r.type && !r.actions?.length) return false;
+    const exp = r.expiresAt ? Date.parse(r.expiresAt) : NaN;
+    return !(Number.isFinite(exp) && exp <= now);
+  });
+}
+
+export type AgentStatus = "working" | "needs" | "idle" | "error";
+
+/** A run's end the user should hear about: failed, or killed by anything but the user's stop (a reaped worker's). */
+const failedRun = (r: ThreadRow): boolean => r.status === "failed" || (r.status === "killed" && !/^stopped\b/.test(r.error ?? ""));
+
+/**
+ * An agent's ring (D5): `needs` with a card open (or a gate shown in its chat), else `working` while `running` (from
+ * `aos agent list --json`, which judges the lock by its process: a run row with no end never reads as working on its own,
+ * Review focus 1), else `error` when its last turn failed or could not start (a cap card no turn or message has followed),
+ * else `idle`.
+ */
+export function statusOf(tail: readonly ThreadRow[], running: boolean, cards: number): AgentStatus {
+  if (cards > 0) return "needs";
+  if (running) return "working";
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const r = tail[i];
+    if (r.kind === "run") return r.phase === "end" && failedRun(r) ? "error" : "idle";
+    if (r.kind === "card" && r.type === "cap") return "error";
+    if (r.kind === "user" || r.kind === "asked") return "idle";
+  }
+  return "idle";
+}
+
+// ── aos agent list --json ──
+
+/** One agent's live state (lib/agent-run.js listThreads): its turn running, its session held in Code (D29), inputs
+ *  queued, its working folders, its session's host and its last row. */
+export interface AgentLive {
+  id: string; running: boolean; run: string | null; held: boolean; queued: number; workdirs: string[];
+  sessionHost: AgentHost | null; last: { id: string; kind: string; ts: string } | null;
+}
+
+/** `aos agent list --json` by agent id; anything else is no live state. */
+export function parseLive(raw: unknown): Map<string, AgentLive> {
+  const out = new Map<string, AgentLive>();
+  const o = obj(raw);
+  if (!o || o.schema !== 1 || !Array.isArray(o.agents)) return out;
+  for (const v of o.agents) {
+    const a = obj(v);
+    const id = a && str(a.id);
+    if (!a || !id || !AGENT_ID_RE.test(id)) continue;
+    const last = obj(a.last);
+    out.set(id, {
+      id, running: a.running === true, run: str(a.run) ?? null, held: a.held === true,
+      queued: typeof a.queued === "number" && Number.isInteger(a.queued) && a.queued > 0 ? a.queued : 0,
+      workdirs: Array.isArray(a.workdirs) ? a.workdirs.filter((w): w is string => typeof w === "string") : [],
+      sessionHost: a.sessionHost === "claude" || a.sessionHost === "codex" ? a.sessionHost : null,
+      last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
+    });
+  }
+  return out;
+}
+
+// ── the Chief of Staff ──
+
+/** Whether the Chief of Staff is set up (persona/IDENTITY.md), off (persona/DISABLED) and its name (IDENTITY's H1). */
+export interface PersonaState { setUp: boolean; disabled: boolean; name: string | null }
+
+export function readPersona(vaultRoot: string): PersonaState {
+  return {
+    setUp: fs.existsSync(path.join(vaultRoot, PERSONA_IDENTITY_PATH)), disabled: fs.existsSync(path.join(vaultRoot, "persona", "DISABLED")),
+    name: personaName(vaultRoot),
+  };
+}
+
+/** Off, or never set up: the runtime's personaOff (lib/agent-run.js), D19. */
+export function personaOff(p: PersonaState): boolean { return !p.setUp || p.disabled; }
+
+/** The Chief of Staff's team (D30), as lib/teams.js chiefTeam picks it: the first top-level team, by id, whose lead
+ *  member's agent is `persona`. Top-level: no parent, its own, or one that is no team. A team that could not be read is
+ *  never it. */
+export function chiefTeamOf(teams: readonly Team[]): Team | null {
+  const ids = new Set(teams.map((t) => t.id));
+  for (const t of [...teams].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    if (t.error) continue;
+    const top = !t.parent || t.parent === t.id || !ids.has(t.parent);
+    if (top && t.members.find((m) => m.id === t.lead)?.agent === PERSONA_ID) return t;
+  }
+  return null;
+}
+
+// ── names and colours ──
+
+/** A New agent's description: its name, then this (lib/agent-manage.js newAgent; its file's `name` must be the id). */
+const NEW_AGENT_DESC = /^(.{1,60}), an agent you chat with\b/;
+
+/** What the tab calls an agent: a New agent's name leads its description, any other agent goes by its name. */
+export function displayName(a: AgentRow): string {
+  const m = NEW_AGENT_DESC.exec(a.description);
+  return m ? m[1].trim() : a.name;
+}
+
+/** The avatar accents (styles.css --udx-chart-1…6, the categorical tokens; the seventh is the charts' grey "other"). */
+export const ACCENTS: readonly string[] = DONUT_COLORS.slice(0, 6);
+/** The Chief of Staff's avatar: ink, with a star (D5). */
+export const INK = "var(--udx-inv)";
+/** The `color` names agent files use (Claude Code's eight, and a few kin), by accent. */
+const NAMED = new Map<string, number>([
+  ["blue", 0], ["purple", 1], ["violet", 1], ["magenta", 1], ["indigo", 1], ["green", 2], ["yellow", 3], ["orange", 3], ["amber", 3],
+  ["pink", 4], ["red", 4], ["rose", 4], ["cyan", 5], ["teal", 5],
+]);
+
+/** An agent's colour wherever it appears (D5): the agent file's `color` as its accent, else a stable pick by id (FNV-1a
+ *  over the id) from the same accents; the Chief of Staff is always ink. A CSS value: `var(--udx-…)`. */
+export function colourOf(a: { id: string; color?: string | null }): string {
+  if (a.id === PERSONA_ID) return INK;
+  const named = a.color ? NAMED.get(a.color.toLowerCase()) : undefined;
+  if (named !== undefined) return ACCENTS[named];
+  let h = 0x811c9dc5;
+  for (let i = 0; i < a.id.length; i++) { h ^= a.id.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return ACCENTS[h % ACCENTS.length];
+}
+
+// ── the list (D4) ──
+
+/** One row of the list: an agent, a group, a team seat or a plugin agent. */
+export interface ListRow {
+  id: string;
+  name: string;
+  /** What it does: its description (empty for a New agent, whose description is only its name). */
+  about: string;
+  colour: string;
+  status: AgentStatus;
+  /** Needs you · <what> (D17): the oldest open card's title, or the oldest pending gate shown in its chat; null when
+   *  nothing waits. `since` is when that began: the Needs you chip lists the oldest first. */
+  needs: string | null;
+  since: string | null;
+  /** Its last line (whitespace collapsed), that row's kind and time. */
+  last: string | null; lastKind: RowKind | null; lastTs: string | null;
+  /** Open cards in its thread, and pending team gates drawn in its chat (D16; D32 with the Chief of Staff off). */
+  cards: number; gates: number;
+  /** Where its next turn runs, as far as the list knows: its session's host, else its agent file's. */
+  host: AgentHost | null;
+  /** Its session is open in Code (D29); inputs waiting. */
+  held: boolean; queued: number;
+  /** A plugin agent or a config.toml role: listed, no chat (D4). */
+  readOnly: boolean;
+  /** A thread whose agent is gone (no agents.json row): dim, its thread readable, the composer off (Review focus 5). */
+  noAgent: boolean;
+  /** Its team's lead (a team's rows). */
+  lead: boolean;
+}
+
+/** The Chief of Staff's hero card (D4, D19): off when persona/DISABLED or never set up; `team` is its team (D30). */
+export interface HeroModel extends ListRow { off: boolean; setUp: boolean; team: string | null }
+
+/** A team other than the Chief of Staff's, folded under its name: its lead's row first, then its seats in TEAM.md order.
+ *  A team that could not be read has no rows (the view says why from `team.error`). */
+export interface TeamGroup { team: Team; depth: number; rows: ListRow[] }
+
+export interface ListModel { hero: HeroModel; agents: ListRow[]; groups: ListRow[]; teams: TeamGroup[]; plugins: ListRow[] }
+
+/** A group chat (PR 4): persona/groups/<id>/, its name and its rows. */
+export interface GroupInput { id: string; name: string; rows: readonly ThreadRow[] }
+
+export interface ListInput {
+  agents: AgentsCache;
+  teams: Team[];
+  /** Each chat's rows by agent id (its tail is enough: open cards and the last line are near the end). */
+  threads: ReadonlyMap<string, readonly ThreadRow[]>;
+  /** `aos agent list --json` (parseLive); null before its first answer. */
+  live: ReadonlyMap<string, AgentLive> | null;
+  persona: PersonaState;
+  groups?: readonly GroupInput[];
+  now?: number;
+}
+
+const LINE_MAX = 200;
+const oneLine = (s: string): string => {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > LINE_MAX ? `${t.slice(0, LINE_MAX - 1).trimEnd()}…` : t;
+};
+
+/** The last row that says something: a message, an answer, a routine's or team's note, a handoff's task, a card's title. */
+function lastLine(tail: readonly ThreadRow[]): { text: string; kind: RowKind; ts: string } | null {
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const r = tail[i];
+    const t = r.kind === "ask" ? r.task : r.kind === "card" ? r.title : r.kind === "step" || r.kind === "run" || r.kind === "decision" ? undefined : r.text;
+    if (t && t.trim()) return { text: oneLine(t), kind: r.kind, ts: r.ts };
+  }
+  return null;
+}
+
+const CARD_WHAT: Record<CardType, string> = {
+  approval: "an approval", "codex-blocked": "Continue in Code", routine: "a new routine", instructions: "its instructions", agent: "a new agent", cap: "a stopped turn",
+};
+
+interface Gates { n: number; since: string | null; what: string }
+
+/** Where each pending team gate is drawn (D16): the Chief of Staff's chat, or with it off its team's lead's (D32). */
+function gateHomes(teams: Team[], off: boolean): Map<string, Gates> {
+  const out = new Map<string, Gates>();
+  for (const g of gateCards(teams)) { // the longest-waiting first
+    const lead = g.team.members.find((m) => m.id === g.team.lead)?.agent ?? null;
+    const home = off && lead ? lead : PERSONA_ID;
+    const cur = out.get(home);
+    if (cur) cur.n++;
+    else out.set(home, { n: 1, since: g.since, what: `${g.team.name}: ${g.item.title || g.item.id} (${g.item.gate?.name ?? "a"} gate)` });
+  }
+  return out;
+}
+
+function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], live: AgentLive | null, gates: Gates | null, now: number): ListRow {
+  const cards = openCards(tail, now);
+  const card = cards[0] ?? null;
+  const cardFirst = !!card && (!gates || gates.since === null || card.ts <= gates.since);
+  const last = lastLine(tail);
+  const running = !!live && (live.running || (live.queued > 0 && !live.held)); // queued with no hold: its worker is starting
+  return {
+    id, name: agent ? displayName(agent) : id, about: agent && !NEW_AGENT_DESC.test(agent.description) ? agent.description : "",
+    colour: colourOf({ id, color: agent?.color }), status: statusOf(tail, running, cards.length + (gates?.n ?? 0)),
+    needs: card && cardFirst ? card.title?.trim() || (card.type ? CARD_WHAT[card.type] : "a card") : gates ? gates.what : null,
+    since: card && cardFirst ? card.ts || null : gates ? gates.since : null,
+    last: last?.text ?? null, lastKind: last?.kind ?? null, lastTs: last?.ts ?? null,
+    cards: cards.length, gates: gates?.n ?? 0,
+    host: live?.sessionHost ?? agent?.origin.host ?? null, held: live?.held ?? false, queued: live?.queued ?? 0,
+    readOnly: false, noAgent: !agent && id !== PERSONA_ID, lead: false,
+  };
+}
+
+/**
+ * The list (D4): the hero (the Chief of Staff, its team's pending gates in its chat, D16), AGENTS (the Chief of Staff's
+ * team's members, D30, then the agents seated in no team, then any thread whose agent is gone), GROUPS, every other team
+ * in tree order with its lead first, and the plugin agents and config.toml roles, read-only.
+ */
+export function listModel(input: ListInput): ListModel {
+  const now = input.now ?? Date.now();
+  const off = personaOff(input.persona);
+  const yours = input.agents.agents.filter(isYours);
+  const byId = new Map(yours.map((a) => [a.id, a]));
+  const gates = gateHomes(input.teams, off);
+  const heroName = input.persona.name ?? "Chief of Staff";
+  const of = (id: string, agent: AgentRow | null): ListRow =>
+    rowOf(id, agent, input.threads.get(id) ?? [], input.live?.get(id) ?? null, gates.get(id) ?? null, now);
+  const persona = (): ListRow => ({ ...of(PERSONA_ID, null), name: heroName });
+  /** A seat: its agent's row, or the Chief of Staff's; a seat whose agent file is gone goes by the seat's name. */
+  const seat = (m: Member & { agent: string }): ListRow => {
+    if (m.agent === PERSONA_ID) return persona();
+    const a = byId.get(m.agent) ?? null;
+    return { ...of(m.agent, a), ...(a ? {} : { name: m.name || m.agent }) };
+  };
+  const seated = (m: Member): m is Member & { agent: string } => !!m.agent;
+
+  const chief = chiefTeamOf(input.teams);
+  const hero: HeroModel = { ...persona(), off, setUp: input.persona.setUp, team: chief?.id ?? null };
+
+  const inTeams = new Set(input.teams.filter((t) => !t.error).flatMap((t) => t.members.filter(seated).map((m) => m.agent)));
+  const agents: ListRow[] = [];
+  const shown = new Set<string>([PERSONA_ID]);
+  for (const m of chief ? chief.members.filter(seated) : []) if (!shown.has(m.agent)) { shown.add(m.agent); agents.push(seat(m)); }
+  for (const a of yours) if (!inTeams.has(a.id) && !shown.has(a.id)) { shown.add(a.id); agents.push(of(a.id, a)); }
+
+  const teams: TeamGroup[] = [];
+  for (const { team, depth } of orderTeams(input.teams)) {
+    if (chief && team.id === chief.id) continue;
+    const lead = team.members.find((m) => m.id === team.lead);
+    const members = team.error ? [] : [...(lead ? [lead] : []), ...team.members.filter((m) => m !== lead)].filter(seated);
+    const rows = members.map((m) => ({ ...seat(m), lead: m === lead }));
+    for (const r of rows) shown.add(r.id);
+    teams.push({ team, depth, rows });
+  }
+
+  const gone = [...new Set([...input.threads.keys(), ...(input.live?.keys() ?? [])])].filter((id) => !shown.has(id)).sort();
+  for (const id of gone) agents.push(of(id, null));
+
+  const groups = (input.groups ?? []).map((g) => ({ ...rowOf(g.id, null, g.rows, null, null, now), name: g.name, noAgent: false }));
+  const plugins = input.agents.agents.filter((a) => !isYours(a)).map((a) => ({ ...rowOf(a.id, a, [], null, null, now), readOnly: true }));
+  return { hero, agents, groups, teams, plugins };
+}
+
+/** The Needs you chip (D17): every agent with an open card, or a gate drawn in its chat, the longest-waiting first; an
+ *  agent shown twice (AGENTS and a team) once. */
+export function needsYou(m: ListModel): ListRow[] {
+  const seen = new Set<string>();
+  const out: ListRow[] = [];
+  const take = (r: ListRow, key: string) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (r.cards + r.gates > 0) out.push(r);
+  };
+  for (const r of [m.hero, ...m.agents, ...m.teams.flatMap((t) => t.rows)]) take(r, r.id);
+  for (const r of m.groups) take(r, `group:${r.id}`);
+  const cmp = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
+  return out.sort((a, b) => cmp(a.since ?? "~", b.since ?? "~") || cmp(a.id, b.id));
+}
