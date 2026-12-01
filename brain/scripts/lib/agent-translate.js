@@ -400,8 +400,9 @@ function agentFile(host, { name, description, body }) {
   return ['---', `name: ${name}`, `description: ${ST.yamlScalar(description)}`, '---', '', instructionsText(body)].join('\n');
 }
 
-/** See the module comment: a .md keeps its frontmatter as written; a .toml its other keys and tables, with
- *  developer_instructions rewritten in place (or added after the last top-level key). Throws when it cannot be read. */
+/** See the module comment: a .md keeps its frontmatter as written (an empty one too) and its line breaks (a CRLF file
+ *  stays CRLF); a .toml its other keys and tables, with developer_instructions rewritten in place (or added after the last
+ *  top-level key). Throws when it cannot be read. */
 function withInstructions(host, text, body) {
   const b = instructionsText(body);
   if (host === 'codex') {
@@ -412,9 +413,10 @@ function withInstructions(host, text, body) {
     const head = t.src.slice(0, t.topEnd);
     return `${head}${head && !head.endsWith('\n') ? '\n' : ''}${line}${t.src.slice(t.topEnd)}`;
   }
-  const m = String(text).match(/^(\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*)(?:\r?\n|$)/);
+  const m = String(text).match(/^(\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*)(?:\r?\n|$)/);
   if (!m) throw new Error('no YAML frontmatter');
-  return `${m[1]}\n\n${b}`;
+  const eol = /^\uFEFF?---[ \t]*\r\n/.test(m[1]) ? '\r\n' : '\n';
+  return `${m[1]}${eol}${eol}${b.replace(/\n/g, eol)}`;
 }
 
 /** Same agent written by hand on both hosts: the instructions agree once the host wording is set aside. */

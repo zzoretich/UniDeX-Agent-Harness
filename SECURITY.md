@@ -361,10 +361,14 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
 - **New agents, instructions and Open in Code.** `aos agent new` writes one agent file in the chosen host's agents folder
   (a stub that asks for its job) and seats it in the Chief of Staff's team; an approved instructions card rewrites only the
   agent's own file (never an `aos agents sync` copy) and resets its session. Both hold duty-guard's lock. A path a running
-  duty has already changed refuses the whole write ("try again when it ends"), so the user's write never builds on a
-  duty's change; otherwise they record exactly what they wrote in every live snapshot, so every running duty's check
-  keeps the user's write, a later snapshot agrees with it, and each check still restores everything else. A ledger line
-  such a write appends is recorded the same way, so no check drops it; one a running duty forged refuses the write.
+  duty has already changed refuses the whole write ("try again when it ends"), and the card reads and rebuilds the agent
+  file under that lock after this check, so the new text never builds on a change a duty made before it (one a check
+  put back while the write waited for the lock included); a duty's write that lands between the check and the write
+  itself is the one window left. Otherwise they record exactly what they wrote in every live snapshot, so every running
+  duty's check keeps the user's write, a later snapshot agrees with it, and each check still restores everything else. A
+  ledger line such a write appends is recorded the same way, so no check drops it; one a running duty forged refuses the
+  write. An instructions card's write is all or none: when one host's file cannot be written, the files already written
+  go back to what they held and the card stays open, with no decision row, for the user to allow again.
   `aos agent attach` holds the session while it runs in a Code terminal, so no background turn resumes it at the same
   time, and copies the terminal's turns into the chat when it exits (the turns past the transcript's last one when it
   started: a transcript it cannot read first refuses before the hold, so it never copies the whole conversation in); a

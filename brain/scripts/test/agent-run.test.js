@@ -1178,6 +1178,53 @@ test('an approved instructions card writes the agent body and clears state.sessi
   assert.deepEqual(w.state('researcher').sessions, {});
 });
 
+test('an instructions write that fails after the card is claimed puts back what it wrote and leaves the card open; a retry writes both (F2)', { skip: process.getuid && process.getuid() === 0 }, async () => {
+  const w = world({ agents: { assistant: 'both' } });
+  const md = path.join(w.claudeDir, 'agents', 'assistant.md');
+  const toml = path.join(w.codexDir, 'agents', 'assistant.toml');
+  const was = () => [fs.readFileSync(md, 'utf8'), fs.readFileSync(toml, 'utf8')];
+  const before = was();
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_x', AOS_AGENT_FROM: 'user' };
+  const text = 'You are assistant. You keep the reading list.';
+  const c = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: turn, cfg: w.cfg, dirs: w.dirs });
+  // one file per host, Claude Code's first: Codex's folder takes no new file, so its write fails after Claude Code's went in
+  fs.chmodSync(path.dirname(toml), 0o555);
+  let r;
+  try { r = await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(text)]); } finally { fs.chmodSync(path.dirname(toml), 0o755); }
+  assert.equal(r.code, 1);
+  assert.deepEqual(was(), before, 'the Claude Code file is put back');
+  assert.equal(fs.existsSync(path.join(w.ctl(), 'cards', `${c.card}.json`)), false, 'the card stays open');
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'decision'), [], 'no decision row');
+  assert.match(r.err, /assistant's instructions were not written \(.+\); card c_[0-9a-z]+ is still open/);
+  // the cause gone, the same Allow writes both
+  r = await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(text)]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /written \(claude, codex\)/);
+  assert.equal(A.readClaude(fs.readFileSync(md, 'utf8')).body.trim(), text);
+  assert.equal(A.readCodex(fs.readFileSync(toml, 'utf8')).instructions.trim(), text);
+  assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.choice, d.applied]), [[c.card, 'allow', true]]);
+});
+
+test('an instructions card builds its text under the guard lock: a duty\'s check that puts the file back while decide waits is never undone (F7)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  const md = path.join(w.claudeDir, 'agents', 'assistant.md');
+  const clean = fs.readFileSync(md, 'utf8');
+  const turn = { ...w.env, AOS_HEADLESS: '1', AOS_AGENT_ID: 'assistant', AOS_AGENT_RUN: 'run_x', AOS_AGENT_FROM: 'user' };
+  const text = 'You are assistant, now.';
+  const c = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: turn, cfg: w.cfg, dirs: w.dirs });
+  // a running duty widened the agent's tools; its check puts the file back while decide waits for the guard lock
+  fs.writeFileSync(md, claudeAgent('assistant', 'Read, Write, Bash'));
+  const real = G.accept;
+  let fired = 0;
+  G.accept = (opts, write) => { fired++; fs.writeFileSync(md, clean); return real(opts, write); };
+  let r;
+  try { r = await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', sha(text)]); } finally { G.accept = real; }
+  assert.equal(fired, 1, 'the check put the file back while decide waited');
+  assert.equal(r.code, 0, r.err);
+  const after = A.readClaude(fs.readFileSync(md, 'utf8'));
+  assert.deepEqual([after.tools, after.body.trim()], [['Read', 'Grep'], text], 'built on the file as the check left it, never on the duty\'s change');
+});
+
 test('agent_instructions: a card in the caller\'s chat; refused with no caller, for another agent unless the Chief of Staff asks, and for the Chief of Staff', async () => {
   const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
   const call = (client, args) => client.callTool({ name: 'agent_instructions', arguments: args });

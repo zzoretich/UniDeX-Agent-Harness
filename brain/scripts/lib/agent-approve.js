@@ -37,8 +37,9 @@
  *     lowercase hex SHA-256 of the row's body, as the HUD renders it) and is refused unless that is the request's text, as
  *     `--rule` is for always; `expect` with another choice or card is T.UsageError. It writes the request's text through
  *     applyInstructions (→ { card, choice, type, target, applied, why, hosts }). The card is answered only once that write
- *     can go ahead: refused before it (a running duty changed the file, duty-guard accept), the card stays open; a write
- *     that fails after leaves it answered, and its decision row says why.
+ *     can go ahead: refused before it (a running duty changed the file, duty-guard accept), the card stays open. A write
+ *     that fails after puts back every file it wrote, withdraws the answer (the card stays open, no decision row) and
+ *     throws with the reason; only an answer that cannot be withdrawn leaves the card answered, its row saying why.
  *   requestInstructions({ vault, caller, id, text, env, now, cfg, dirs })  →  { card, target, expiresAt } (agents-chat D18,
  *     D33; MCP agent_instructions): an `instructions` card in the caller's thread, which carries the whole text, and its
  *     request in the caller's cards/. `id` (default the caller) may name another agent only for the Chief of Staff (D22);
@@ -49,8 +50,9 @@
  *     (moveOn, D28).
  *   applyInstructions(vault, target, text, { env, cfg, dirs })  →  the files written ({ host, file }): each of the target's
  *     own agent files (never an aos agents sync mirror, which the next sync rewrites from its source) with its
- *     instructions replaced and every other key kept (agent-translate.js withInstructions), under duty-guard's accept;
- *     then the target's sessions are cleared, so its next turn starts a new one with them (D33).
+ *     instructions replaced and every other key kept (agent-translate.js withInstructions), read, rebuilt and written
+ *     under duty-guard's accept, all or none (a write that fails puts back the files written before it); then the
+ *     target's sessions are cleared, so its next turn starts a new one with them (D33).
  *   expireCards(vault, id, { now, cfg, env })  →  the card ids it expired: every pending request past its expiresAt gets
  *     an answer `by: expired` (a waiting tool returns) and a decision row. startTurn and decide call it.
  *   moveOn(vault, id, { now, env })  →  the card ids it denied: D28, a new user message answers every open card `by:
@@ -625,26 +627,38 @@ function requestInstructions({ vault, caller, id, text, env = process.env, now, 
 }
 
 /** See the module comment. `before`, when given, runs under duty-guard's lock once nothing refuses the write, just ahead
- *  of it (decide answers the card there). */
-function applyInstructions(vault, target, text, { env = process.env, cfg, dirs, before } = {}) {
+ *  of it (decide answers the card there); `undo`, when given, runs there too when a write fails, once every file this call
+ *  wrote is put back (decide withdraws that answer). */
+function applyInstructions(vault, target, text, { env = process.env, cfg, dirs, before, undo } = {}) {
   const A = require('./agent-translate.js');
   const G = require('../persona/duty-guard.js');
   const files = T.agentFiles(target, dirs || AR.dirsFor(env, cfg || defaultConfig()));
-  const own = AR.nativeHosts(files).map((host) => ({ host, file: files[host] }));
-  if (!own.length) throw new Error(`${target} has no agent file of its own to write`);
-  // Every file is read and rewritten in memory first: one that cannot be read leaves them all as they were. A file that is
-  // a link is written where it leads, so the link stays.
-  const next = own.map((f) => {
-    const real = fs.realpathSync(f.file);
-    return { real, mode: fs.statSync(real).mode & 0o777, text: A.withInstructions(f.host, fs.readFileSync(real, 'utf8'), text) };
-  });
-  G.accept({ vault, home: G.configHome(env), paths: [...own.map((f) => f.file), ...next.map((f) => f.real)] }, () => {
+  // A file that is a link is written where it leads, so the link stays; accept holds both names.
+  const mine = AR.nativeHosts(files).map((host) => ({ host, file: files[host], real: fs.realpathSync(files[host]) }));
+  if (!mine.length) throw new Error(`${target} has no agent file of its own to write`);
+  G.accept({ vault, home: G.configHome(env), paths: [...mine.map((f) => f.file), ...mine.map((f) => f.real)] }, () => {
+    // Read and rewritten in memory under the lock, once accept found no running duty changed them, so the new text never
+    // builds on a duty's change a check put back while accept waited. Every file first: one that cannot be read leaves
+    // them all as they were.
+    const next = mine.map((f) => {
+      const was = fs.readFileSync(f.real);
+      return { ...f, was, mode: fs.statSync(f.real).mode & 0o777, text: A.withInstructions(f.host, was.toString('utf8'), text) };
+    });
     if (before) before();
-    for (const f of next) fsx.writeAtomic(f.real, f.text, { mode: f.mode });
+    const done = [];
+    try {
+      for (const f of next) { fsx.writeAtomic(f.real, f.text, { mode: f.mode }); done.push(f); }
+    } catch (e) {
+      // A target never keeps half the new text: each file this call wrote goes back to the bytes read above.
+      const also = [];
+      for (const f of done) { try { fsx.writeAtomic(f.real, f.was, { mode: f.mode }); } catch (b) { also.push(`${f.file} could not be put back (${b.message})`); } }
+      if (undo) { try { undo(); } catch (u) { also.push(u.message); } }
+      throw also.length ? new Error([e.message, ...also].join('; ')) : e;
+    }
   });
   const ctl = AT.approvalDir(target, env);
   if (fs.existsSync(ctl)) AT.updateState(ctl, (s) => { s.sessions = {}; });
-  return own;
+  return mine.map(({ host, file }) => ({ host, file }));
 }
 
 /** The lowercase hex SHA-256 of a text's UTF-8 bytes: what an instructions card's Allow names (`--expect`). */
@@ -665,11 +679,15 @@ function decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs, ex
   if (choice === 'deny') claim();
   else {
     let claimed = false;
+    let withdrawn = false;
+    const withdraw = () => { fs.unlinkSync(answerFile(dir, req.card)); withdrawn = true; };
     try {
-      written = applyInstructions(vault, req.target, req.text, { env, cfg, dirs, before: () => { claim(); claimed = true; } });
+      written = applyInstructions(vault, req.target, req.text, { env, cfg, dirs, before: () => { claim(); claimed = true; }, undo: withdraw });
       applied = true;
     } catch (e) {
       if (!claimed) throw e; // refused before the card was answered: it stays open
+      // A write failed: what went in is put back and the answer withdrawn under the same lock, so the card is open again.
+      if (withdrawn) throw new Error(`${req.target}'s instructions were not written (${e.message}); card ${req.card} is still open`);
       why = e.message;
     }
   }

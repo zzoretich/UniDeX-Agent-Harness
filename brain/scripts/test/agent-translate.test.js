@@ -213,3 +213,11 @@ test('withInstructions: only the instructions change; every other key, table and
   assert.equal(A.withInstructions('codex', 'name = "a"', 'Body.'), 'name = "a"\ndeveloper_instructions = """\nBody.\n"""\n');
   assert.throws(() => A.withInstructions('codex', 'name = ', 'x'));
 });
+
+test('withInstructions: an empty frontmatter is one; a CRLF .md keeps CRLF throughout (F5)', () => {
+  assert.equal(A.withInstructions('claude', '---\n---\n\nOld body.\n', 'New body.'), '---\n---\n\nNew body.\n');
+  assert.equal(A.withInstructions('claude', '---\n---', 'New body.'), '---\n---\n\nNew body.\n');
+  const crlf = '---\r\nname: a\r\ndescription: b\r\n---\r\n\r\nOld body.\r\n';
+  assert.equal(A.withInstructions('claude', crlf, 'Line one.\nLine two.\r\n\r\nThree.'), '---\r\nname: a\r\ndescription: b\r\n---\r\n\r\nLine one.\r\nLine two.\r\n\r\nThree.\r\n');
+  assert.equal(A.withInstructions('claude', '---\r\n---\r\n', 'New body.'), '---\r\n---\r\n\r\nNew body.\r\n');
+});
