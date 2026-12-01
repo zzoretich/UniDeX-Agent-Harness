@@ -29,6 +29,9 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - An approval card that no one answers in an agent routine now expires, as a deny, before the routine stops waiting, so the routine records why it failed. A routine with its own shorter timeout names the card that is still open. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - **Agent Workspace is now Agents.** The rail button reads **Agents**, in the same place with the same count, and old links and the palette's Agent Workspace command still open it. The org tree, Needs you and each team's pane gave way to the agent list and the chats: a team's items and channel are in its lead's side panel, and its gates are cards in the Chief of Staff's chat. <!-- tour: agents.list, agents.panel -->
 
+### Removed
+- Agent Workspace's org tree and its filter, a team's Activity feed, the Needs you pane, **Seed the example team** (run `aos team init`), the header's counts and **sync now** (a stale agents list still syncs on its own), and the Items board view. Their work is in the Agents tab's list, chats and side panels.
+
 ### Security
 - An instructions card is approved against the exact text shown: the answer carries that text's SHA-256, and a different text is refused.
 - An agent's working folders can never be the runtime's own `persona/` folders (teams, agents, groups), the runtime, schedules or any instruction area.
@@ -36,9 +39,6 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - Trust and instruction files an agent changes during its turn are put back after it, and the user's own writes are kept.
 - The commands a turn started are stopped before that check; a command that detaches from the agent's process group is not covered (see SECURITY.md).
 - A proposed routine is created only from the text its card showed: the answer carries that text's SHA-256, and a different text is refused.
-
-### Removed
-- Agent Workspace's org tree and its filter, a team's Activity feed, the Needs you pane, **Seed the example team** (run `aos team init`), the header's counts and **sync now** (a stale agents list still syncs on its own), and the Items board view. Their work is in the Agents tab's list, chats and side panels.
 
 ## [2.10.0] — 2026-11-29
 
