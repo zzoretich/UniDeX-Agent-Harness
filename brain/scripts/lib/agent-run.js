@@ -774,9 +774,9 @@ function spentToday(deps) {
   try { return Number((deps.spentToday || require('../sdk/lib/spend-ledger.js').agentSpendToday)()) || 0; } catch { return 0; }
 }
 
-/** duty-guard around agent `id`'s Codex turn, as run-duty.sh does around a duty: snapshot() → { check() → result }. The
- *  snapshot is this worker's (its owner), so if the worker dies before check(), the reaper checks it (guardLeftover), or
- *  the next snapshot or accept() does. */
+/** duty-guard around agent `id`'s Codex turn, as run-duty.sh does around a duty: snapshot() → { check() → result,
+ *  host(pid, start) }. The snapshot is this worker's (its owner), so if the worker dies before check(), the reaper checks
+ *  it (guardLeftover), or the next snapshot or accept() does, once the host host() recorded is gone too. */
 function guardTurn(vault, env, notify, id) {
   const G = require('../persona/duty-guard.js');
   const slug = `${GUARD_SLUG}-${id}`;
@@ -789,6 +789,10 @@ function guardTurn(vault, env, notify, id) {
         try { result = G.check({ vault, slug, dir, notify }); } catch (e) { result = { error: e.message }; }
       }
       return result;
+    },
+    host(pid, start) {
+      // K1: the snapshot stays live while the host runs, so no other run's settle checks it away should the worker die
+      try { G.hostStarted(dir, { pid, start }); } catch { /* then it is live only while the worker is */ }
     },
   };
 }
@@ -899,7 +903,11 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   };
   const res = await runHost(who.bin, built.argv, {
     cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl, onStdout,
-    onSpawn: (pid) => { const childStart = T.processStart(pid); underStateLock(P.ctl, () => patchLock(P.ctl, run, { child: pid, childStart })); },
+    onSpawn: (pid) => {
+      const childStart = T.processStart(pid);
+      underStateLock(P.ctl, () => patchLock(P.ctl, run, { child: pid, childStart }));
+      if (guard) guard.host(pid, childStart);
+    },
   });
   if (broken) throw broken; // runTurn's finally checks the guard
   if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)

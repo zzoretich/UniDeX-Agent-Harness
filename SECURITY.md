@@ -312,13 +312,15 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   overlap, so a later snapshot inherits the baseline of the live snapshots taken before it (a path one of them recorded
   otherwise than the disk now has is recorded as the oldest one did, the ledger likewise): overlapping turns and duties
   cannot reinstate one another's tampering, whichever check ends first. A snapshot names its owner (the worker or
-  `run-duty.sh`, by pid and process start, as the one-turn lock does), so one a run that died left behind (a worker
-  killed with `kill -9`, a reboot) is dead: the reaper that closes the dead worker's run checks it once a host that
-  outlived the worker has been killed and has exited (one still there after a two-second wait leaves the run and the
-  snapshot to the next reap), and so does the next snapshot or user write (without that wait), which restores its tamper
-  (with the turn's card, a `STATE.md` flag and a notification) and removes it, and no later snapshot inherits from it. A
-  snapshot written before owners were recorded counts as dead too, and a run whose process start cannot be read takes
-  none and does not start (its live snapshot would look dead).
+  `run-duty.sh`, by pid and process start, as the one-turn lock does), and a Codex turn's also names its host once the
+  host starts, so one a run that died left behind (a worker killed with `kill -9`, a reboot) is dead once its owner and
+  that host are both gone. Until then it stays live: no other run's snapshot or user write checks it away, they inherit
+  from it and record into it, so what an orphaned host writes meanwhile is still the turn's to restore. Only the reaper
+  that closes the dead worker's run kills that host, and checks the snapshot once it has exited (a host still there after
+  a two-second wait leaves the run and the snapshot to the next reap). Otherwise the next snapshot or user write checks
+  it, which restores its tamper (with the turn's card, a `STATE.md` flag and a notification) and removes it, and no later
+  snapshot inherits from it. A snapshot written before owners were recorded counts as dead too, and a run whose process
+  start cannot be read takes none and does not start (its live snapshot would look dead).
   Inheritance never copies beneath a path already recorded, nor through a link in the snapshot folder. Each stored copy
   and its recorded entry come from one read of the file, and that read is the one compared with the earlier snapshots,
   so a write racing the snapshot can neither make them disagree nor slip in as its baseline. A live snapshot whose

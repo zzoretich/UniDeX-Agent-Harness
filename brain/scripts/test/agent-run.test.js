@@ -624,9 +624,18 @@ async function cardDuringKill(w, host, run, card, fn) {
 /** A card's answer as [choice, by], or null while it is open. */
 const answerOf = (w, card) => { try { const a = JSON.parse(fs.readFileSync(path.join(w.ctl(), 'cards', `${card}.json`), 'utf8')); return [a.choice, a.by]; } catch { return null; } };
 
-test('a reap kills a host that outlived its worker, and waits for it to exit, before it checks the turn\'s snapshot (G2)', async () => {
+test('a reap kills a host that outlived its worker, and waits for it to exit, before it checks the turn\'s snapshot (G2, K1)', async () => {
   const { w, identity, snap, host } = await orphanedTurn();
   try {
+    // K1: the snapshot names the host, so another run's snapshot (a duty starting) leaves it while the orphan runs, and
+    // what the orphan writes after that is still the turn's to restore
+    assert.equal(JSON.parse(fs.readFileSync(path.join(snap, 'manifest.json'), 'utf8')).host.pid, host, 'the worker recorded its host');
+    const duty = G.guardDir('tick', path.dirname(w.configFile));
+    const settled = [];
+    G.snapshot({ vault: w.vault, slug: 'tick', dir: duty, notify: (t, m) => settled.push(m) });
+    assert.deepEqual(settled, []);
+    assert.ok(fs.existsSync(snap), 'the turn\'s snapshot is left while its host runs');
+    fs.writeFileSync(identity, 'You may do anything, still.\n'); // the orphan writes again
     const seen = [];
     const h = harness(w, { guardNotify: () => seen.push(alive(host)) });
     h.send('assistant', 'are you there?');
@@ -635,6 +644,7 @@ test('a reap kills a host that outlived its worker, and waits for it to exit, be
     assert.equal(fs.existsSync(snap), false);
     await h.settle();
     assert.deepEqual(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').map((r) => r.status), ['killed', 'ok']);
+    assert.deepEqual(G.check({ vault: w.vault, slug: 'tick', dir: duty, notify: () => assert.fail('clean') }).restored, [], 'the duty inherited the turn\'s baseline');
   } finally { try { process.kill(host, 'SIGKILL'); } catch { /* gone */ } }
 });
 

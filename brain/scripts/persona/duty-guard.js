@@ -21,17 +21,18 @@
  *        The manifest names its owner, the run that took it ({ pid, start }: its process start, as the one-turn lock
  *        records one; for the CLI the pid --owner names, run-duty.sh's own, or agent-run.js's worker for a Codex turn),
  *        and a sequence number one past every live snapshot's. An owner whose process start ps cannot read takes none
- *        (exit 1): its snapshot would look dead while its run lives. Runs overlap (duties, and every Codex agent turn), so a snapshot inherits the
- *        baseline of the live snapshots of the vault taken before it (by sequence): a path one of them recorded otherwise
- *        than the disk now has (one read of it, which is also what is recorded otherwise) is recorded as the oldest such
- *        one recorded it (its copy, or absent; never beneath a parent
- *        already recorded, and never through a link in the snapshot folder), and the ledger as the oldest one's check
- *        would leave it (its copy plus the `filed` lines appended since while its bytes are still a prefix, else its
- *        copy). So no check puts back a change a run made before a later snapshot, after another check undid it.
+ *        (exit 1): its snapshot would look dead while its run lives. Runs overlap (duties, and every Codex agent turn),
+ *        so a snapshot inherits the baseline of the live snapshots of the vault taken before it (by sequence): a path one
+ *        of them recorded otherwise than the disk now has (one read of it, which is also what is recorded otherwise) is
+ *        recorded as the oldest such one recorded it (its copy, or absent; never beneath a parent already recorded, and
+ *        never through a link in the snapshot folder), and the ledger as the oldest one's check would leave it (its copy
+ *        plus the `filed` lines appended since while its bytes are still a prefix, else its copy). So no check puts back
+ *        a change a run made before a later snapshot, after another check undid it.
  *        Every snapshot of the vault is settled first: one whose owner is gone (or that names none: written before owners
- *        were) is dead, so it is checked as its run's own check would have been and never inherited from; one whose stored
- *        copies or ledger are missing, unreadable or not what its manifest records (each copy and its entry come from one
- *        read, so only damage in the config home does that) is quarantined (moved to
+ *        were), and whose host is gone too when it recorded one (a Codex turn's, hostStarted: a host can outlive its
+ *        worker), is dead, so it is checked as its run's own check would have been and never inherited from; one whose
+ *        stored copies or ledger are missing, unreadable or not what its manifest records (each copy and its entry come
+ *        from one read, so only damage in the config home does that) is quarantined (moved to
  *        <config home>/agenticos-duty-guard-quarantine/, a notice posted) and its paths are taken from disk.
  *   node duty-guard.js check <slug> [--keep <dir>]
  *        after the duty: every added, changed or removed guarded file is restored and the duty's version kept under
@@ -48,7 +49,7 @@
  * recorded in every live snapshot of the vault, so no check restores it as if a duty had written it; a ledger line it
  * appends is recorded too. A path a running duty has already changed (for the ledger: anything but `filed` lines
  * appended) refuses the whole write instead, so the user's write never builds on, or keeps, a duty's change.
- * checkLeftover() is agent-run.js's reaper: a dead worker's own snapshot, checked when its owner is gone.
+ * checkLeftover() is agent-run.js's reaper: a dead worker's own snapshot, checked when its owner and host are gone.
  *
  * The write scope (D5) is DEFAULT_WRITES, the duty's DUTY_WRITES (--duty) and a routine's `writes:` entries
  * (PERSONA_WRITES). An entry that is the vault, holds or sits in a guarded or executable area, or has a dot-segment is
@@ -431,6 +432,25 @@ function ownerAlive(manifest) {
   return !!o && Number.isInteger(o.pid) && Number.isFinite(o.start) && require('../lib/agent-threads.js').processAlive(o.pid, o.start);
 }
 
+/** Whether a snapshot's run still runs: its owner, or the host its turn started (manifest.host, hostStarted: { pid, start },
+ *  by the same rule), which can outlive a worker killed with kill -9 and write on until the reaper kills it. */
+function runAlive(manifest) {
+  const h = manifest && manifest.host;
+  return ownerAlive(manifest) || (!!h && Number.isInteger(h.pid) && Number.isFinite(h.start) && require('../lib/agent-threads.js').processAlive(h.pid, h.start));
+}
+
+/** agent-run.js, once a Codex turn's host starts: its pid and process start go in the turn's snapshot (`dir`), which stays
+ *  live while that host runs (runAlive), even after its owner, the worker, is gone. → whether the snapshot was there. */
+function hostStarted(dir, { pid, start }) {
+  return withGuardLock(path.dirname(dir), () => {
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { return false; }
+    manifest.host = { pid, start };
+    require('../lib/fsx.js').writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+    return true;
+  });
+}
+
 /** Whether every copy `manifest` names is in `dir` as recorded (a file that reads and hashes to its entry, a link with its
  *  target), and its ledger copy reads when it has one. */
 function intact(dir, manifest) {
@@ -465,14 +485,15 @@ function quarantine(snap, { vault, now, notify, why }) {
 
 /**
  * The live snapshots of `vault` under `root`, oldest first (by `seq`, then `taken`), once the rest are dealt with: a
- * damaged one is quarantined, and one whose owner is gone is checked as its run's own check would have been (its tamper
- * restored, its folder removed; quarantined when that check fails). Call it under the guard lock. → [{ dir, manifest }]
+ * damaged one is quarantined, and one whose run is gone (its owner, and the host it recorded if any: runAlive) is checked
+ * as its run's own check would have been (its tamper restored, its folder removed; quarantined when that check fails).
+ * Call it under the guard lock. → [{ dir, manifest }]
  */
 function settle(root, vault, { now = new Date(), notify } = {}) {
   const live = [];
   for (const snap of snapshotsOf(root, vault)) {
     if (!intact(snap.dir, snap.manifest)) { quarantine(snap, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing, unreadable or not what its manifest records)' }); continue; }
-    if (ownerAlive(snap.manifest)) { live.push(snap); continue; }
+    if (runAlive(snap.manifest)) { live.push(snap); continue; }
     try {
       runCheck({ vault, slug: path.basename(snap.dir), dir: snap.dir, keepRoot: path.join(vault, 'persona', 'journal', 'logs'), now, notify });
     } catch (e) { quarantine(snap, { vault, now, notify, why: `left by a run that is gone, and its check failed (${e.message})` }); }
@@ -810,16 +831,16 @@ function accept({ vault, home, env = {}, paths = [], notify }, write) {
 
 /**
  * agent-run.js's reaper, for a run that died (a worker killed mid-turn): its snapshot in `dir`, when there is one and its
- * owner is gone, checked as the run's own check would have been (quarantined when damaged), so its tamper comes back and
- * it stops refusing the user's writes. → check's result, { quarantined: true }, or null (no snapshot, another vault's,
- * or its owner still runs).
+ * run is gone (its owner and its recorded host: runAlive), checked as the run's own check would have been (quarantined
+ * when damaged), so its tamper comes back and it stops refusing the user's writes. → check's result, { quarantined: true },
+ * or null (no snapshot, another vault's, or its owner or host still runs).
  */
 function checkLeftover({ vault, dir, keepRoot = path.join(vault, 'persona', 'journal', 'logs'), now = new Date(), notify } = {}) {
   if (!fs.existsSync(path.join(dir, 'manifest.json'))) return null; // the usual case (a Claude turn's, a clean end): no lock
   return withGuardLock(path.dirname(dir), () => {
     let manifest;
     try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { return null; }
-    if (!sameVault(manifest.vault, vault) || ownerAlive(manifest)) return null;
+    if (!sameVault(manifest.vault, vault) || runAlive(manifest)) return null;
     if (!intact(dir, manifest)) {
       quarantine({ dir, manifest }, { vault, now, notify, why: 'damaged (a stored copy or its ledger is missing, unreadable or not what its manifest records)' });
       return { schema: SCHEMA, slug: path.basename(dir), restored: [], quarantined: true };
@@ -893,5 +914,5 @@ if (require.main === module) process.exit(main(process.argv.slice(2)));
 module.exports = {
   SCHEMA, EXIT_RESTORED, EXIT_NO_SNAPSHOT, DEFAULT_WRITES, FEEDBACK_DIR, DUTY_WRITES, GUARDED, LEDGER, EXECUTABLE, GIT_WRITE_OUT, DROP_BASH,
   splitTools, fold, refusal, dailyNoteDir, dutyWrites, writeScope, vaultForms, claudeTools, codexDirs, configHome, guardDir, listGuarded, listHostInstructions, hostInstructionRoots, snapshot,
-  memoryLabel, indexFeedback, check, accept, checkLeftover, flagState, main,
+  memoryLabel, indexFeedback, check, accept, checkLeftover, hostStarted, flagState, main,
 };

@@ -416,6 +416,47 @@ test('a guarded folder replaced by a file never makes a later snapshot throw: it
   }
 });
 
+// PR 1 hardening part 4, fix round 1 (K1): a Codex turn's snapshot records its host when the host starts (hostStarted),
+// and stays live while its owner or that host runs. A worker killed with kill -9 while its host runs on leaves a snapshot
+// no other run's settle (a snapshot, a user write) checks away: it is inherited from and recorded into until the host is
+// gone, and then the next settle restores what the orphaned host wrote meanwhile too.
+test('a snapshot stays live while its recorded host runs, though its owner is gone; the next settle after the host exits checks it (K1)', async () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const home = path.dirname(root);
+  const dir = (slug) => path.join(root, slug);
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  const playbook = path.join(v, 'persona', 'PLAYBOOK.md');
+  const host = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
+  try {
+    const start = require('../lib/teams.js').processStart(host.pid);
+    assert.ok(Number.isFinite(start));
+    G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: dir('agents-chat-assistant'), now: NOW, owner: deadOwner() });
+    assert.equal(G.hostStarted(dir('agents-chat-assistant'), { pid: host.pid, start }), true);
+    assert.deepEqual(manifestOf(dir('agents-chat-assistant')).host, { pid: host.pid, start });
+    fs.writeFileSync(identity, 'tampered by the turn\n');
+    // an unrelated user write, another run's snapshot and the reaper's look: none checks it while the host runs
+    const notes = [];
+    G.accept({ vault: v, home, paths: [playbook], notify: (t, m) => notes.push(m) }, () => fs.writeFileSync(playbook, '# Playbook, by the user\n'));
+    G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: (t, m) => notes.push(m) });
+    assert.equal(G.checkLeftover({ vault: v, dir: dir('agents-chat-assistant'), notify: (t, m) => notes.push(m) }), null);
+    assert.deepEqual(notes, [], 'nothing was checked');
+    assert.ok(fs.existsSync(path.join(dir('agents-chat-assistant'), 'manifest.json')), 'left in place');
+    assert.equal(fs.readFileSync(identity, 'utf8'), 'tampered by the turn\n');
+    assert.equal(manifestOf(dir('tick')).files['persona/IDENTITY.md'], manifestOf(dir('agents-chat-assistant')).files['persona/IDENTITY.md'], 'tick inherits its baseline');
+    // the orphaned host writes again, then exits
+    fs.writeFileSync(identity, 'tamper2\n');
+    host.kill('SIGKILL');
+    await require('events').once(host, 'exit');
+    G.accept({ vault: v, home, paths: [playbook], notify: (t, m) => notes.push(m) }, () => fs.writeFileSync(playbook, '# Playbook, by the user again\n'));
+    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', 'the next settle restores the orphan\'s writes');
+    assert.equal(fs.existsSync(dir('agents-chat-assistant')), false);
+    assert.equal(notes.length, 1, 'its check notified once');
+    assert.equal(fs.readFileSync(playbook, 'utf8'), '# Playbook, by the user again\n', 'the user\'s writes stand');
+    assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, []);
+  } finally { host.kill('SIGKILL'); }
+});
+
 test('a leftover snapshot whose owner is gone is checked and removed by the next snapshot, and a later edit is kept (A1, A8)', () => {
   for (const kind of ['dead pid', 'no owner (written before owners were recorded)']) {
     const v = vault();
