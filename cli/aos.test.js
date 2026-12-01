@@ -1170,6 +1170,31 @@ test('init over an install from before 2.0 pins what it runs on, as upgrade does
   assert.equal(readJson(path.join(fresh.vault, 'brain', 'config.json')).persona.model, 'claude-opus-5-5', 'a new install starts on the chief role');
 });
 
+// T9-R1: `aos routines new` gets --dry-run and --json, which it refuses (exit 2) before it writes or syncs anything.
+test('aos routines new refuses --dry-run and --json (exit 2), writing nothing and syncing nothing', () => {
+  const sb = sandbox();
+  fs.mkdirSync(path.join(sb.vault, 'brain', '_index'), { recursive: true });
+  fs.writeFileSync(path.join(sb.cfg, 'agenticos.json'), JSON.stringify({ vault: sb.vault, node: process.execPath }));
+  // Fakes for the two OS schedulers (cli/schedule.js AOS_*_BIN seams): nothing here may touch the real launchd or crontab.
+  const sched = path.join(sb.dir, 'scheduler.log');
+  const fake = path.join(sb.dir, 'fake-scheduler');
+  fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${JSON.stringify(sched)}\n[ "$1" = "-l" ] && { echo "no crontab for test" >&2; exit 1; }\ncat > /dev/null\n`, { mode: 0o755 });
+  const env = { AOS_LAUNCHCTL_BIN: fake, AOS_CRONTAB_BIN: fake };
+  const file = path.join(sb.vault, 'brain', 'routines', 'brief.md');
+  const argv = (...extra) => ['routines', 'new', 'brief', '--name', 'Brief', '--schedule', '0 9 * * *', '--agent', 'persona', ...extra, '--', 'Read', 'the', 'inbox.'];
+  for (const flag of ['--dry-run', '--json']) {
+    const r = aos(sb, argv(flag), env);
+    assert.equal(r.status, 2, `${flag}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, new RegExp(`routines new has no ${flag}; nothing was written`));
+    assert.equal(fs.existsSync(file), false, `${flag}: no routine written`);
+    assert.equal(fs.existsSync(sched), false, `${flag}: no sync`);
+  }
+  const r = aos(sb, argv(), env);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(fs.readFileSync(file, 'utf8'), /^agent: persona$/m);
+  assert.ok(fs.existsSync(sched), 'the real command syncs, through the fake scheduler');
+});
+
 test('the migrate flags are refused outside aos migrate (usage, exit 2)', () => {
   const sb = sandbox();
   for (const args of [['doctor', '--undo'], ['upgrade', '--apply'], ['status', '--chief'], ['doctor', '--decline'], ['provider', '--status']]) {

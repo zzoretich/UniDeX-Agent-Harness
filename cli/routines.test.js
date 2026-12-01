@@ -321,3 +321,16 @@ test('routines new writes a valid routine and syncs; refused headless', async ()
   assert.equal(fs.existsSync(path.join(w.dir, 'nightly.md')), false);
   assert.equal(synced, 1);
 });
+
+// T9-R1: --dry-run and --json reach new's parser, which refuses both: a preview must never write a routine or schedule it.
+test('routines new refuses --dry-run and --json with a usage error, writing nothing and syncing nothing', async () => {
+  const w = world();
+  let synced = 0;
+  const opts = { configDir: w.configDir, io: w.io, installSchedules: () => { synced++; return { platform: 'linux', written: [], removed: [], labels: [], warnings: [] }; } };
+  for (const flag of ['--dry-run', '--json']) {
+    await assert.rejects(() => R.main(['new', 'brief', '--name', 'Brief', '--schedule', '0 9 * * *', '--agent', 'persona', flag, '--', 'Read.'], opts),
+      (e) => e instanceof R.UsageError && new RegExp(`^routines new has no ${flag}; nothing was written$`).test(e.message), flag);
+  }
+  assert.equal(fs.existsSync(path.join(w.dir, 'brief.md')), false);
+  assert.equal(synced, 0);
+});

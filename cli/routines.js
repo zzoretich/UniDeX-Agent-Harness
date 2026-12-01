@@ -16,7 +16,9 @@
  *   new <slug> --name <t> --schedule "<cron>" --agent <id> -- <prompt>
  *                        a prompt routine that runs as that agent (agents-chat D13, §4.5: a routine card's Create runs
  *                        it, through newRoutine), written as a new file (never over one) once the store validates it,
- *                        then sync. Refused headless (AOS_HEADLESS=1, as wrap_session is): only the user creates one
+ *                        then sync. Refused headless (AOS_HEADLESS=1, as wrap_session is): only the user creates one.
+ *                        It has no --dry-run and no --json (like enable, disable and sync, it prints lines): either is a
+ *                        usage error before anything is written (T9-R1)
  * Runs from the checkout (node cli/aos.js) and from the vendored <vault>/brain/scripts/cli/ (the aos launcher):
  * the store, cron and host-routines modules are looked up next to this file first, then in the checkout.
  * Zero dependencies; every external effect is injectable (opts).
@@ -227,6 +229,8 @@ function parseNew(argv) {
   const usage = 'usage: aos routines new <slug> --name <text> --schedule "<cron>" --agent <id> -- <prompt>';
   const at = argv.indexOf('--');
   const head = at === -1 ? argv : argv.slice(0, at);
+  // A preview that wrote for real would be worse than none (T9-R1): refused first, whatever else is missing.
+  for (const flag of ['--dry-run', '--json']) if (head.includes(flag)) throw new UsageError(`routines new has no ${flag}; nothing was written`);
   const f = { prompt: at === -1 ? '' : argv.slice(at + 1).join(' ') };
   const words = [];
   for (let i = 1; i < head.length; i++) {

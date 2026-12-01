@@ -1278,12 +1278,14 @@ async function workspace(sub, flags) {
   }
 }
 
-/** `aos routines <verb>` — cli/routines.js. `new` gets its value flags back and `-- <prompt>` (agents-chat §4.5). */
+/** `aos routines <verb>` — cli/routines.js. `new` gets its value flags back and `-- <prompt>` (agents-chat §4.5), and
+ *  --dry-run, --json and --refresh too, so its own parser refuses them: a preview never writes a routine (T9-R1). */
 async function routines(sub, flags, text) {
   const R = require('./routines.js');
+  const bools = [...(flags.json ? ['--json'] : []), ...(flags.dryRun ? ['--dry-run'] : []), ...(flags.refresh ? ['--refresh'] : [])];
   const argv = sub[0] === 'new'
-    ? [...sub, ...['name', 'schedule', 'agent'].flatMap((k) => (flags[k] === undefined ? [] : [`--${k}`, flags[k]])), ...(text === undefined ? [] : ['--', text])]
-    : [...sub, ...(flags.json ? ['--json'] : []), ...(flags.dryRun ? ['--dry-run'] : []), ...(flags.refresh ? ['--refresh'] : [])];
+    ? [...sub, ...['name', 'schedule', 'agent'].flatMap((k) => (flags[k] === undefined ? [] : [`--${k}`, flags[k]])), ...bools, ...(text === undefined ? [] : ['--', text])]
+    : [...sub, ...bools];
   try {
     return await R.main(argv, { io: console });
   } catch (e) {
