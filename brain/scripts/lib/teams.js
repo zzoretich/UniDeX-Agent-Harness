@@ -6,7 +6,8 @@
  *   TEAM.md           roster and policy in frontmatter: a strict YAML subset (`key: value`, inline `[a, b]` and
  *                     `{a: 1}`, and one `members:` list of flat maps), which `set` and `member` rewrite line by line
  *   board.jsonl       work items, append-only snapshots; the last row for an id is the item (D1)
- *   channel.jsonl     the team's thread, one post per line
+ *   channel.jsonl     the team's thread, one post per line; each post is also a `team` row in the lead's chat
+ *                     (agents-chat D22, noteLead), unless the lead wrote it
  *   runs.jsonl        one row per finished run (team-run.js)
  *   running/<run>.json  a live run's marker: the dispatcher's pid and host, until its row lands (D7)
  *   STATE.md          the lead's three lines; DISABLED  the kill switch
@@ -244,7 +245,26 @@ function leadOf(t) { return member(t, t.lead); }
 
 // ── channel ──
 
-function post(t, { from, item, kind = 'note', text }, { now = new Date() } = {}) {
+/**
+ * A `team` row in the team lead's chat (agents-chat D22: a finished seat run, team-run.js; a channel post, post()), the
+ * row `aos agent note <lead> --kind team --slug <team>` writes (agent-run.js noteRow), which starts no turn. The lead's
+ * agent is its TEAM.md `agent`, else <team>-<lead>, as a seat's is. Never throws: → null, or { agent, error } when the
+ * row was not written, for the caller's one line.
+ */
+function noteLead(t, { status, text }) {
+  const lead = leadOf(t);
+  if (!lead) return null;
+  const agent = lead.agent || `${t.id}-${lead.id}`;
+  try {
+    require('./agent-run.js').noteRow(t.vault || path.resolve(t.dir, '..', '..', '..'), agent, { kind: 'team', slug: t.id, status, text });
+    return null;
+  } catch (e) { return { agent, error: e.message }; }
+}
+
+/** One post in the channel, and (D22) a `team` row in the lead's chat: status the post's kind, text `<from>[ on <item>]:
+ *  <text>`. Never for the lead's own post, nor for one sent from the lead's chat (`toLead: false`), so nothing echoes
+ *  back into the chat it came from. A row that cannot be written is one line through `warn`; the post stands. */
+function post(t, { from, item, kind = 'note', text }, { now = new Date(), toLead = true, warn = (s) => process.stderr.write(s) } = {}) {
   const allowed = new Set([...t.members.map((m) => m.id), t.reportsTo, 'user', 'dispatch'].filter(Boolean));
   if (!allowed.has(from)) throw new UsageError(`--from must be a member of ${t.id}, user or dispatch: got ${from || 'nothing'}`);
   if (!KINDS.includes(kind)) throw new UsageError(`--kind must be one of ${KINDS.join(', ')}`);
@@ -252,6 +272,10 @@ function post(t, { from, item, kind = 'note', text }, { now = new Date() } = {})
   if (item && !boardItems(t).has(item)) throw new Refusal(`no board item ${item} on ${t.id}`);
   const row = { schema: 1, ts: now.toISOString(), team: t.id, from, item: item || null, kind, text: String(text).trim().slice(0, MAX_TEXT) };
   appendJsonl(path.join(t.dir, 'channel.jsonl'), row);
+  if (toLead && from !== t.lead) {
+    const miss = noteLead(t, { status: kind, text: `${from}${row.item ? ` on ${row.item}` : ''}: ${row.text}` });
+    if (miss) { try { warn(`team: ${miss.agent}'s chat did not get the post's row (${miss.error})\n`); } catch { /* the post stands */ } }
+  }
   return row;
 }
 function tail(t, { n = 20, item } = {}) {
@@ -734,5 +758,5 @@ module.exports = {
   teamsRoot, parseScalar, formatScalar, parseFrontmatter, rewriteMember, addMemberBlock, removeMemberBlock, readTeam, listTeams, chiefTeam,
   guardPut, readJsonl, appendJsonl, boardItems, owners, member, leadOf, post, tail, withLock, withBoard, matches, checkExpect, writeItem, put,
   decideGate, setBudget, setPaused, presetsFor, setMember, agentFiles, memberIdFor, addMember, removeMember, initTeam, newTeam,
-  runningDir, processStart, dispatchAlive, liveMarkers, reapKilledRuns, runLine, waitForRun, memberStatus, pendingGates, readState,
+  runningDir, processStart, dispatchAlive, liveMarkers, reapKilledRuns, runLine, waitForRun, memberStatus, pendingGates, readState, noteLead,
 };

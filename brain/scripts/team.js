@@ -170,7 +170,7 @@ async function main(argv, {
       }
       case 'post': {
         need(2, '<team> <text>');
-        const r = T.post(team(rest[0]), { from: flags.from, item: flags.item, kind: flags.kind || 'note', text: rest.slice(1).join(' ') });
+        const r = T.post(team(rest[0]), { from: flags.from, item: flags.item, kind: flags.kind || 'note', text: rest.slice(1).join(' ') }, { warn: stderr });
         say(`posted ${r.kind} as ${r.from}${r.item ? ` on ${r.item}` : ''}`);
         return 0;
       }

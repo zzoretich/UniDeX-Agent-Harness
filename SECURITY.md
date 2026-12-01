@@ -371,13 +371,18 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   so a routine never spends the agents' daily budget, nor an agent's chat the routines'. The worker writes the routine's
   result row in the agent's thread once, however the turn ends (a reaped run's `killed`, a stopped one's `stopped`).
   An agent only proposes a routine (`routine_propose`): a `routine` card in its own chat for a prompt routine that runs
-  as that agent and no other, its name, schedule and prompt checked by the routines store first. Only the user's
+  as that agent and no other, its name, schedule and prompt checked by the routines store first. As with
+  `agent_instructions`, an interactive session counts as the Chief of Staff while the persona is on, so it may post one
+  to the Chief of Staff's chat (a routine that runs as `persona`); with no caller (any other headless job, or a Codex
+  server that does not forward the agent's identity) the tool is refused. Either way, only the user's
   Create makes it: `decide <agent> <card> allow --expect <sha256>`, refused headless, whose hash must be that of the
   body built from the request file's fields (the row is never trusted), then `aos routines new` (refused headless too)
   writes `brain/routines/<slug>.md` as a new file, never over one, and syncs. Create runs the `aos routines` copy
   beside the runtime (`brain/scripts/cli/`), never one above it. The card expires and is withdrawn as every card is.
   A duty's journal line and a finished seat run's summary are rows in the Chief of Staff's or the lead's chat
-  (`agent.js note`), written by the runner, never by the duty or the seat; a row starts no turn.
+  (`agent.js note`), written by the runner, never by the duty or the seat; a row starts no turn. Each channel post is
+  also a row in its team lead's chat (a seat's `aos team post` included, headless): text only, invisible characters
+  dropped, never the lead's own post, never read back as a permission, and it too starts no turn.
 - **The Codex residual.** A Codex agent's sandbox includes its own chat folder, `thread.jsonl` with it (Codex has no
   per-file deny), so it can rewrite or forge rows in its own thread, and only there. Rows are what the tab shows, never
   what the runtime trusts: the queue, sessions, working folders, cards and allow list live in the control folder, the

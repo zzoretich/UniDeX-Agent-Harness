@@ -109,8 +109,9 @@
  *     the ref from anyone else is not it); agent_ask looks for its answer with it. routineIn(thread, ref, from) is the
  *     same for a routine's row (from routine:<slug>).
  *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22): a duty's
- *     journal line (run-duty.sh), a seat run's summary (team-run.js). Its text, a model's words, loses its invisible
- *     characters first (invisible.js; line breaks and tabs stay), as every row an agent writes for the user does.
+ *     journal line (run-duty.sh), a seat run's summary or a channel post (teams.js noteLead). Its text, a model's words,
+ *     loses its invisible characters first (invisible.js; line breaks and tabs stay), as every row an agent writes for
+ *     the user does.
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
  *     never reads the config home.
