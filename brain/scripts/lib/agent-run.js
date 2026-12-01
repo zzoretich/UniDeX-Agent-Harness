@@ -66,20 +66,23 @@
  *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
  *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped }>: drops the queue (each
  *     dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards (agent-approve.js
- *     stopCards: `by: stopped`, a decision row each), stops the running turn's host (SIGTERM, SIGKILL after
- *     graceMs; never the worker, whose finally still runs the turn's guard check and closes the run), and reaps the lock
- *     if the worker is gone. Once the host has exited it denies the turn's open cards again, so one the host posted
- *     before its SIGTERM landed is denied too; a host that never exits leaves that card to expire.
- *   reapIfDead(pathsFor(…), { now, notify })  →  the reaped lock record, or null. A lock whose pid is dead (or reused)
- *     goes now; one that cannot be read goes once it is STALE_LOCK_MS old. Its run gets a `run` end row `status: killed`
- *     unless it has one, a host that outlived its worker is stopped, and stray running.*.tmp files are swept. No process
- *     is ever signalled unless the lock recorded its start time and that time still matches. When the run served a
- *     handoff, its `killed` answer goes in the thread and the record's `owed` lists it, for deliverAnswers once the state
- *     lock is released; when the worker had written its answer (from agent:<id>; a row from anyone else is not it) but
- *     died before the asker had it, `owed` lists that row, so the asker still gets it (or its report-back turn). The
- *     run's guard snapshot, left when its worker died before the check (a Codex turn), is checked as that check would
- *     have been (duty-guard checkLeftover, `notify` its notifier): its tamper restored with the trust-files card, and its
- *     snapshot no longer refuses the user's writes.
+ *     stopCards: `by: stopped`, a decision row each), stops the running turn's host (SIGTERM, then after graceMs SIGKILL
+ *     and a wait of at most KILL_WAIT_MS for it to exit; never the worker, whose finally still runs the turn's guard check
+ *     and closes the run), and reaps the lock if the worker is gone. Once the host has exited, or that wait ended with it
+ *     still there, it denies the turn's open cards again, so one the host posted before its SIGTERM landed is denied too;
+ *     a card a host that never exits posts after that is left to expire. A worker already dead is reaped first (the
+ *     reaper's wait for its host included), and its run's cards are denied after it.
+ *   reapIfDead(pathsFor(…), { now, notify, killWaitMs })  →  the reaped lock record, or null. A lock whose pid is dead (or
+ *     reused) goes now; one that cannot be read goes once it is STALE_LOCK_MS old. A host that outlived its worker gets
+ *     SIGKILL and a wait of at most killWaitMs (KILL_WAIT_MS) to exit; one still there after it leaves the lock, its run
+ *     and its snapshot as they are, for the next reap (null). Then its run gets a `run` end row `status: killed` unless
+ *     it has one, and stray running.*.tmp files are swept. No process is ever signalled unless the lock recorded its
+ *     start time and that time still matches. When the run served a handoff, its `killed` answer goes in the thread and
+ *     the record's `owed` lists it, for deliverAnswers once the state lock is released; when the worker had written its
+ *     answer (from agent:<id>; a row from anyone else is not it) but died before the asker had it, `owed` lists that row,
+ *     so the asker still gets it (or its report-back turn). The run's guard snapshot, left when its worker died before
+ *     the check (a Codex turn), is checked as that check would have been (duty-guard checkLeftover, `notify` its
+ *     notifier): its tamper restored with the trust-files card, and its snapshot no longer refuses the user's writes.
  *   reapAgent(vault, id, { env, deps })  →  the reaped lock record, or null: reapIfDead under the agent's state lock, then
  *     deliverAnswers for what it owes. When the reap freed the lock and inputs are still queued (a handoff queued behind
  *     the dead run), it starts their worker as startTurn would (the spawn marker; deps.workerSpawn, else a real fork).
@@ -128,6 +131,11 @@ const AGENT_JS = path.join(__dirname, '..', 'agent.js');
 const DIRECT = 'direct';
 const STALE_LOCK_MS = AT.STALE_LOCK_MS;
 const STOP_GRACE_MS = 5000;
+/** How long a host sent SIGKILL gets to exit (killHost): stop's wait after its grace period (never more than its graceMs),
+ *  and the reaper's for a host that outlived its worker, which it waits out under the state lock. */
+const KILL_WAIT_MS = 2000;
+/** How often stop and killHost look again. */
+const STOP_POLL_MS = 100;
 const REAP_SCAN_ROWS = 500;
 const ERR_TAIL = 4000;
 /** The duty-guard snapshot a Codex chat turn runs under: agents-chat-<id>, one per agent (one turn each: the one-turn
@@ -404,6 +412,20 @@ function signal(pid, sig) {
   try { process.kill(pid, sig); } catch { /* gone */ }
 }
 
+/** SIGKILL the host `pid` while it is still the process the lock recorded (`start`), and wait at most `ms` for it to exit,
+ *  blocking (the reaper waits under the state lock). stop calls it after its grace period, the reaper for a host that
+ *  outlived its worker. → whether it is gone (true too for none). */
+function killHost(pid, start, ms = KILL_WAIT_MS) {
+  if (!sameProcess(pid, start)) return true;
+  signal(pid, 'SIGKILL');
+  const until = Date.now() + ms;
+  while (sameProcess(pid, start)) {
+    if (Date.now() >= until) return false;
+    fsx.sleepSync(STOP_POLL_MS);
+  }
+  return true;
+}
+
 /** Whether a worker is starting (state.spawning, set by whoever started it, cleared by the worker, or by its spawner when
  *  the spawn fails; stale after STALE_LOCK_MS, and at once when it is stamped in the future: the clock went back). */
 function starting(s) {
@@ -473,13 +495,15 @@ function guardLeftover(P, notify) {
 }
 
 /** See the module comment. Call it under the state lock, so two senders never both close one run. `notify` is the guard
- *  check's notifier (tests'). */
-function reapIfDead(P, { now = Date.now(), notify } = {}) {
+ *  check's notifier (tests'); `killWaitMs` how long a host that outlived its worker gets to exit. */
+function reapIfDead(P, { now = Date.now(), notify, killWaitMs = KILL_WAIT_MS } = {}) {
   sweepTmp(P.ctl, now);
   const info = AT.lockInfo(P.ctl);
   if (!info || info.alive) return null;
   if (info.unreadable && !(Number.isFinite(info.mtimeMs) && now - info.mtimeMs > STALE_LOCK_MS)) return null;
-  if (sameProcess(info.child, info.childStart)) signal(info.child, 'SIGTERM'); // a host that outlived its worker
+  // A host that outlived its worker is killed and gone before its run is closed and its guard snapshot checked: one still
+  // running could write after the check. One that does not exit in time keeps the lock and the snapshot for the next reap.
+  if (!killHost(info.child, info.childStart, killWaitMs)) return null;
   if (info.run) {
     try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }); } catch { /* the thread cannot be written: runs.jsonl has it */ }
   }
@@ -985,9 +1009,10 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
 // ── stop, note, list ──
 
 /** See the module comment. */
-async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS, pollMs = 100, deps = {} } = {}) {
+async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS, pollMs = STOP_POLL_MS, deps = {} } = {}) {
   const P = pathsFor(vault, id, env);
   if (!fs.existsSync(P.ctl)) return { stopped: false, run: null, reaped: false, dropped: 0 };
+  const killWaitMs = Math.min(graceMs, KILL_WAIT_MS);
   let dropped = 0;
   let reaped = null;
   let info = null;
@@ -1001,12 +1026,14 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
       try { owed.push({ input: q, row: AT.appendRow(P.thread, answerRow(id, q, STOPPED)) }); } catch { /* the thread cannot take it */ }
     }
     s.queue = [];
-    reaped = reapIfDead(P, { notify: deps.guardNotify });
+    reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs });
     if (reaped && reaped.owed) owed.push(...reaped.owed);
     info = reaped ? null : AT.lockInfo(P.ctl);
     if (info && info.alive && info.run) patchLock(P.ctl, info.run, { stopping: true });
-    // The stopped turn's open cards are denied before its host is signalled, so a waiting call hears it was stopped.
-    const run = reaped ? reaped.run : info && info.alive ? info.run : null;
+    // The stopped turn's open cards are denied before its host is signalled, so a waiting call hears it was stopped. A dead
+    // worker's are denied after the reap waited for its orphaned host (gone, or still there past the wait: its lock is
+    // left, run and all), so one that host posted before then is denied too.
+    const run = reaped ? reaped.run : info && info.run ? info.run : null;
     try { require('./agent-approve.js').stopCards(vault, id, run, { env }); } catch { /* a cards folder that is not one: they expire */ }
   });
   deliverAnswers(vault, id, owed, { env, deps });
@@ -1022,13 +1049,13 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   if (await wait(graceMs)) { lateCards(); return { stopped: true, run, reaped: false, dropped }; } // the worker waited for its host
   // Only the host is killed, never the worker: its finally still runs the turn's guard check and closes the run (A1).
   const i = AT.lockInfo(P.ctl);
-  if (i && i.run === run && i.alive && sameProcess(i.child, i.childStart)) signal(i.child, 'SIGKILL');
-  await wait(Math.min(graceMs, 2000));
-  AT.updateState(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify }); });
+  if (i && i.run === run && i.alive) killHost(i.child, i.childStart, killWaitMs);
+  await wait(killWaitMs);
+  AT.updateState(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs }); });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
-  // The host the run's lock last named: a host that never exits leaves its late card to expire.
-  const host = [AT.lockInfo(P.ctl), i, info].find((x) => x && x.run === run && x.child);
-  if (!host || !sameProcess(host.child, host.childStart)) lateCards();
+  // Whether the host exited or is still there after the wait: what it posted until now is denied; a card a host that
+  // never exits posts later is left to expire.
+  lateCards();
   return { stopped: gone(), run, reaped: !!reaped, dropped };
 }
 

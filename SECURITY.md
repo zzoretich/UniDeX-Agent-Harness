@@ -313,10 +313,12 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   otherwise than the disk now has is recorded as the oldest one did, the ledger likewise): overlapping turns and duties
   cannot reinstate one another's tampering, whichever check ends first. A snapshot names its owner (the worker or
   `run-duty.sh`, by pid and process start, as the one-turn lock does), so one a run that died left behind (a worker
-  killed with `kill -9`, a reboot) is dead: the reaper that closes the dead worker's run checks it, and so does the next
-  snapshot or user write, which restores its tamper (with the turn's card, a `STATE.md` flag and a notification) and
-  removes it, and no later snapshot inherits from it. A snapshot written before owners were recorded counts as dead too,
-  and a run whose process start cannot be read takes none and does not start (its live snapshot would look dead).
+  killed with `kill -9`, a reboot) is dead: the reaper that closes the dead worker's run checks it once a host that
+  outlived the worker has been killed and has exited (one still there after a two-second wait leaves the run and the
+  snapshot to the next reap), and so does the next snapshot or user write (without that wait), which restores its tamper
+  (with the turn's card, a `STATE.md` flag and a notification) and removes it, and no later snapshot inherits from it. A
+  snapshot written before owners were recorded counts as dead too, and a run whose process start cannot be read takes
+  none and does not start (its live snapshot would look dead).
   Inheritance never copies beneath a path already recorded, nor through a link in the snapshot folder. Each stored copy
   and its recorded entry come from one read of the file, and that read is the one compared with the earlier snapshots,
   so a write racing the snapshot can neither make them disagree nor slip in as its baseline. A live snapshot whose
@@ -327,13 +329,13 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
   0600, never read or written through a link; `aos agent stop` denies the stopped turn's open cards through that same
-  once-only answer, and again once the turn's host has exited, so a card it posted as the stop landed is denied too; an
-  answered or expired card's two files are removed a week after the card was posted) and the allow list (`allow.json`,
-  mode 0600, written under a lock file that is 0600 too). No turn can write there, so an agent can neither answer its
-  own card, nor widen its own scope, nor release another turn's lock. `decide` reads only the request file, never a
-  thread row, and the user's answer names what the card showed: an Always answer the rule (`--rule`), an instructions
-  card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is refused, with the card left open, unless it
-  is what the request holds.
+  once-only answer, and again once the turn's host has exited or the wait for it after SIGKILL has ended, so a card it
+  posted until then is denied too; an answered or expired card's two files are removed a week after the card was
+  posted) and the allow list (`allow.json`, mode 0600, written under a lock file that is 0600 too). No turn can write
+  there, so an agent can neither answer its own card, nor widen its own scope, nor release another turn's lock.
+  `decide` reads only the request file, never a thread row, and the user's answer names what the card showed: an Always
+  answer the rule (`--rule`), an instructions card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either
+  is refused, with the card left open, unless it is what the request holds.
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
   the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread; an
   `agent_instructions` card row in the caller's own thread (the agent file changes only when the user approves it,

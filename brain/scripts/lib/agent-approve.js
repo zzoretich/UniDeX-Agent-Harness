@@ -59,8 +59,8 @@
  *     moved-on`. startTurn calls it for a `user` input.
  *   stopCards(vault, id, run, { now, env })  →  the card ids it denied: every open card of turn `run` answered `by:
  *     stopped`, with its decision row (agent-run stopAgent, for the turn the user stops, and again once its host has
- *     exited). It answers through the same create-once answer file as decide, so a stop and a decide racing on one card
- *     resolve it once.
+ *     exited or the wait for it after SIGKILL ended). It answers through the same create-once answer file as decide, so
+ *     a stop and a decide racing on one card resolve it once.
  *   pruneCards(id, { now, env })  →  the card ids it removed: a card whose answer is recorded (an answer or expiry) and
  *     whose request is older than PRUNE_MS (its `started`, else the request file's mtime) loses both files, the request
  *     first. startTurn calls it.

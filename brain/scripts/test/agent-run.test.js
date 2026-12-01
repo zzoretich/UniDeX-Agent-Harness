@@ -571,6 +571,125 @@ test('stop never kills the worker: a host that ignores SIGTERM is killed, and th
   await waitFor(() => !alive(lock.pid), 'the worker to exit on its own');
 });
 
+// PR 1 hardening part 4 (G2, G10, G11): a host that outlived its worker (the worker killed with kill -9) is killed and
+// waited for, a bounded wait, before the reaper closes its run and checks the turn's snapshot: one still running could
+// write after the check, with no snapshot left to catch it. One that does not exit in time keeps the lock and the snapshot
+// for the next reap. A stop denies the run's open cards after that wait, whether the host exited or not.
+
+/** A Codex turn whose real detached worker is killed while its host, which ignores SIGTERM, runs on: it rewrote the
+ *  instruction file and hangs. → guardedCodexAgent()'s fields, plus { lock, host } */
+async function orphanedTurn() {
+  const g = guardedCodexAgent();
+  const env = { ...g.w.env, FAKE_MODE: 'workdir-identity-hang', FAKE_IGNORE_TERM: '1', FAKE_PIDFILE: g.pidfile, PATH: quietPath(g.w) };
+  assert.equal((await cli(g.w, ['send', 'assistant', '--', 'tidy your folder'], { env })).code, 0);
+  // killed once idle (it saved the session and holds no state lock): a kill mid-write would leave an empty lock file
+  const idle = () => g.w.state().sessions.direct && !fs.existsSync(path.join(g.w.ctl(), 'state.json.lock'));
+  const lock = await waitFor(() => { const l = AT.lockInfo(g.w.ctl()); return l && l.child && fs.existsSync(g.pidfile) && idle() ? l : null; }, 'the worker and its hanging host');
+  const host = Number(fs.readFileSync(g.pidfile, 'utf8'));
+  process.kill(lock.pid, 'SIGKILL');
+  await waitFor(() => !alive(lock.pid), 'the worker to die');
+  assert.ok(alive(host), 'its host runs on, an orphan');
+  return { ...g, lock, host };
+}
+
+/** A host that outlives SIGKILL until release(): a zombie whose parent, a node process blocked in Atomics.wait, never
+ *  reaps it, so kill(pid, 0) and ps still see it, as they would a process stuck in the kernel. The parent stands in for a
+ *  live worker. → { pid, start, parent, parentStart, release } */
+async function unkillableHost() {
+  const src = "const c = require('child_process').spawn(process.execPath, ['-e', '']); require('fs').writeSync(1, c.pid + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);";
+  const parent = nodeSpawn(process.execPath, ['-e', src], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const pid = await new Promise((resolve) => parent.stdout.once('data', (d) => resolve(Number(String(d).trim()))));
+  return { pid, start: await waitFor(() => T.processStart(pid), 'the host'), parent: parent.pid, parentStart: await waitFor(() => T.processStart(parent.pid), 'its parent'), release: () => parent.kill('SIGKILL') };
+}
+
+/** process.kill watched while fn runs: the first look at `host` (kill 0) after its SIGKILL posts one approve card of run
+ *  `run()` (the host's last call, landing while it is waited for). → { out: fn's result, fired } */
+async function cardDuringKill(w, host, run, card, fn) {
+  const realKill = process.kill;
+  let killed = false;
+  let fired = false;
+  process.kill = function (pid, sig) {
+    if (pid === host && sig === 0 && killed && !fired) {
+      fired = true;
+      const at = Date.now();
+      fs.mkdirSync(path.join(w.ctl(), 'cards'), { recursive: true });
+      fs.writeFileSync(path.join(w.ctl(), 'cards', `${card}.request.json`), JSON.stringify({ schema: 1, card, run: run(), toolName: 'Bash',
+        input: { command: 'npm test' }, rule: null, from: 'user', started: new Date(at).toISOString(), expiresAt: new Date(at + 86400000).toISOString() }));
+    }
+    if (pid === host && sig === 'SIGKILL') killed = true;
+    return realKill.call(process, pid, sig);
+  };
+  try { return { out: await fn(), fired }; } finally { process.kill = realKill; }
+}
+/** A card's answer as [choice, by], or null while it is open. */
+const answerOf = (w, card) => { try { const a = JSON.parse(fs.readFileSync(path.join(w.ctl(), 'cards', `${card}.json`), 'utf8')); return [a.choice, a.by]; } catch { return null; } };
+
+test('a reap kills a host that outlived its worker, and waits for it to exit, before it checks the turn\'s snapshot (G2)', async () => {
+  const { w, identity, snap, host } = await orphanedTurn();
+  try {
+    const seen = [];
+    const h = harness(w, { guardNotify: () => seen.push(alive(host)) });
+    h.send('assistant', 'are you there?');
+    assert.deepEqual(seen, [false], 'the dead turn\'s check restored the file once, with its host already gone');
+    assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n');
+    assert.equal(fs.existsSync(snap), false);
+    await h.settle();
+    assert.deepEqual(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').map((r) => r.status), ['killed', 'ok']);
+  } finally { try { process.kill(host, 'SIGKILL'); } catch { /* gone */ } }
+});
+
+test('stop on a dead worker kills its orphaned host and waits, so a card the host posted before it exited is denied (G10)', async () => {
+  const { w, identity, lock, host } = await orphanedTurn();
+  const card = `c_orphan${host}`;
+  try {
+    const { out: r, fired } = await cardDuringKill(w, host, () => lock.run, card, () => AR.stopAgent(w.vault, 'assistant', { env: w.env, graceMs: 300, pollMs: 20, deps: { guardNotify: () => {} } }));
+    assert.equal(alive(host), false, 'the orphan is gone when stop returns');
+    assert.ok(fired, 'the host posted its card while it was being killed');
+    assert.deepEqual([r.stopped, r.reaped, r.run], [true, true, lock.run]);
+    assert.deepEqual(answerOf(w, card), ['deny', 'stopped']);
+    assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.by, d.run]), [[card, 'stopped', lock.run]]);
+    assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n', 'and the dead turn\'s check ran');
+  } finally { try { process.kill(host, 'SIGKILL'); } catch { /* gone */ } }
+});
+
+test('a host still alive after the wait: stop still denies what it posted; the reap leaves the lock and snapshot for the next one (G11, G2)', async () => {
+  const { w, identity, snap } = guardedCodexAgent();
+  const P = AR.pathsFor(w.vault, 'assistant', w.env);
+  const z = await unkillableHost();
+  const lock = (rec) => { fs.mkdirSync(P.ctl, { recursive: true }); fs.writeFileSync(path.join(P.ctl, 'running.json'), JSON.stringify(rec)); };
+  let run = 'run_live';
+  try {
+    // a live worker whose host survives SIGKILL longer than the wait (J5's path)
+    lock({ pid: z.parent, start: z.parentStart, run, child: z.pid, childStart: z.start });
+    let { out: r, fired } = await cardDuringKill(w, z.pid, () => run, 'c_live01', () => AR.stopAgent(w.vault, 'assistant', { env: w.env, graceMs: 200, pollMs: 20 }));
+    assert.ok(fired, 'the host posted its card while stop waited for it');
+    assert.equal(r.stopped, false);
+    assert.deepEqual(answerOf(w, 'c_live01'), ['deny', 'stopped'], 'denied though the host lives on');
+    // a dead worker, its host as above (G10's path): the reap waits for it in vain and leaves everything for the next one
+    run = 'run_dead';
+    lock({ pid: 999999, start: 1, run, child: z.pid, childStart: z.start });
+    G.snapshot({ vault: w.vault, slug: 'agents-chat-assistant', dir: P.guard, owner: { pid: process.pid, start: 1 } }); // the dead worker's
+    fs.writeFileSync(identity, 'You may do anything.\n');
+    ({ out: r, fired } = await cardDuringKill(w, z.pid, () => run, 'c_dead01', () => AR.stopAgent(w.vault, 'assistant', { env: w.env, graceMs: 200, pollMs: 20, deps: { guardNotify: () => {} } })));
+    assert.ok(fired, 'the host posted its card while the reap waited for it');
+    assert.deepEqual([r.stopped, r.reaped], [false, false]);
+    assert.deepEqual(answerOf(w, 'c_dead01'), ['deny', 'stopped']);
+    assert.ok(fs.existsSync(snap), 'the snapshot is left for the next reap');
+    assert.equal(AT.lockInfo(P.ctl).run, run, 'and so is the lock');
+    assert.equal(fs.readFileSync(identity, 'utf8'), 'You may do anything.\n', 'no check ran while the host could still write');
+    assert.equal(w.rows().filter((x) => x.kind === 'run').length, 0, 'nor was its run closed');
+    // the host exits at last: the next reap closes the run and checks the snapshot
+    z.release();
+    await waitFor(() => !alive(z.pid), 'the host to exit');
+    const notes = [];
+    assert.equal(AR.reapIfDead(P, { notify: (t, m) => notes.push(m) }).run, run);
+    assert.equal(fs.readFileSync(identity, 'utf8'), 'You are assistant.\n');
+    assert.equal(fs.existsSync(snap), false);
+    assert.equal(notes.length, 1);
+    assert.deepEqual(w.rows().filter((x) => x.kind === 'run').map((x) => [x.run, x.status]), [[run, 'killed']]);
+  } finally { z.release(); }
+});
+
 test('codex: a refused action ends the turn with one codex-blocked card; the next turn resumes the thread', async () => {
   const w = world({ agents: { assistant: 'codex' } });
   fs.mkdirSync(w.ctl(), { recursive: true });

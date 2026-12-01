@@ -149,4 +149,4 @@ function appendLineSync(file, line, opts = {}) {
   return withLockSync(file, write, { timeoutMs: 1000, onBusy: 'run', ...opts });
 }
 
-module.exports = { writeAtomic, withLockSync, updateSync, appendLineSync, lockHeld, LockBusy, DEFAULTS };
+module.exports = { writeAtomic, withLockSync, updateSync, appendLineSync, lockHeld, LockBusy, DEFAULTS, sleepSync };
