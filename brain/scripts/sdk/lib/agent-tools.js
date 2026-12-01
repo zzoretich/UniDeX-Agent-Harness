@@ -16,8 +16,8 @@
  *     thread as lines. Both only for the Chief of Staff: its chat turn, or an interactive session while the persona is
  *     on (D22, D31); lib/agent-ask.js.
  *   todo_add {text}  →  a `- [ ] … #agent/<id>` line under ## Open in TODO.md. notify_post {title, body, level}  →  an
- *     item in the Notifications tab from the agent. Both only in an agent turn (D24: an agent's to-dos and notices go
- *     through these, not file writes).
+ *     item in the Notifications tab from the agent, an alert or breaking one with the OS banner, as `aos notify post`
+ *     raises it. Both only in an agent turn (D24: an agent's to-dos and notices go through these, not file writes).
  *   agent_instructions {text, id}  →  an `instructions` card in the caller's chat with the whole text, which the user
  *     approves or denies there (`aos agent decide`); approved, it becomes the agent's instructions and its next turn starts
  *     a new session (D18, D33; lib/agent-approve.js requestInstructions). Its own instructions for an agent turn; the Chief

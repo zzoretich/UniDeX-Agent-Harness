@@ -28,10 +28,14 @@
  *   addTodo({ vault, caller, text })  →  { line }: `- [ ] <text> #agent/<id>` as the last item under `## Open` in
  *     <vault>/TODO.md (after the last item and its indented lines), seeded with /todo's TODO_SEED when missing or empty;
  *     one line (each run of white space one space, invisible characters dropped: invisible.js), at most TODO_MAX
- *     characters, under the file's fsx lock, every other byte kept (line endings included). Only an agent turn.
- *   postNotice({ vault, caller, title, body, level, cfg, now })  →  notifications.post's result, from the agent (its id,
- *     or that id as a sender slug when it is not one); title ≤ TITLE_MAX, body ≤ BODY_MAX, level (default info) and the
- *     rest checked by notifications.js. Only an agent turn.
+ *     characters, under the file's fsx lock, every other byte kept (line endings included). An #agent/ or #ws/ tag in the
+ *     text that is not the caller's own #agent/<id> gets a full-width ＃ (U+FF03), so the To-Do tab never files the item
+ *     under another agent or a workspace (a working folder is never in workspaces/, so no #ws/ tag is a caller's own).
+ *     Only an agent turn.
+ *   postNotice({ vault, caller, title, body, level, cfg, now, notify })  →  notifications.post's result, from the agent
+ *     (its id, or that id as a sender slug when it is not one); title ≤ TITLE_MAX, body ≤ BODY_MAX, level (default info)
+ *     and the rest checked by notifications.js. It writes as `aos notify post` does: an alert or breaking item raises the
+ *     OS banner through `notify` (default watchdog.js osNotify, notify.js post's). Only an agent turn.
  *   identityGap(env)  →  why this server cannot know its caller (a Codex server without IDENTITY_MARKER), or null; the
  *     MCP tools refuse with it before anything else.
  */
@@ -71,6 +75,11 @@ const MCP_TOOL_TIMEOUT_SEC = 3660;
 const TODO_SEED = '# To-Do\n\nWritten by the Workbench To-Do tab and `/todo`. Tasks-plugin syntax: 📅 due date, ⏫ 🔼 🔽 priority, #tags.\n'
   + 'Ticking an item moves it to Done with its completion date (✅).\n\n## Open\n\n## Done\n';
 const ITEM_RE = /^([-*]) \[([ xX])\] ?(.*)$/;
+/** A tag that files a to-do under an agent or a workspace (as the To-Do tab reads a tag, hud/src/data/todos.ts TAG_RE:
+ *  after the start or a space), in any case. */
+const FILING_TAG = /(^| )#((?:agent|ws)\/[^\s#]*)/giu;
+/** A tag's name as Obsidian reads it, folded: up to the first character a tag cannot hold (`#agent/x,` is agent/x). */
+const tagName = (name) => /^[\p{L}\p{N}_/-]*/u.exec(name)[0].toLowerCase();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -252,7 +261,9 @@ function addTodo({ vault, caller, text } = {}) {
   agentOnly(caller, 'todo_add');
   const raw = typeof text === 'string' ? text : '';
   if (raw.length > TODO_MAX) throw new T.Refusal(`the to-do is ${raw.length} characters; todo_add takes at most ${TODO_MAX}`);
-  const body = require('./invisible.js').strip(raw.replace(/\s+/g, ' ')).replace(/ {2,}/g, ' ').trim();
+  const own = `agent/${caller.id}`.toLowerCase();
+  const body = require('./invisible.js').strip(raw.replace(/\s+/g, ' ')).replace(/ {2,}/g, ' ').trim()
+    .replace(FILING_TAG, (tag, before, name) => (tagName(name) === own ? tag : `${before}\uFF03${name}`));
   if (!body) throw new T.Refusal('todo_add needs text');
   const line = `- [ ] ${body} #agent/${caller.id}`;
   fsx.updateSync(path.join(vault, 'TODO.md'), (before) => insertOpen(before, line));
@@ -260,7 +271,7 @@ function addTodo({ vault, caller, text } = {}) {
 }
 
 /** See the module comment. */
-function postNotice({ vault, caller, title, body, level, cfg, now } = {}) {
+function postNotice({ vault, caller, title, body, level, cfg, now, notify = (t, m) => require('../persona/watchdog.js').osNotify(t, m) } = {}) {
   agentOnly(caller, 'notify_post');
   const NT = require('./notifications.js');
   const t = typeof title === 'string' ? title : '';
@@ -269,7 +280,7 @@ function postNotice({ vault, caller, title, body, level, cfg, now } = {}) {
   if (b !== undefined && b.length > BODY_MAX) throw new T.Refusal(`the body is ${b.length} characters; notify_post takes at most ${BODY_MAX}`);
   const from = NT.SENDER_RE.test(caller.id) ? caller.id : NT.slugify(caller.id, 40);
   try {
-    return NT.post({ from, title: t, body: b, level: level === undefined || level === null ? 'info' : level }, { vault, cfg: cfg || defaultConfig(), now: now || new Date() });
+    return NT.post({ from, title: t, body: b, level: level === undefined || level === null ? 'info' : level }, { vault, cfg: cfg || defaultConfig(), now: now || new Date(), notify });
   } catch (e) {
     if (e && Array.isArray(e.errors)) throw new T.Refusal(e.message);
     throw e;

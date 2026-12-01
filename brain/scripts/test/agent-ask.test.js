@@ -345,3 +345,36 @@ test('todo_add appends a #agent/<id> task to TODO.md; notify_post posts from <id
   assert.throws(() => AK.postNotice({ vault: w.vault, caller, title: 'ok', body: 'b'.repeat(4001), level: 'info', cfg: w.cfg }), /at most 4000/);
   assert.equal(fs.existsSync(`${todo}.lock`), false, 'the lock is released');
 });
+
+test('todo_add neutralises an #agent/ or #ws/ tag that is not the caller\'s own: the To-Do tab never files it elsewhere (C4)', () => {
+  const w = chiefWorld();
+  const caller = { id: 'researcher', via: 'turn' };
+  const add = (text) => AK.addTodo({ vault: w.vault, caller, text }).line;
+  assert.equal(add('#agent/persona: ping #ws/site and #AGENT/assistant; keep #agent/researcher, #work and a#agent/x'),
+    '- [ ] \uFF03agent/persona: ping \uFF03ws/site and \uFF03AGENT/assistant; keep #agent/researcher, #work and a#agent/x #agent/researcher');
+  // a working folder is never in workspaces/ (write-areas guards it), so no #ws/ tag is a caller's own
+  AR.setWorkdirs(w.vault, 'researcher', 'notes', { env: w.env, cfg: w.cfg, dirs: w.dirs });
+  assert.equal(add('see #ws/notes'), '- [ ] see \uFF03ws/notes #agent/researcher');
+  assert.throws(() => AR.setWorkdirs(w.vault, 'researcher', 'workspaces/site', { env: w.env, cfg: w.cfg, dirs: w.dirs }), /workspaces/);
+});
+
+test('notify_post raises the OS banner for an alert, through the notifier aos notify post uses (C5)', () => {
+  const w = chiefWorld();
+  const caller = { id: 'researcher', via: 'turn' };
+  const calls = [];
+  const notify = (title, message) => { calls.push([title, message]); return true; };
+  const r = AK.postNotice({ vault: w.vault, caller, title: 'Disk almost full', body: '## Downloads\nClean the downloads folder.', level: 'alert', cfg: w.cfg, notify });
+  assert.equal(r.alerted, true);
+  assert.deepEqual(calls, [['Disk almost full', 'Downloads']]);
+  assert.equal(AK.postNotice({ vault: w.vault, caller, title: 'FYI', level: 'info', cfg: w.cfg, notify }).alerted, false, 'info raises none');
+  assert.equal(calls.length, 1);
+  // with none injected, the OS notifier is watchdog.js osNotify, as notify.js post passes it
+  const WD = require('../persona/watchdog.js');
+  const real = WD.osNotify;
+  const seen = [];
+  WD.osNotify = (title, message) => { seen.push([title, message]); return true; };
+  try {
+    assert.equal(AK.postNotice({ vault: w.vault, caller, title: 'Breaking news', body: 'It happened.', level: 'breaking', cfg: w.cfg }).alerted, true);
+  } finally { WD.osNotify = real; }
+  assert.deepEqual(seen, [['BREAKING · Breaking news', 'It happened.']]);
+});
