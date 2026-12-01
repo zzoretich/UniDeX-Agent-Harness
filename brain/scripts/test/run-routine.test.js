@@ -602,7 +602,6 @@ test('engine local: a local-agent run that turns its routine off takes its sched
 
 const AR = require('../lib/agent-run.js');
 const AT = require('../lib/agent-threads.js');
-const AA = require('../lib/agent-approve.js');
 const { world, harness, waitFor, flag } = require('./agent-world.js');
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -700,18 +699,19 @@ test('its spend is routine:<slug> and counts against routines.perDayUsd, not age
   assert.equal(w.log().length, 2, 'neither ran a host');
 });
 
+// T8-R1: with no timeoutSec of its own, the routine outwaits a card's life, so an unattended card ends it as the card's
+// expiry (a deny), never as a timeout. agents.askTimeoutSec shorter than the card's life, as at the defaults (600 s,
+// 30 min); the card's life shortened through agents.cardTtlMin (its least, 1 min): it expires on its own clock.
 test('a card from a routine turn expires as a deny and the routine records failed', async () => {
-  const w = world();
+  const w = world({ cfg: { agents: { cardTtlMin: 1, askTimeoutSec: 30 } } });
   Object.assign(w.env, { FAKE_MODE: 'approve', FAKE_APPROVE: require.resolve('../lib/agent-approve.js') });
   const { h, d, st } = agentRoutine(w);
   const run = runRoutine('brief', { deps: d });
   const card = await waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the routine turn\'s card');
   const req = JSON.parse(fs.readFileSync(path.join(w.ctl(), 'cards', `${card.card}.request.json`), 'utf8'));
   assert.equal(req.from, 'routine:brief');
-  assert.equal(Date.parse(req.expiresAt) - Date.parse(req.started), 30 * 60 * 1000, 'an unattended turn\'s card: agents.cardTtlMin');
-  // Nobody answers it: the sweep a send or decide runs (or the tool's own clock) finds it expired.
-  assert.deepEqual(AA.expireCards(w.vault, 'assistant', { env: w.env, cfg: w.cfg, now: Date.parse(req.expiresAt) }), [card.card]);
-  assert.equal(await run, 1, d.err);
+  assert.equal(Date.parse(req.expiresAt) - Date.parse(req.started), 60 * 1000, 'an unattended turn\'s card: agents.cardTtlMin');
+  assert.equal(await run, 1, d.err); // nobody answers it
   await h.settle();
   const rows = w.rows();
   assert.deepEqual(rows.filter((r) => r.kind === 'decision').map((r) => [r.card, r.choice, r.by]), [[card.card, 'deny', 'expired']]);
@@ -719,9 +719,26 @@ test('a card from a routine turn expires as a deny and the routine records faile
   const r = rows.pop();
   assert.deepEqual([r.kind, r.slug, r.status], ['routine', 'brief', 'failed']);
   assert.match(r.text, /^Bash was denied: its approval card expired with no answer\. /);
-  assert.match(r.text, /The approval card for Bash expired after 30 min/, 'and the agent\'s reply');
-  assert.equal(st().lastExit, 1);
-  assert.match(st().lastError, /Bash was denied: its approval card expired/);
+  assert.match(r.text, /The approval card for Bash expired after 1 min/, 'and the agent\'s reply');
+  assert.equal(st().lastExit, 1, 'failed, not timed out (124)');
+  assert.match(st().lastError, /^Bash was denied: its approval card expired with no answer\. /);
+  assert.match(fs.readFileSync(path.join(w.root, 'logs', 'routine-brief.log'), 'utf8'), /exit=1 usd=0\.05\n[^]*Bash was denied/);
+});
+
+// T8-R1: a routine's own timeoutSec, shorter than the card's life, ends its wait with the card open: lastError names it.
+test('a routine whose own timeout ends while its turn waits on a card names the card; the turn goes on', async () => {
+  const w = world();
+  Object.assign(w.env, { FAKE_MODE: 'approve', FAKE_APPROVE: require.resolve('../lib/agent-approve.js') });
+  const { h, d, st } = agentRoutine(w, { timeoutSec: 1 });
+  // A handshake, not a window: the wait's clock starts once the card is up, so its one second ends with the card open.
+  d.turn.sent = () => waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the routine turn\'s card');
+  assert.equal(await runRoutine('brief', { deps: d }), 124, d.err);
+  assert.equal(st().lastError, 'waiting on an approval card (assistant wants to use Bash) when the routine\'s wait ended (after 1s); the turn goes on, and its result lands in assistant\'s thread');
+  assert.equal(AT.lockInfo(w.ctl()).alive, true, 'the turn is not stopped');
+  assert.equal(w.rows().some((r) => r.kind === 'decision' || r.kind === 'routine'), false, 'the card is still open');
+  await AR.stopAgent(w.vault, 'assistant', { env: w.env });
+  await h.settle();
+  assert.deepEqual(w.rows().filter((r) => r.kind === 'routine').map((r) => r.status), ['stopped']);
 });
 
 test('a routine whose worker dies mid-turn records the turn killed, never a hang', async () => {

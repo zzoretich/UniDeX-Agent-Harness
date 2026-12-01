@@ -28,9 +28,11 @@
  *            agents.cardTtlMin as a deny, and the routine fails); under routines.perDayUsd here and again when its turn
  *            starts, ledgered routine:<slug> by the turn, never agent:<id>. It waits for the `routine` row the turn owes
  *            the agent's thread (agent-ask awaitRow: a dead worker is reaped, its row `killed`), at most timeoutSec, else
- *            agents.askTimeoutSec; a timeout is a failed run (124) and the turn goes on. The row's status is the exit
- *            (ok → 0), its text the log's and, on a failure, lastError. deps.turn ({ env, spawn, dirs, pollMs }) is its
- *            startTurn's and wait's (tests' harness; by default deps.env and a real detached worker).
+ *            the longer of agents.askTimeoutSec and an unattended card's life plus a minute (agents.cardTtlMin: such a
+ *            card expires, and fails the routine, before the wait ends; T8-R1). A timeout is a failed run (124), its
+ *            reason naming any approval card the turn still waits on, and the turn goes on. The row's status is the exit
+ *            (ok → 0), its text the log's and, on a failure, lastError. deps.turn ({ env, spawn, dirs, pollMs, sent }) is
+ *            its startTurn's and wait's (tests' harness; by default deps.env and a real detached worker).
  *   command  argv[0] argv.slice(1) — spawned directly (no shell), cwd = vault; `{{NODE}}` in an argv entry expands to
  *            this process.execPath and `{{VAULT}}` to the vault, so a template routine needs no per-machine rendering
  * Always: one entry in brain/_index/routines.json (lastRunAt, lastExit, lastCostUsd, lastDurationMs, failStreak,
@@ -224,11 +226,30 @@ function plan(routine, cfg, deps) {
   return { cmd: argv[0], args: argv.slice(1), env: { ...deps.env }, feature: null };
 }
 
+/** The titles of the approval cards still open in the turn that took input row `input` (its `run` start row's run): a
+ *  card row of that run with no decision row yet. Read from the thread for the timeout's reason only. */
+function openCards(rows, input) {
+  const start = rows.find((r) => r.kind === 'run' && r.phase === 'start' && r.input === input);
+  if (!start) return [];
+  const decided = new Set(rows.filter((r) => r.kind === 'decision').map((r) => r.card));
+  return rows.filter((r) => r.kind === 'card' && r.type === 'approval' && r.run === start.run && !decided.has(r.card)).map((r) => String(r.title || r.tool || 'a call'));
+}
+
+/** How long an agent routine with no timeoutSec waits (T8-R1): as long as agent_ask waits for a turn
+ *  (agents.askTimeoutSec), and at least an unattended card's life and a minute (agents.cardTtlMin, agent-approve.js), so a
+ *  card no one answers expires as a deny, and fails the routine, before it stops waiting. In seconds. */
+function agentWaitSec(routine, cfg) {
+  const card = require('../lib/agent-approve.js').cardTtlMs(`routine:${routine.slug}`, cfg) / 1000;
+  return Math.max(require('../lib/agent-ask.js').askTimeoutSec(cfg), card + 60);
+}
+
 /**
  * An agent routine's run (agents-chat D13, §4.5): its body goes to the agent as a routine:<slug> input with the routine's
  * own model and budget and a ref (agent-run startTurn, its worker started or the input queued), and this waits, at most
  * timeoutMs, for the `routine` row its turn owes the thread, which comes however the turn ends (agent-ask awaitRow, which
- * reaps a dead worker at each look, so its row says `killed`). A timeout does not stop the turn: its row comes later.
+ * reaps a dead worker at each look, so its row says `killed`). A timeout does not stop the turn: its row comes later, and
+ * a wait that ends while the turn waits on an approval card names the card (T8-R1). deps.turn.sent(row), when given, is
+ * awaited once the input is sent and before the wait's clock starts (a test's handshake).
  * → { status, text, run, usd, host, timedOut }.
  */
 async function runAgentRoutine(routine, cfg, deps, timeoutMs) {
@@ -240,16 +261,24 @@ async function runAgentRoutine(routine, cfg, deps, timeoutMs) {
   const from = `routine:${routine.slug}`;
   const ref = `rt_${Date.now().toString(36)}${require('crypto').randomBytes(2).toString('hex')}`;
   const own = { ...(routine.model ? { model: routine.model } : {}), ...(routine.budgetUsd !== undefined ? { budget: routine.budgetUsd } : {}) };
+  let sent;
   try {
-    AR.startTurn(deps.vault, id, { kind: 'user', from, text: routine.body.replace(/\s+$/, ''), ref, ...own }, { env, spawn: t.spawn, cfg, dirs: t.dirs });
+    sent = AR.startTurn(deps.vault, id, { kind: 'user', from, text: routine.body.replace(/\s+$/, ''), ref, ...own }, { env, spawn: t.spawn, cfg, dirs: t.dirs });
   } catch (e) {
     return { status: 'failed', text: `${id} did not take the routine: ${e.message}` };
   }
+  if (typeof t.sent === 'function') await t.sent(sent.row);
   const row = await require('../lib/agent-ask.js').awaitRow({
     vault: deps.vault, id, find: (dir) => AR.routineIn(dir, ref, from), deadline: Date.now() + timeoutMs, env, deps: { workerSpawn: t.spawn, cfg, dirs: t.dirs }, pollMs: t.pollMs,
   });
-  if (!row) return { status: 'failed', timedOut: true, text: `timed out after ${Math.round(timeoutMs / 1000)}s waiting for ${id}'s turn; the turn goes on, and its result lands in ${id}'s thread` };
-  const end = row.run ? AT.readRows(AT.threadDir(deps.vault, id), { last: 500 }).rows.find((r) => r.kind === 'run' && r.phase === 'end' && r.run === row.run) : null;
+  const rows = () => AT.readRows(AT.threadDir(deps.vault, id), { last: 500 }).rows;
+  if (!row) {
+    const secs = Math.round(timeoutMs / 1000);
+    const cards = openCards(rows(), sent.row.id);
+    const why = cards.length ? `waiting on an approval card (${cards.join('; ')}) when the routine's wait ended (after ${secs}s)` : `timed out after ${secs}s waiting for ${id}'s turn`;
+    return { status: 'failed', timedOut: true, text: `${why}; the turn goes on, and its result lands in ${id}'s thread` };
+  }
+  const end = row.run ? rows().find((r) => r.kind === 'run' && r.phase === 'end' && r.run === row.run) : null;
   return { status: row.status, text: String(row.text || ''), run: row.run || null, usd: end && typeof end.usd === 'number' ? end.usd : null, host: end ? end.host : null };
 }
 
@@ -297,8 +326,8 @@ async function runRoutine(slug, { trigger = 'scheduled', dryRun = false, deps = 
   const startedIso = started.toISOString();
   fs.mkdirSync(deps.logDir, { recursive: true });
   const logFile = path.join(deps.logDir, `routine-${slug}.log`);
-  // An agent routine waits for its agent's turn as long as agent_ask waits for one (agents.askTimeoutSec) unless it says.
-  const timeoutMs = (p.agent && routine.timeoutSec === undefined ? require('../lib/agent-ask.js').askTimeoutSec(cfg) : n(routine.timeoutSec, DEFAULT_TIMEOUT_SEC)) * 1000;
+  // An agent routine with no timeoutSec outwaits agent_ask's wait and an unattended card's life (agentWaitSec, T8-R1).
+  const timeoutMs = (p.agent && routine.timeoutSec === undefined ? agentWaitSec(routine, cfg) : n(routine.timeoutSec, DEFAULT_TIMEOUT_SEC)) * 1000;
 
   let exit = 1, costUsd = null, lastError = null;
   const head = () => `[${startedIso}] routine=${slug} kind=${routine.kind}${routine.engine ? ` engine=${routine.engine}` : ''}${p.agent ? ` agent=${p.agent}` : ''} trigger=${trigger} exit=${exit}${costUsd != null ? ` usd=${costUsd}` : ''}`;
