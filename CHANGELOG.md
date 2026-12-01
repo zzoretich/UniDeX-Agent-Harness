@@ -23,7 +23,7 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - An agent's working folders can never be the runtime's own `persona/` folders (teams, agents, groups), the runtime, schedules or any instruction area.
 - Invisible and direction-changing characters are stripped from cards, instructions and to-dos an agent writes for you to read.
 - Trust and instruction files an agent changes during its turn are put back after it, and the user's own writes are kept.
-- A turn's leftover processes are stopped before that check, so a command left running cannot change a file after it.
+- The commands a turn started are stopped before that check; a command that detaches from the agent's process group is not covered (see SECURITY.md).
 
 ## [2.10.0] — 2026-11-29
 
