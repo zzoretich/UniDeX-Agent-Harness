@@ -5419,9 +5419,10 @@ button.aos-aw-danger:not(.clickable-icon):hover:not(:disabled) { background: var
    chips, then the rows) and the selected agent's chat beside it. An avatar is the agent's colour, the Chief of Staff's
    ink with a star; its ring is the status light: blue working, violet needs you, red a turn that failed. ─────────── */
 .aos-wb-content:has(> .aos-ag) { display: flex; padding: 0; overflow: hidden; }
+/* The tab's own width (a container, as Brain's is): a drawer beside it narrows it as much as a narrower window does. */
 .aos-ag {
   position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--udx-bg);
-  color: var(--udx-text); font-family: var(--udx-sans); font-size: 13px; line-height: 1.45;
+  color: var(--udx-text); font-family: var(--udx-sans); font-size: 13px; line-height: 1.45; container: aos-ag / inline-size;
 }
 .aos-ag :focus-visible { outline: 2px solid var(--udx-focus); outline-offset: -2px; }
 .aos-ag-note { flex: none; margin: 8px 16px 0; padding: 6px 10px; border: 1px solid var(--udx-line); border-radius: 6px; font-size: 12px; }
@@ -5675,7 +5676,15 @@ button.aos-ag-page:not(.clickable-icon):hover { background: var(--udx-raised); }
 .aos-ag-pagetitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aos-ag-pagelevel { flex: none; color: var(--udx-gate); font-size: 10.5px; font-weight: 600; text-transform: uppercase; }
 .aos-ag-page.is-breaking .aos-ag-pagelevel { color: var(--udx-danger); }
-/* A narrow window: the panel goes under the chat's width and folds first. */
-@media (max-width: 1100px) { .aos-ag-panel { flex-basis: 300px; max-width: 300px; } }
+/* A narrow tab (a narrow window, or a drawer open beside it): the panel gives way, never the chat. At 1044 px (a 1100 px
+   window less the rail, Brain's step too) it narrows; under 900 px, where three panes would leave the chat too little to
+   read its cards or type in, it goes under the list and the chat, which keep the tab's height, and the tab scrolls down
+   to it. */
+@container aos-ag (max-width: 1044px) { .aos-ag-panel { flex-basis: 300px; max-width: 300px; } }
+@container aos-ag (max-width: 900px) {
+  .aos-ag-body { flex-wrap: wrap; align-content: flex-start; overflow-y: auto; }
+  .aos-ag-list, .aos-ag-main { height: 100%; }
+  .aos-ag-panel, .aos-ag-panel.is-folded { flex: 1 0 100%; max-width: none; border-left: none; border-top: 1px solid var(--udx-line); }
+}
 /* While a message is sent the box stays enabled (it keeps the keyboard) and read-only. */
 textarea.aos-ag-msgbox[readonly] { opacity: 0.75; }
