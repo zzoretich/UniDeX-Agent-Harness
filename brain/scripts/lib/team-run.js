@@ -17,6 +17,9 @@
  *      a kill, uncommitted work or a conflict. Then the run's row lands in runs.jsonl and the marker goes. Its `session`
  *      is the host's own id for the run: Claude's session_id, Codex's thread id (thread.started), which Spaces uses to
  *      credit the run to the item's workspace (spaces-redesign D20, D34).
+ *   6. The lead's chat gets a `team` row for the finished run (agents-chat D22: `agent.js note <lead's agent> --kind team
+ *      --slug <team> --status <the run's>`, which starts no turn): the run's summary line, then what the seat posted.
+ *      A row that cannot be written is a line on stderr, never a failed run.
  *
  * SIGTERM, SIGHUP or SIGINT stops the seat (SIGKILL after GRACE_MS) and records the run as killed. A SIGKILL leaves the
  * marker for the next sweep (teams.js reapKilledRuns). --detach hands the same command to launchd (macOS), systemd-run
@@ -284,6 +287,20 @@ async function endTelemetry(t, opts) {
   try { await t.tel.endRun(t.run, opts); } catch { /* telemetry never fails a run */ }
 }
 
+/** The finished run as a `team` row in its lead's chat (agents-chat D22), through `agent.js note`, which starts no turn.
+ *  The lead's agent is its TEAM.md `agent`, else <team>-<lead> as a seat's is. Never fails the run: stderr says why. */
+async function noteLead(t, { vault, status, text, stderr }) {
+  const lead = T.leadOf(t);
+  if (!lead) return;
+  const agent = lead.agent || `${t.id}-${lead.id}`;
+  const errs = [];
+  let code = 1;
+  try {
+    code = await require('../agent.js').main(['note', agent, '--kind', 'team', '--slug', t.id, '--status', status, '--', text], { out: () => {}, err: (s) => errs.push(s), vault });
+  } catch (e) { errs.push(e.message); }
+  if (code !== 0) stderr(`team: ${agent}'s chat did not get this run's row (${errs.join('').trim().split('\n')[0] || `exit ${code}`})\n`);
+}
+
 // ── the run ──
 
 /**
@@ -458,10 +475,12 @@ async function dispatch(opts, ctx) {
     closed = true;
     await endTelemetry(telemetry, { costUsd: usd, status: status === 'ok' ? 'ok' : 'error', reply: parseFinal(final).text || null });
     const cost = provider === 'claude' ? `$${usd.toFixed(2)}` : `codex run (~$${usd.toFixed(2)})`;
-    const summary = `team: ${m.id} on ${item.id} via ${provider}${model ? ` ${model}` : ''}${effort ? `/${effort}` : ''} · ${mins} min · ${cost}`
+    const line = `${m.id} on ${item.id} via ${provider}${model ? ` ${model}` : ''}${effort ? `/${effort}` : ''} · ${mins} min · ${cost}`
       + ` · ${merged.commits} commit(s)${merged.conflict ? ' NOT merged' : merged.held ? ` held on ${seat}` : ` merged into ${trunk}`}`
       + ` · ${postedKind ? `posted ${postedKind}` : 'no post'}${killed ? ` · KILLED: ${failed}` : failed ? ` · FAILED: ${failed}` : ''}`;
-    return { code: failed || merged.conflict || dirty ? 3 : 0, out: summary };
+    const said = T.readJsonl(path.join(t.dir, 'channel.jsonl')).filter((p) => p.from === m.id && p.item === item.id && p.ts >= startIso).pop();
+    await noteLead(t, { vault, status, text: said && said.text ? `${line}\n${said.text}` : line, stderr });
+    return { code: failed || merged.conflict || dirty ? 3 : 0, out: `team: ${line}` };
   } catch (e) {
     // The dispatcher broke mid-run (git, the disk): still close the run, so it is not later mistaken for a killed one.
     if (!closed) {
@@ -470,6 +489,7 @@ async function dispatch(opts, ctx) {
         T.appendJsonl(runsFile, { schema: 1, ts: new Date().toISOString(), ...who, run: runId, startedAt: startIso, ms, usd: null, status: 'failed', error: `dispatch error: ${e.message}`, log });
         closed = true;
       } catch { /* the marker stays, and the next sweep reports the run */ }
+      if (closed) await noteLead(t, { vault, status: 'failed', text: `${m.id} on ${item.id}: the run broke inside the dispatcher (${e.message}) after ${(ms / 60000).toFixed(1)} min`, stderr });
       try { T.post(t, { from: 'dispatch', item: item.id, kind: 'blocker', text: `${m.id}'s run on ${item.id} broke inside the dispatcher (${e.message}) after ${(ms / 60000).toFixed(1)} min; worktree ${path.relative(vault, wt)}; log ${log}.*` }); } catch { /* best effort */ }
       await endTelemetry(telemetry, { costUsd: null, status: 'error', error: e });
     }

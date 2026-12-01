@@ -67,6 +67,7 @@ const USAGE = `usage:
   aos cost [enable [--budget <usd>] [--yes] | disable]
   aos graph [status | build [--semantic [--yes]] | on | off | semantic on|off|auto]
   aos routines [list [--json] | sync | unschedule <slug> | run <slug> [--dry-run] | enable <slug> | disable <slug> | next [<slug>] | hosts [--refresh] [--json] | import-cloud <file>]
+  aos routines new <slug> --name <text> --schedule "<cron>" --agent <id> -- <prompt>
   aos skills [list [--all] [--json] | sync [--dry-run] [--json] | exclude <name> | include <name> | reset <name>]
   aos agents [list [--all] [--json] | sync [--dry-run] [--json] | exclude <name> | include <name> | reset <name>]
   aos config [list [--json] | get <key> [--json] | set <key> <value> [--dry-run] [--json] | unset <key> [--dry-run]]
@@ -1277,11 +1278,14 @@ async function workspace(sub, flags) {
   }
 }
 
-/** `aos routines <verb>` — cli/routines.js. */
-async function routines(sub, flags) {
+/** `aos routines <verb>` — cli/routines.js. `new` gets its value flags back and `-- <prompt>` (agents-chat §4.5). */
+async function routines(sub, flags, text) {
   const R = require('./routines.js');
+  const argv = sub[0] === 'new'
+    ? [...sub, ...['name', 'schedule', 'agent'].flatMap((k) => (flags[k] === undefined ? [] : [`--${k}`, flags[k]])), ...(text === undefined ? [] : ['--', text])]
+    : [...sub, ...(flags.json ? ['--json'] : []), ...(flags.dryRun ? ['--dry-run'] : []), ...(flags.refresh ? ['--refresh'] : [])];
   try {
-    return await R.main([...sub, ...(flags.json ? ['--json'] : []), ...(flags.dryRun ? ['--dry-run'] : []), ...(flags.refresh ? ['--refresh'] : [])], { io: console });
+    return await R.main(argv, { io: console });
   } catch (e) {
     if (e instanceof R.UsageError) throw new UsageError(e.message);
     throw e;
@@ -1759,8 +1763,9 @@ function superpowersCmd(sub) {
 // `aos workspace`'s own (spaces-redesign D28): --into, --cwd, --set, --expect take a value; --git, --pin, --empty do not.
 // `aos memory`'s (brain-hub D13): --by takes a value (supersede's winner), --into merge's fields (brain-ai A9); set's
 // --skip-brain-md and merge-draft's and sweep's --estimate (A5) do not.
-// `aos import`'s (install-import B7): --from, --since, --only and --accept take a value; `aos mcp copy`'s (B6) --to.
-const VALUE_FLAGS = new Set(['vault', 'provider', 'persona-json', 'from-local', 'budget', 'snooze', 'host', 'name', 'into', 'cwd', 'set', 'expect', 'by', 'from', 'since', 'only', 'accept', 'to']);
+// `aos import`'s (install-import B7): --from, --since, --only and --accept take a value; `aos mcp copy`'s (B6) --to;
+// `aos routines new`'s (agents-chat §4.5) --schedule and --agent (with --name).
+const VALUE_FLAGS = new Set(['vault', 'provider', 'persona-json', 'from-local', 'budget', 'snooze', 'host', 'name', 'into', 'cwd', 'set', 'expect', 'by', 'from', 'since', 'only', 'accept', 'to', 'schedule', 'agent']);
 // `aos migrate`'s (local-first A9): --status, --apply, --chief, --decline and --undo take none, and main() refuses them on
 // any other verb.
 const MIGRATE_FLAGS = ['status', 'apply', 'chief', 'decline', 'undo'];
@@ -1769,11 +1774,13 @@ const BOOL_FLAGS = new Set(['dry-run', 'yes', 'terminal', 'cost', 'keep-vault', 
 // --no-obsidian is parsed and ignored: Obsidian is no longer installed, and a script written for an older release keeps working.
 const NEGATABLE_FLAGS = new Set(['obsidian', 'superpowers']);
 function camel(s) { return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase()); }
-/** `--flag`, `--no-flag`, `--flag value`, `--flag=value`; unknown flags are a usage error (a typo must never start a real install). */
+/** `--flag`, `--no-flag`, `--flag value`, `--flag=value`; unknown flags are a usage error (a typo must never start a real install).
+ *  Everything after a bare `--` is `text`, joined (`aos routines new`'s prompt; main() refuses it on any other command). */
 function parseArgs(argv) {
   const a = { cmd: argv[0] || '', sub: [], flags: {} };
   for (let i = 1; i < argv.length; i++) {
     const t = argv[i];
+    if (t === '--') { a.text = argv.slice(i + 1).join(' '); break; }
     // A single-dash token is never a flag this CLI understands, and must not become a silent positional
     // (`aos init -y` would otherwise start an interactive install instead of accepting defaults).
     if (!t.startsWith('--')) {
@@ -1804,7 +1811,8 @@ function parseArgs(argv) {
 
 async function main(argv) {
   if (argv[0] === 'mcp') return mcpCmd(argv.slice(1));
-  const { cmd, sub, flags } = parseArgs(argv);
+  const { cmd, sub, flags, text } = parseArgs(argv);
+  if (text !== undefined && !(cmd === 'routines' && sub[0] === 'new')) throw new UsageError('-- <text> goes with aos routines new only');
   // --dry-run is an init-only preview (contract §4.3); on a mutating command it must be a loud error, never a silent no-op.
   const misplaced = cmd === 'migrate' ? undefined : MIGRATE_FLAGS.find((f) => flags[f] !== undefined);
   if (misplaced) throw new UsageError(`--${misplaced} is only for \`aos migrate\``);
@@ -1819,7 +1827,7 @@ async function main(argv) {
     case 'proposals': return proposals(sub, flags);
     case 'cost': return cost(sub, flags);
     case 'graph': return graph(sub, flags);
-    case 'routines': return routines(sub, flags);
+    case 'routines': return routines(sub, flags, text);
     case 'skills': return skills(sub, flags);
     case 'agents': return agents(sub, flags);
     case 'config': return config(sub, flags);

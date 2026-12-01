@@ -297,6 +297,9 @@ test('parseArgs handles value flags, --no-flags, booleans and positionals', () =
   // `aos routines hosts --refresh` (host-routines D4): a boolean flag the dispatcher forwards to cli/routines.js.
   assert.deepEqual(parseArgs(['routines', 'hosts', '--refresh', '--json']), { cmd: 'routines', sub: ['hosts'], flags: { refresh: true, json: true } });
   assert.deepEqual(parseArgs(['routines', 'import-cloud', '-']).sub, ['import-cloud', '-']);
+  // `aos routines new` (agents-chat §4.5): --schedule and --agent take a value, and everything after `--` is the prompt.
+  assert.deepEqual(parseArgs(['routines', 'new', 'brief', '--name', 'Brief', '--schedule', '0 9 * * *', '--agent', 'assistant', '--', 'Read', '--json', 'it']),
+    { cmd: 'routines', sub: ['new', 'brief'], flags: { name: 'Brief', schedule: '0 9 * * *', agent: 'assistant' }, text: 'Read --json it' });
   // A single-dash token is a usage error, not a positional: `aos init -y` must not silently start an interactive install.
   assert.throws(() => parseArgs(['init', '-y']), /unknown flag -y/);
 });
@@ -1174,6 +1177,12 @@ test('the migrate flags are refused outside aos migrate (usage, exit 2)', () => 
     assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
     assert.match(r.stderr, new RegExp(`${args[1]} is only for \`aos migrate\``));
   }
+  // `-- <text>` is aos routines new's prompt, and nothing else's
+  for (const args of [['doctor', '--', 'x'], ['routines', 'list', '--', 'x']]) {
+    const r = aos(sb, args);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stderr, /-- <text> goes with aos routines new only/);
+  }
 });
 
 // A marketplace added from a local checkout (`aos init --from-local`) has no clone under plugins/marketplaces/: plain
@@ -1419,7 +1428,7 @@ test('direct wiring (a Codex CLI without plugins): init --host both wires the pl
   const older = approved.slice(0, cut).replace('command = "sh"', 'command = "sh"\nstartup_timeout_sec = 30');
   fs.writeFileSync(toml, older);
   const dr2 = aos(sb, ['doctor'], { FAKE_PLUGIN_PATH: path.join(ROOT, 'plugin') });
-  assert.match(dr2.stdout, /FAIL\s+codex MCP declared\s+registered, but .*config\.toml lacks approval_mode = "approve" for computer_open, computer_click, computer_type, computer_key, computer_scroll, computer_tab, computer_nav, computer_hover, agent_ask, todo_add, notify_post, agent_instructions — run: aos upgrade \(it writes them in place/);
+  assert.match(dr2.stdout, /FAIL\s+codex MCP declared\s+registered, but .*config\.toml lacks approval_mode = "approve" for computer_open, computer_click, computer_type, computer_key, computer_scroll, computer_tab, computer_nav, computer_hover, agent_ask, todo_add, notify_post, agent_instructions, routine_propose — run: aos upgrade \(it writes them in place/);
   const fixLog = fs.readFileSync(path.join(sb.dir, 'codex.log'), 'utf8').split('\n').length;
   const up0 = aos(sb, ['upgrade', '--no-obsidian', '--from-local', ROOT]);
   assert.equal(up0.status, 0, up0.stderr + up0.stdout);

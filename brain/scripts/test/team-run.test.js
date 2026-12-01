@@ -463,3 +463,35 @@ test('a user decision recorded on the item while its seat ran is flagged, and th
   assert.equal(jsonl(path.join(w.t().dir, 'runs.jsonl'))[0].status, 'blocked');
   assert.ok(T.tail(w.t()).some((p) => p.from === 'dispatch' && /budget \$99\) was recorded while planner's run was going; confirm you made it/.test(p.text)));
 });
+
+// agents-chat D22: a finished seat run adds a `team` row to its lead's chat (agent.js note), and that row starts no turn.
+test('a seat run appends a team row to its lead\'s thread, no turn', async () => {
+  const AT = require('../lib/agent-threads.js');
+  const w = world();
+  put(w, base());
+  const leadRows = () => AT.readRows(AT.threadDir(w.vault, 'seat-lead')).rows;
+  const r = await dispatch(w, ['planner', 'demo-01']);
+  assert.equal(r.code, 0, r.err || r.out);
+  const rows = leadRows();
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].kind, rows[0].from, rows[0].slug, rows[0].status], ['team', 'team:dev', 'dev', 'ok']);
+  assert.match(rows[0].text, /^planner on demo-01 via claude claude-sonnet-5\/high · [\d.]+ min · \$0\.50 · 1 commit\(s\) merged into team\/dev\/demo-01\/trunk · posted handoff/);
+  assert.match(rows[0].text, /\nplanner done at \$40; next is lead$/, 'and what the seat posted');
+  assert.equal(fs.existsSync(AT.approvalDir('seat-lead', w.env)), false, 'no turn: no queue, no lock, no worker');
+  assert.ok(!rows.some((x) => ['user', 'run'].includes(x.kind)));
+
+  // a failed run says so, with its status; a lead's chat that cannot take the row never fails the seat run
+  put(w, base({ id: 'demo-02', phase: '02' }));
+  const f = await dispatch(w, ['planner', 'demo-02'], { FAKE_MODE: 'fail' });
+  assert.equal(f.code, 3);
+  assert.deepEqual([leadRows().pop().status], ['failed']);
+  assert.match(leadRows().pop().text, /FAILED: error_max_budget_usd/);
+  const thread = path.join(AT.threadDir(w.vault, 'seat-lead'), 'thread.jsonl');
+  fs.rmSync(thread);
+  fs.mkdirSync(thread);
+  put(w, base({ id: 'demo-03', phase: '03' }));
+  const k = await dispatch(w, ['planner', 'demo-03']);
+  assert.equal(k.code, 0, k.err || k.out);
+  assert.match(k.err, /seat-lead's chat did not get this run's row/);
+  assert.equal(jsonl(path.join(w.t().dir, 'runs.jsonl')).pop().status, 'ok');
+});

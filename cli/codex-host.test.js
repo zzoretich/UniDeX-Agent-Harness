@@ -383,7 +383,7 @@ test('the plugin wiring names nothing on this machine: ${PLUGIN_ROOT} in hooks, 
 // ── the server's approvals and identity (agent-computer D33, agents-chat Task 6 fix R-C1) ─────────────
 const ACTING = ['computer_open', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_tab', 'computer_nav', 'computer_hover'];
 /** The agent tools that write: Codex must approve them too, or a headless agent turn is refused them. */
-const AGENT_ACTING = ['agent_ask', 'todo_add', 'notify_post', 'agent_instructions'];
+const AGENT_ACTING = ['agent_ask', 'todo_add', 'notify_post', 'agent_instructions', 'routine_propose'];
 const APPROVED = [...ACTING, ...AGENT_ACTING];
 /** What the server needs forwarded to know an agent turn's identity (lib/agent-ask.js AGENT_ENV_VARS). */
 const FORWARDED = ['AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'];
@@ -565,6 +565,7 @@ test('withMcpApprovals edits only what it must: a wrong mode in place, a missing
     + '\n[mcp_servers.agenticos.tools.computer_hover]\napproval_mode = "approve"\n'
     + '\n[mcp_servers.agenticos.tools.agent_ask]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.todo_add]\napproval_mode = "approve"\n'
     + '\n[mcp_servers.agenticos.tools.notify_post]\napproval_mode = "approve"\n\n[mcp_servers.agenticos.tools.agent_instructions]\napproval_mode = "approve"\n'
+    + '\n[mcp_servers.agenticos.tools.routine_propose]\napproval_mode = "approve"\n'
     + '\n[mcp_servers.zeta]\ncommand = "z"\n');
   assert.deepEqual(CH.mcpApprovalsIn(ok(partial).text), APPROVED);
   assert.deepEqual(ok(partial).replaced, [{ tool: 'computer_type', was: 'prompt' }], 'a mode the user set is reported');

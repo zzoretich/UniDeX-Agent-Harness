@@ -321,7 +321,7 @@ test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos too
   for (const want of ['Read', 'mcp__mail__search', 'Edit(persona/agents/assistant/**)', 'Write(persona/agents/assistant/**)', 'Edit(persona/assistant/**)',
     'Write(persona/assistant/**)', 'mcp__plugin_agenticos_agenticos__todo_add', 'mcp__plugin_agenticos_agenticos__notify_post',
     'mcp__plugin_agenticos_agenticos__recall', 'mcp__plugin_agenticos_agenticos__memory_search', 'mcp__plugin_agenticos_agenticos__memory_read', 'Bash(git status --short)',
-    'mcp__plugin_agenticos_agenticos__agent_instructions']) { // its own card, so the call itself needs none
+    'mcp__plugin_agenticos_agenticos__agent_instructions', 'mcp__plugin_agenticos_agenticos__routine_propose']) { // its own card, so the call itself needs none
     assert.ok(list.includes(want), `missing ${want}`);
   }
   for (const never of ['Write', 'Bash', 'Edit', 'Edit(notes/**)', 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']) {

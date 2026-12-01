@@ -22,10 +22,13 @@
  *     approves or denies there (`aos agent decide`); approved, it becomes the agent's instructions and its next turn starts
  *     a new session (D18, D33; lib/agent-approve.js requestInstructions). Its own instructions for an agent turn; the Chief
  *     of Staff (its turn, or a session while it is on) drafts another agent's with `id`, and its own change by proposal.
+ *   routine_propose {name, schedule, prompt}  →  a `routine` card in the caller's chat for a prompt routine that runs as
+ *     the caller (D13, §4.5; lib/agent-approve.js requestRoutine): its Create (`aos agent decide … allow --expect`, the
+ *     user's alone) runs `aos routines new`, then its sync. For any agent's turn, and the Chief of Staff's session.
  *
  * Who calls is agent-ask.js callerOf: AOS_AGENT_ID, which the worker (agent-run.js) sets on its host and so on this
  * server, never the model; any other headless job is nobody. A Codex server whose registration does not forward the
- * agent's identity (no AOS_MCP_IDENTITY=1) has no caller: the five tools below refuse with agent-ask.js identityGap.
+ * agent's identity (no AOS_MCP_IDENTITY=1) has no caller: the six tools below refuse with agent-ask.js identityGap.
  * CODEX_APPROVED are the tools here that are not read-only and that Codex runs: cli/codex-host.js approves them.
  *
  * These tools and wrap_session write the vault; under AOS_HEADLESS=1 (every agent turn is headless) only these do, each in
@@ -33,15 +36,16 @@
  * request file outside the vault (without AOS_AGENT_ID, as in an interactive session, it denies: "not an agent turn";
  * without AOS_AGENT_HOST=claude, as on Codex, too); agent_ask appends the handoff's rows to the Chief of Staff's thread
  * and the receiver's and starts the receiver's turn; todo_add writes TODO.md under its lock, one line; notify_post writes
- * one notification item; agent_instructions appends one card row to the caller's own thread and writes its request
- * outside the vault (the agent file changes only when the user approves it, through decide, which is refused headless).
+ * one notification item; agent_instructions and routine_propose each append one card row to the caller's own thread and
+ * write its request outside the vault (the agent file or the routine changes only when the user approves it, through
+ * decide, which is refused headless).
  */
 const WRITES_VAULT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 /** The tools Codex must approve (approval_mode "approve"), or a headless Codex turn refuses them: the ones that write.
  *  approve is Claude Code's permission prompt, never Codex's. */
-const CODEX_APPROVED = ['agent_ask', 'todo_add', 'notify_post', 'agent_instructions'];
+const CODEX_APPROVED = ['agent_ask', 'todo_add', 'notify_post', 'agent_instructions', 'routine_propose'];
 
 const said = (text) => ({ content: [{ type: 'text', text: String(text) }] });
 function refused(tool, e) {
@@ -212,6 +216,33 @@ function registerAgentTools(server, z, { vault, env = process.env } = {}) {
           + `there to approve or deny, and that a new message withdraws it. Once approved, ${whose} next turn starts a new session with them.`);
       } catch (e) {
         return refused('agent_instructions', e);
+      }
+    }
+  );
+
+  server.registerTool(
+    'routine_propose',
+    {
+      title: 'Propose a recurring job for the user to create',
+      annotations: WRITES_VAULT,
+      description: 'Proposes a routine that runs as you on a schedule, when the user asks for something recurring ("every morning …"): a card '
+        + 'in your chat shows its name, schedule and prompt, and the user creates it there or not. Each run is a turn of your chat started '
+        + 'by the routine, so write the prompt to stand on its own. schedule is a 5-field cron in local time (minute hour day-of-month month '
+        + 'day-of-week): "0 9 * * 1-5" is weekdays at 09:00. A new message from the user withdraws the card.',
+      inputSchema: {
+        name: z.string().max(500).describe('A short name, e.g. "Morning brief"'),
+        schedule: z.string().max(200).describe('A 5-field cron, local time'),
+        prompt: z.string().max(20000).describe('What each run does, in full (at most 8000 characters)'),
+      },
+    },
+    async (args) => {
+      try {
+        const cfg = config();
+        const r = require('../../lib/agent-approve.js').requestRoutine({ vault, caller: caller(cfg), name: args.name, schedule: args.schedule, prompt: args.prompt, env, cfg });
+        return said(`Posted card ${r.card} in your chat: routine ${r.slug} (${r.cadence}) waits for the user until ${r.expiresAt}. Tell them it is `
+          + 'there to create or not, and that a new message withdraws it.');
+      } catch (e) {
+        return refused('routine_propose', e);
       }
     }
   );

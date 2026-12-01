@@ -108,7 +108,9 @@
  *   answerIn(thread, ref, id)  →  agent `id`'s `answer` row to handoff `ref` in the thread's tail, or null (a row with
  *     the ref from anyone else is not it); agent_ask looks for its answer with it. routineIn(thread, ref, from) is the
  *     same for a routine's row (from routine:<slug>).
- *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22).
+ *   noteRow(vault, id, { kind, slug, status, text })  →  a `routine` or `team` row that starts no turn (D22): a duty's
+ *     journal line (run-duty.sh), a seat run's summary (team-run.js). Its text, a model's words, loses its invisible
+ *     characters first (invisible.js; line breaks and tabs stay), as every row an agent writes for the user does.
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
  *   listThreads(vault, { env })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last }, so the HUD
  *     never reads the config home.
@@ -144,8 +146,8 @@ const HOST_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash']);
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Skill'];
 /** The agenticos tools every agent turn may call without a card (D24: to-dos and notifications go through these;
- *  agent_instructions posts a card of its own). */
-const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'agent_instructions', 'recall', 'memory_search', 'memory_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
+ *  agent_instructions and routine_propose post a card of their own). */
+const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'agent_instructions', 'routine_propose', 'recall', 'memory_search', 'memory_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
 /** The Chief of Staff's handoff tools (D22): in its allowlist, in every other agent's deny list (deniedFor); agent-ask.js
  *  refuses anyone else anyway. */
 const CHIEF_TOOLS = ['agent_ask', 'agent_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
@@ -1215,8 +1217,9 @@ function noteRow(vault, id, { kind, slug, status, text } = {}) {
   if (!NOTE_KINDS.includes(kind)) throw new T.UsageError('note takes --kind routine or team');
   if (slug !== undefined && slug !== null && !SLUG_RE.test(slug)) throw new T.UsageError(`bad --slug: ${slug}`);
   if (status !== undefined && status !== null && !STATUS_RE.test(status)) throw new T.UsageError(`bad --status: ${status}`);
-  if (!String(text || '').trim()) throw new T.UsageError('note needs -- <text>');
-  return AT.appendRow(AT.threadDir(vault, id), { kind, from: slug ? `${kind}:${slug}` : kind, ...(slug ? { slug } : {}), ...(status ? { status } : {}), text: String(text) });
+  const clean = require('./invisible.js').strip(String(text || ''), { keepTab: true }).trim();
+  if (!clean) throw new T.UsageError('note needs -- <text>');
+  return AT.appendRow(AT.threadDir(vault, id), { kind, from: slug ? `${kind}:${slug}` : kind, ...(slug ? { slug } : {}), ...(status ? { status } : {}), text: clean });
 }
 
 /** See the module comment: every agent with a chat folder or a control folder. */

@@ -6,6 +6,7 @@
  * whatever another process appended in between.
  *
  *   writeAtomic(file, data)                 temp `<file>.<pid>.<random>.tmp` opened exclusively, then rename
+ *   createAtomic(file, data)                the same temp, then a hard link: only when nothing is at `file` (EEXIST)
  *   withLockSync(file, fn, opts)            run fn holding `<file>.lock` (owner-aware, like graph-build's lock)
  *   updateSync(file, fn, opts)              lock → read → fn(text | null) → write when it changed
  *   appendLineSync(file, line, opts)        one O_APPEND write; opts.lock waits for a rewrite to finish first
@@ -41,6 +42,19 @@ function writeAtomic(file, data, { mode } = {}) {
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* never created, or already renamed */ }
     throw e;
+  }
+}
+
+/** Create `file` holding `data`, complete, only when nothing (a file, a link, a folder) is at that path: the temp file is
+ *  hard-linked into place, which fails with EEXIST when the name is taken, so an existing file is never replaced. */
+function createAtomic(file, data, { mode } = {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = tempFor(file);
+  try {
+    fs.writeFileSync(tmp, data, { flag: 'wx', ...(mode === undefined ? {} : { mode }) });
+    fs.linkSync(tmp, file);
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { /* never created */ }
   }
 }
 
@@ -149,4 +163,4 @@ function appendLineSync(file, line, opts = {}) {
   return withLockSync(file, write, { timeoutMs: 1000, onBusy: 'run', ...opts });
 }
 
-module.exports = { writeAtomic, withLockSync, updateSync, appendLineSync, lockHeld, LockBusy, DEFAULTS, sleepSync };
+module.exports = { writeAtomic, createAtomic, withLockSync, updateSync, appendLineSync, lockHeld, LockBusy, DEFAULTS, sleepSync };

@@ -236,15 +236,42 @@ function read(slug, { dir = defaultDir(), agentsFile = defaultAgentsFile(dir) } 
   return fromFile(slug, content, { agentsFile });
 }
 
-/** Validates (an `agent:` against agentsFile, as read does), then writes atomically (tmp + rename). Throws on a
- *  validation error. */
-function write(routine, { dir = defaultDir(), agentsFile = defaultAgentsFile(dir) } = {}) {
-  const errors = validate(routine, knownAgents(routine, agentsFile));
+/** write's validation without the write: validate, with an `agent:` checked against agentsFile as read does. */
+function check(routine, { dir = defaultDir(), agentsFile = defaultAgentsFile(dir) } = {}) {
+  return validate(routine, knownAgents(routine, agentsFile));
+}
+
+/** Validates (check), then writes atomically (tmp + rename). Throws on a validation error. `exclusive`: only a new file
+ *  (tmp + link, fsx.createAtomic): a routine already at that slug is never replaced, and the write throws EEXIST. */
+function write(routine, { dir = defaultDir(), agentsFile = defaultAgentsFile(dir), exclusive = false } = {}) {
+  const errors = check(routine, { dir, agentsFile });
   if (errors.length) { const e = new Error(`invalid routine: ${errors.join('; ')}`); e.errors = errors; throw e; }
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${routine.slug}.md`);
-  fsx.writeAtomic(file, toFile(routine));
+  (exclusive ? fsx.createAtomic : fsx.writeAtomic)(file, toFile(routine));
   return file;
+}
+
+/** Whether anything (a file, a link, a folder) is at `file`. */
+function taken(file) {
+  try { fs.lstatSync(file); return true; } catch (e) { return !(e && e.code === 'ENOENT'); }
+}
+
+/**
+ * A free slug for a routine named `name` (agents-chat §4.5: routine_propose takes a name, not a slug): its letters and
+ * digits lowercased (accents dropped), every other run one "-", cut to SLUG_RE's 41; then -2 … -99 while a file (or
+ * anything else) has that name. `readme` is never one: list() skips README.md. Null when the name has fewer than two
+ * letters or digits, or every candidate is taken.
+ */
+function slugFor(name, { dir = defaultDir() } = {}) {
+  const fit = (s, n) => s.slice(0, n).replace(/-+$/, '');
+  const base = fit(String(name || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, ''), 41);
+  if (!SLUG_RE.test(base)) return null;
+  for (let n = 1; n < 100; n++) {
+    const slug = n === 1 ? base : `${fit(base, 40 - String(n).length)}-${n}`;
+    if (slug !== 'readme' && SLUG_RE.test(slug) && !taken(path.join(dir, `${slug}.md`))) return slug;
+  }
+  return null;
 }
 
 /** What the installed schedule depends on: a changed fingerprint means `sync` is due. */
@@ -381,7 +408,7 @@ function overview({ dir = defaultDir(), file = defaultStateFile(), logDir, now =
 module.exports = {
   SLUG_RE, KINDS, EFFORTS, ENGINES, MAX_TURNS_LIMIT, KEY_ORDER, STATE_SCHEMA,
   parseFrontmatter, serializeFrontmatter, parseFlowArray,
-  validate, fromFile, toFile, list, read, write, fingerprint, localDenied, LOCAL_DENY,
+  validate, check, fromFile, toFile, list, read, write, slugFor, fingerprint, localDenied, LOCAL_DENY,
   readState, writeState, updateState, patchState, health, overview,
   dutyLogLast, mergeDutyLog,
 };
