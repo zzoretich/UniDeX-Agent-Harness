@@ -31,10 +31,10 @@
  * These tools and wrap_session write the vault; under AOS_HEADLESS=1 (every agent turn is headless) only these do, each in
  * its own place: approve appends a card row (and on expiry a decision row) to its own agent's thread only and writes its
  * request file outside the vault (without AOS_AGENT_ID, as in an interactive session, it denies: "not an agent turn";
- * without AOS_AGENT_HOST=claude, as on Codex, too); agent_ask appends the handoff's rows to the Chief of Staff's thread and the receiver's and starts the receiver's
- * turn; todo_add writes TODO.md under its lock, one line; notify_post writes one notification item; agent_instructions
- * appends one card row to the caller's own thread and writes its request outside the vault (the agent file changes only
- * when the user approves it, through decide, which is refused headless).
+ * without AOS_AGENT_HOST=claude, as on Codex, too); agent_ask appends the handoff's rows to the Chief of Staff's thread
+ * and the receiver's and starts the receiver's turn; todo_add writes TODO.md under its lock, one line; notify_post writes
+ * one notification item; agent_instructions appends one card row to the caller's own thread and writes its request
+ * outside the vault (the agent file changes only when the user approves it, through decide, which is refused headless).
  */
 const WRITES_VAULT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };

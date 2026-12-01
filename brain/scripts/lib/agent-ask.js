@@ -26,8 +26,8 @@
  *     `<ts> <kind> <from>: <text>` (white space folded, cut at LINE_MAX; a torn line skipped). Only the Chief of Staff.
  *   addTodo({ vault, caller, text })  →  { line }: `- [ ] <text> #agent/<id>` as the last item under `## Open` in
  *     <vault>/TODO.md (after the last item and its indented lines), seeded with /todo's TODO_SEED when missing or empty;
- *     one line (control characters and runs of white space become one space), at most TODO_MAX characters, under the
- *     file's fsx lock, every other byte kept (line endings included). Only an agent turn.
+ *     one line (each run of white space one space, invisible characters dropped: invisible.js), at most TODO_MAX
+ *     characters, under the file's fsx lock, every other byte kept (line endings included). Only an agent turn.
  *   postNotice({ vault, caller, title, body, level, cfg, now })  →  notifications.post's result, from the agent (its id,
  *     or that id as a sender slug when it is not one); title ≤ TITLE_MAX, body ≤ BODY_MAX, level (default info) and the
  *     rest checked by notifications.js. Only an agent turn.
@@ -246,7 +246,7 @@ function addTodo({ vault, caller, text } = {}) {
   agentOnly(caller, 'todo_add');
   const raw = typeof text === 'string' ? text : '';
   if (raw.length > TODO_MAX) throw new T.Refusal(`the to-do is ${raw.length} characters; todo_add takes at most ${TODO_MAX}`);
-  const body = raw.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim();
+  const body = require('./invisible.js').strip(raw.replace(/\s+/g, ' ')).replace(/ {2,}/g, ' ').trim();
   if (!body) throw new T.Refusal('todo_add needs text');
   const line = `- [ ] ${body} #agent/${caller.id}`;
   fsx.updateSync(path.join(vault, 'TODO.md'), (before) => insertOpen(before, line));

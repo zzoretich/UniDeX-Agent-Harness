@@ -338,7 +338,10 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   `agent_instructions` card row in the caller's own thread (the agent file changes only when the user approves it,
   through `decide`); a handoff's `ask`, `asked` and `answer` rows (`agent_ask`, the Chief of Staff's alone) in the two
   threads it joins; `todo_add`, one line in `TODO.md` under its lock, tagged with the agent's id; and `notify_post`, one
-  notification item from the agent.
+  notification item from the agent. What an agent writes for the user to read (a card's body and detail, an
+  instructions card's text, a to-do) first loses every character that could hide or reorder text (`lib/invisible.js`:
+  controls, zero-width and direction characters), and no Always rule holding one, or white space other than a plain
+  space, is kept.
 - **The Codex residual.** A Codex agent's sandbox includes its own chat folder, `thread.jsonl` with it (Codex has no
   per-file deny), so it can rewrite or forge rows in its own thread, and only there. Rows are what the tab shows, never
   what the runtime trusts: the queue, sessions, working folders, cards and allow list live in the control folder, the

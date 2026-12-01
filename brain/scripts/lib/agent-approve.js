@@ -24,9 +24,9 @@
  *     handoff's, or one that does not say) agents.cardTtlMin minutes (D28). `now` is the clock (a function, or ms),
  *     `started` the card's start (now by default). On expiry it answers the card itself and appends a decision row. The
  *     card's body is the whole call as shown (shown(): runs of spaces and tabs collapsed, each line break shown as ⏎,
- *     control and bidi characters dropped); a call whose shown body passes BODY_MAX is denied with no card, as too long to
- *     review. A Bash call's description (the model's words) goes in the row's `detail`, shown the same way and cut at
- *     DETAIL_MAX, never in the body. A call to approve itself is denied.
+ *     invisible characters dropped, invisible.js); a call whose shown body passes BODY_MAX is denied with no card, as
+ *     too long to review. A Bash call's description (the model's words) goes in the row's `detail`, shown the same way
+ *     and cut at DETAIL_MAX, never in the body. A call to approve itself is denied.
  *   decide(vault, id, card, choice, { env, now, cfg, rule, expect, dirs })  →  { card, choice, rule, kept, why, warning }. `id` is
  *     the thread the card is in (its owner's), never a row's `from`. Throws T.Refusal headless (AOS_HEADLESS=1), for an
  *     unknown card, an answered one, an expired one, `always` on a card with no rule, and `always` whose `rule` (the one
@@ -44,8 +44,9 @@
  *     request in the caller's cards/. `id` (default the caller) may name another agent only for the Chief of Staff (D22);
  *     the Chief of Staff's own instructions change through a proposal. Refused (T.Refusal, nothing written) with no
  *     caller, for an id that is no agent or has no file of its own, over INSTRUCTIONS_MAX characters, or with nothing left
- *     once HIDDEN characters go (line breaks and tabs stay). It waits for nothing: the card lives as long as an approval
- *     card of the same turn (a session's as a user-started one's), and a new user message withdraws it (moveOn, D28).
+ *     once invisible characters go (invisible.js; line breaks and tabs stay). It waits for nothing: the card lives as long
+ *     as an approval card of the same turn (a session's as a user-started one's), and a new user message withdraws it
+ *     (moveOn, D28).
  *   applyInstructions(vault, target, text, { env, cfg, dirs })  →  the files written ({ host, file }): each of the target's
  *     own agent files (never an aos agents sync mirror, which the next sync rewrites from its source) with its
  *     instructions replaced and every other key kept (agent-translate.js withInstructions), under duty-guard's accept;
@@ -72,11 +73,13 @@
  *     matches at any depth), has a .., a ~ or a dot-segment, is, holds or sits in a guarded area (agent-run
  *     areaRefusal: write-areas refusal(), the guarded, executable and instruction areas; write-areas instructionKind;
  *     brain/memory/feedback), another agent's folder (its chat folder or persona/<name>/), a group chat, a team's folder
- *     (persona/teams/, for every agent, one named teams included), its own thread.jsonl, or outside the vault: the agenticos config, the approval state, duty-guard's snapshots, either host's
- *     config folder, or a folder holding the vault. A bare MCP tool name is fine.
+ *     (persona/teams/, for every agent, one named teams included), its own thread.jsonl, or outside the vault: the
+ *     agenticos config, the approval state, duty-guard's snapshots, either host's config folder, or a folder holding the
+ *     vault. A bare MCP tool name is fine.
  *   commandRefusal(command)  →  why a Bash command may not become an exact rule, or null: longer than BASH_MAX; a shell
  *     operator, expansion or wildcard (; & | < > $ ` * ? or a newline: Claude reads * in a Bash rule as a pattern); the
- *     rule-syntax characters above; a word naming a path (a script the agent may be able to rewrite); a -C, --git-dir or
+ *     rule-syntax characters above; an invisible character or white space other than U+0020 (pathRefusal refuses those in
+ *     a file rule's path too); a word naming a path (a script the agent may be able to rewrite); a -C, --git-dir or
  *     --work-tree word (it runs in another folder); a leading variable assignment; a first word that runs whatever follows
  *     it (RUNNERS: a shell, env, sudo; INTERPRETER: python3.12, nodejs, tsx, Rscript, java and the like), a task runner
  *     that runs the folder's own files (TASK_RUNNERS: npm, make, cargo, pytest, uv, go and the like), awk or sed with a
@@ -93,6 +96,7 @@ const AR = require('./agent-run.js');
 const T = require('./teams.js');
 const WA = require('./write-areas.js');
 const fsx = require('./fsx.js');
+const I = require('./invisible.js');
 
 const CHOICES = ['allow', 'always', 'deny'];
 /** agent-run's newCardId: c_<base36 ms><4 hex>; the app surface's CARD (app/src/shared/surfaces.ts) takes the same. */
@@ -130,13 +134,8 @@ const SCRIPT_FILE_TOOLS = new Set(['awk', 'gawk', 'mawk', 'nawk', 'sed', 'gsed']
 /** The approve tool as each host names it, and the server-wide rules that would hold it: never keepable, never approved. */
 const SELF_TOOLS = ['mcp__plugin_agenticos_agenticos__approve', 'mcp__agenticos__approve'];
 const SELF_SERVERS = ['mcp__plugin_agenticos_agenticos', 'mcp__agenticos'];
-/** What shown() drops after collapsing whitespace: C0 controls, DEL, and the bidi marks, embeddings and isolates. */
-const INVISIBLE = /[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 /** The longest instructions an instructions card carries. */
 const INSTRUCTIONS_MAX = 8000;
-/** What instructions lose before they are shown and written (line feeds and tabs stay): C0 and C1 controls, DEL, the soft
- *  hyphen, the Arabic letter mark, the zero-width characters and the bidi marks, embeddings and isolates. */
-const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
 /** persona/ folders that are no agent's working folder (write-areas instructionKind's own exceptions). */
 const PERSONA_SHARED = ['journal', 'proposals', 'flag-closer'];
 const READ_NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -281,13 +280,20 @@ function vaultRelOf(abs, vault) {
   return null;
 }
 
+/** Whether a rule's text holds what a card cannot show as it is: an invisible character (invisible.js), or white space
+ *  other than U+0020 (a tab, a no-break space), which Claude would match as typed. */
+const unseen = (text) => I.hasInvisible(text) || /[^\S ]/.test(text);
+const UNSEEN = 'it holds an invisible character or white space other than a plain space';
+
 /** See the module comment. */
 function commandRefusal(command) {
-  const c = typeof command === 'string' ? command.trim() : '';
+  const raw = typeof command === 'string' ? command : '';
+  const c = raw.trim();
   if (!c) return 'no command';
   if (c.length > BASH_MAX) return `longer than ${BASH_MAX} characters`;
   if (SHELL_META.test(c)) return 'it holds a shell operator, an expansion or a wildcard (; & | < > $ ` * ? or a newline)';
   if (ARG_BAD.test(c)) return 'it holds ( ) , a quote, a backslash or a bracket';
+  if (unseen(raw)) return UNSEEN;
   const words = c.split(/\s+/);
   const first = words[0].toLowerCase(); // APFS finds BASH as bash
   if (words.some((w) => w.includes('/'))) return 'it names a path (a script or program the agent may be able to rewrite)';
@@ -380,6 +386,7 @@ function absRefusal(abs, vault, id, env) {
 function pathRefusal(raw, vault, id, env) {
   const p = String(raw).trim();
   if (!p) return 'no path';
+  if (unseen(String(raw))) return UNSEEN;
   if (p.startsWith('!')) return 'a negated pattern';
   if (GLOB.test(p)) return 'a glob (* ? [): an Always rule names one exact file (a working folder gives an agent a folder)';
   if (p.split('/').includes('..')) return 'a path with ..';
@@ -424,14 +431,14 @@ function keepRule(id, rule, env) {
 // ── asking and answering ──
 
 /** Text as a card shows it: every line break (\r\n, \r, \n, U+0085, U+2028, U+2029) is ⏎, so command breaks stay
- *  visible; each run of other whitespace is one space; control and bidi characters are dropped, so nothing hides behind
- *  blank space or reordered text. Each line break counts, so a call padded with blank lines grows past BODY_MAX. */
+ *  visible; each run of other whitespace is one space; invisible characters (invisible.js) are dropped, so nothing hides
+ *  behind blank space or reordered text. Each line break counts, so a call padded with blank lines grows past BODY_MAX. */
 function shown(text) {
   return String(text)
     .replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, '\n')
     .replace(/[^\S\n]+/g, ' ')
     .replace(/\n/g, ' ⏎ ')
-    .replace(INVISIBLE, '')
+    .replace(I.INVISIBLE, '')
     .replace(/ {2,}/g, ' ')
     .trim();
 }
@@ -590,7 +597,7 @@ function requestInstructions({ vault, caller, id, text, env = process.env, now, 
   if (target !== caller.id && caller.id !== AT.PERSONA_ID) throw new T.Refusal(`only the Chief of Staff drafts another agent's instructions; ${caller.id} cannot (D22): draft your own`);
   const raw = typeof text === 'string' ? text : '';
   if (raw.length > INSTRUCTIONS_MAX) throw new T.Refusal(`the instructions are ${raw.length} characters; agent_instructions takes at most ${INSTRUCTIONS_MAX}`);
-  const body = raw.replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(HIDDEN, '').trim();
+  const body = I.strip(raw.replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n'), { keepTab: true }).trim();
   if (!body) throw new T.Refusal('agent_instructions needs the instructions text');
   const c = cfg || defaultConfig();
   const files = T.agentFiles(target, dirs || AR.dirsFor(env, c));
