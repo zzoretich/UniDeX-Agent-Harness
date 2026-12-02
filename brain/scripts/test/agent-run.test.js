@@ -1614,19 +1614,19 @@ test('new writes the agent file on the picked host, seats it in the Chief of Sta
   assert.match(cx.instructions, /You are Penny/);
   assert.match(cx.instructions, /agent_instructions/, 'the stub asks for its job, then drafts its instructions as a card');
   assert.equal(A.readMarker(toml, 'toml'), null, 'its own file, never an aos agents sync mirror');
-  assert.equal(fs.existsSync(path.join(w.claudeDir, 'agents', 'penny.md')), false, 'one host: the one picked');
+  assert.ok(A.readMarker(fs.readFileSync(path.join(w.claudeDir, 'agents', 'penny.md'), 'utf8'), 'md'), 'the other host has an aos agents sync mirror of it (R13)');
   const seat = T.readTeam(T.teamsRoot(w.vault), 'office').members.find((m) => m.agent === 'penny');
   assert.deepEqual([seat.id, seat.provider, seat.role], ['penny', 'codex', 'Member']);
   assert.equal(seat.name, 'Penny', 'the seat goes by --name, not its id (final review F7)');
   assert.match(r.out, /penny/);
   assert.match(r.out, /office/);
   // final review F7: agents.json lists the agent at once (it had no cache yet: the whole list), so `group new`,
-  // `routines new` and the tab see it; its copy for the other host waits for the next sync, and its row says so
+  // `routines new` and the tab see it; its copy for the other host is written with it (R13), and its row says so
   const index = path.join(w.vault, 'brain', '_index', 'agents.json');
   const cache = () => JSON.parse(fs.readFileSync(index, 'utf8'));
   const row = cache().agents.find((a) => a.id === 'penny');
   assert.ok(row, 'penny is in agents.json');
-  assert.deepEqual([row.origin.host, row.origin.scope, row.status, row.on.claude], ['codex', 'user', 'pending', null]);
+  assert.deepEqual([row.origin.host, row.origin.scope, row.status, row.on.claude && row.on.claude.via], ['codex', 'user', 'universal', 'mirror']);
   assert.ok(cache().agents.some((a) => a.id === 'assistant'), 'the rest of the list too');
   const g = await cli(w, ['group', 'new', 'crew', '--name', 'The crew', '--members', 'penny']);
   assert.equal(g.code, 0, g.err);
@@ -1686,6 +1686,38 @@ test('new writes the agent file on the picked host, seats it in the Chief of Sta
   x = await cli(off, ['new', 'helper', '--name', 'Helper', '--host', 'codex']);
   assert.deepEqual([x.code, /not an enabled host/.test(x.err)], [1, true]);
   assert.equal(fs.existsSync(path.join(off.codexDir, 'agents', 'helper.toml')), false);
+});
+
+// R13: `new` runs the step `aos agents sync` would for the new agent, inside the same guarded write: with the other host
+// on, that host's copy (an aos agents sync mirror) is written at once and agents.json lists the agent synced, never
+// `pending`; with the other host off, nothing more is written.
+test('new writes the other host\'s copy with the agent when that host is on, so agents.json reads it synced; with it off, nothing more (R13)', async () => {
+  const AG = require('../lib/agents.js');
+  const listed = (w) => JSON.parse(fs.readFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), 'utf8')).agents.find((a) => a.id === 'penny');
+  const fileOf = (w, h) => path.join(h === 'claude' ? w.claudeDir : w.codexDir, 'agents', `penny.${h === 'claude' ? 'md' : 'toml'}`);
+  const kind = (h) => (h === 'claude' ? 'md' : 'toml');
+  for (const [host, other] of [['claude', 'codex'], ['codex', 'claude']]) {
+    const w = world({ agents: {} });
+    chiefTeam(w);
+    const r = await cli(w, ['new', 'penny', '--name', 'Penny', '--host', host]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(A.readMarker(fs.readFileSync(fileOf(w, host), 'utf8'), kind(host)), null, `${host}: its own file`);
+    const copy = fs.readFileSync(fileOf(w, other), 'utf8');
+    const marker = A.readMarker(copy, kind(other));
+    assert.deepEqual([!!marker, marker && marker.meta.from], [true, host], `${host} → ${other}: an aos agents sync mirror`);
+    const sync = AG.sync({ vault: w.vault, userCfg: w.cfg, env: w.env, dryRun: true });
+    assert.equal(sync.actions.find((a) => a.id === 'penny' && a.type === 'mirror').content, copy, `${host}: what aos agents sync writes`);
+    const row = listed(w);
+    assert.deepEqual([row.status, row.origin.host, row.on[host] && row.on[host].via, row.on[other] && row.on[other].via], ['universal', host, 'native', 'mirror'], `${host}: synced at once`);
+    assert.equal((await AR.resolveAgent(w.vault, 'penny', { cfg: w.cfg, env: w.env, dirs: w.dirs })).host, host, `${host}: it runs on its own host`);
+  }
+  // the other host off: the picked host's file alone
+  const off = world({ agents: {}, hosts: { codex: { enabled: false } } });
+  const r = await cli(off, ['new', 'penny', '--name', 'Penny', '--host', 'claude']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(fs.existsSync(fileOf(off, 'claude')));
+  assert.deepEqual(fs.readdirSync(path.join(off.codexDir, 'agents')), [], 'nothing in the other host\'s folder');
+  assert.equal(listed(off).on.codex, null);
 });
 
 test('the runtime\'s folder names are reserved ids, and no agent keeps a rule in a team\'s or a group\'s folder, one with that name included (B6)', async () => {

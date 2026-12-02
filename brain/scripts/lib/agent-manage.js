@@ -4,16 +4,18 @@
  * actions, all refused headless (spec 2026-11-29-agents-chat-design §4.8, D18, D24, D29, D30). Split out of agent-run.js,
  * which runs the turns; this file only reads what that one exports.
  *
- *   newAgent(vault, id, { name, host, env, cfg, dirs })  →  { id, host, file, team, member, seat, indexed, indexNote } (§4.8, D18, D30): refused
+ *   newAgent(vault, id, { name, host, env, cfg, dirs })  →  { id, host, file, copy, copyNote, team, member, seat, indexed, indexNote } (§4.8, D18, D30): refused
  *     headless, for a malformed id (both hosts load an agent by its name: lowercase letters, digits and hyphens), a
  *     RESERVED_IDS one, a host's built-in agent's, a name either host's agents folder has, one with a chat or control
  *     folder left over, or a group chat's (agent-groups.js). The host is the one given, else the configured default (lib/host.js resolveHost on the config:
  *     the one enabled host, else Claude Code); one that is off or has no CLI is refused with the reason. Writes that host's
  *     agent file (agent-translate.js agentFile) with a stub that asks the user for its job and drafts its instructions with
  *     agent_instructions, and seats it in the Chief of Staff's team (teams.js chiefTeam, addMember) when there is one
- *     (`seat` says why not otherwise), its seat named `name`. Both writes go through duty-guard's accept. Then
- *     brain/_index/agents.json gets its row (agents.js refreshRow: no mirror written; `indexed`, else `indexNote` says
- *     why not), so `group new`, `routines new` and the Agents tab see it at once.
+ *     (`seat` says why not otherwise), its seat named `name`, and runs the step `aos agents sync` would for it (agents.js
+ *     syncOne): with the other host on, that host's copy, an aos agents sync mirror, is written too (`copy`, else null;
+ *     `copyNote` says why one the plan has could not be). All of it is one write through duty-guard's accept. Then
+ *     brain/_index/agents.json gets its row (agents.js refreshRow; `indexed`, else `indexNote` says why not), so
+ *     `group new`, `routines new` and the Agents tab see it at once, synced.
  *   setWorkdirs(vault, id, list, { env, cfg, dirs })  →  the workdirs written to agent.json (D24): `list` is comma-separated
  *     and vault-relative, each through write-areas vaultRel and workdirRefusal, normalized, each once; an empty list clears
  *     them. Refused headless, for the Chief of Staff (it writes the duties' scope), for an agent that does not exist, and
@@ -82,26 +84,40 @@ function newAgent(vault, id, { name, host: wanted, env = process.env, cfg, dirs,
   const host = wanted || require('./host.js').resolveHost({ env: {}, userConfig: c }).host;
   const r = H.resolveRunner({ cfg: c, env, kind: 'agents', host, lookup: deps.lookup, candidates: deps.candidates });
   if (!r.host) throw new T.Refusal(`${id} cannot be made on ${HOST_NAMES[host]}: ${r.reason}`);
-  const file = path.join(host === 'claude' ? d.claudeDir : d.codexDir, 'agents', `${id}.${host === 'claude' ? 'md' : 'toml'}`);
+  const agentPath = (h) => path.join(h === 'claude' ? d.claudeDir : d.codexDir, 'agents', `${id}.${h === 'claude' ? 'md' : 'toml'}`);
+  const file = agentPath(host);
+  const copyFile = agentPath(host === 'claude' ? 'codex' : 'claude'); // where aos agents sync puts the other host's copy
   const text = A.agentFile(host, { name: id, description: `${title}, an agent you chat with in the Agents tab`, body: stubBody(title) });
   const team = T.chiefTeam(T.teamsRoot(vault));
+  const AG = require('./agents.js');
+  const roots = {
+    claudeAgents: path.join(d.claudeDir, 'agents'), claudePlugins: path.join(d.claudeDir, 'plugins', 'installed_plugins.json'),
+    claudeSettings: path.join(d.claudeDir, 'settings.json'), codexAgents: path.join(d.codexDir, 'agents'), codexConfig: path.join(d.codexDir, 'config.toml'),
+  };
   const G = require('../persona/duty-guard.js');
-  const made = G.accept({ vault, home: G.configHome(env), paths: [file, ...(team ? [path.join(team.dir, 'TEAM.md')] : [])] }, () => {
+  const made = G.accept({ vault, home: G.configHome(env), paths: [file, copyFile, ...(team ? [path.join(team.dir, 'TEAM.md')] : [])] }, () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { flag: 'wx' }); // never over a file made since the check above
-    if (!team) return { id, host, file, team: null, member: null, seat: 'no team is led by the Chief of Staff' };
+    // seated before its copy is written: addMember reads the seat's provider from which host has a file
+    let seated = { team: null, member: null, seat: 'no team is led by the Chief of Staff' };
+    if (team) {
+      try { seated = { team: team.id, member: T.addMember(team, { agent: id, name: title, env, ...d }).member, seat: null }; } catch (e) { seated = { team: team.id, member: null, seat: e.message }; }
+    }
+    // R13: the step aos agents sync would take for it, so its row reads synced at once: the other host's copy when that
+    // host is on (nothing when it is off), in this same guarded write
+    let copy = null;
+    let copyNote = null;
     try {
-      return { id, host, file, team: team.id, member: T.addMember(team, { agent: id, name: title, env, ...d }).member, seat: null };
-    } catch (e) { return { id, host, file, team: team.id, member: null, seat: e.message }; }
+      const synced = AG.syncOne({ vault, userCfg: c, env, roots, id, files: [copyFile] });
+      if (synced.written.includes(id)) copy = copyFile;
+      if (synced.errors.length) copyNote = synced.errors.map((x) => x.message).join('; ');
+    } catch (e) { copyNote = e.message; }
+    return { id, host, file, copy, copyNote, ...seated };
   });
   // agents.json lists it at once (final review F7): `group new`, `routines new` and the tab read that list
   let indexNote = null;
   try {
-    const roots = {
-      claudeAgents: path.join(d.claudeDir, 'agents'), claudePlugins: path.join(d.claudeDir, 'plugins', 'installed_plugins.json'),
-      claudeSettings: path.join(d.claudeDir, 'settings.json'), codexAgents: path.join(d.codexDir, 'agents'), codexConfig: path.join(d.codexDir, 'config.toml'),
-    };
-    if (!require('./agents.js').refreshRow({ vault, userCfg: c, env, roots, id })) indexNote = 'its file was not found again';
+    if (!AG.refreshRow({ vault, userCfg: c, env, roots, id })) indexNote = 'its file was not found again';
   } catch (e) { indexNote = e.message; }
   return { ...made, indexed: !indexNote, indexNote };
 }
