@@ -290,13 +290,22 @@ What the gate accepts, and why:
 The Agents tab (spec `docs/design/specs/2026-11-29-agents-chat-design.md`) runs each agent's chat turns in the background
 through the runtime (`aos agent`, `brain/scripts/lib/agent-run.js`), on Claude Code or Codex. Every turn runs headless
 (`AOS_HEADLESS=1`), so `aos agent decide`, `set`, `new` and `attach`, like every team decision, are refused to agents: only
-the user answers a card, sets a working folder, makes an agent or opens an agent's session in Code.
+the user answers a card, sets a working folder, makes an agent or opens an agent's session in Code. That refusal rests on
+the variable, so it holds only while the turn's commands stay in its host's hands (see *The Codex gap*).
 
-- **Write scope: own folders only (D24).** A Claude Code turn runs in `default` permission mode with an allowlist: the
-  agent file's tools less every writing tool, `Edit` and `Write` on its chat folder (`persona/agents/<id>/`, less its
-  `thread.jsonl`) and on the working folders the user set (`aos agent set`), the agenticos tools, and the exact rules the
-  user kept with Always. Any other call goes to the `approve` tool, which posts an approval card and waits for the user;
-  it answers only a Claude Code turn (the worker names the turn's host, `AOS_AGENT_HOST`) and denies anything else.
+In short: a **Claude Code agent** asks first, on a card, before a write or a command outside its folders. Its reads
+(Read, Glob, Grep, WebSearch, WebFetch) and Claude Code's own read-only commands do not ask. A **Codex agent** is
+sandboxed to its folders. When one asks to go outside, Codex's own automatic review decides, with no card. You keep
+this on purpose.
+
+- **Write scope: Claude Code asks; Codex's sandbox and its own review decide (D24, D12).** A Claude Code turn runs in
+  `default` permission mode with an allowlist: the agent file's tools less every writing tool, `Edit` and `Write` on its
+  chat folder (`persona/agents/<id>/`, less its `thread.jsonl`) and on the working folders the user set (`aos agent set`),
+  the agenticos tools, and the exact rules the user kept with Always. Any other call goes to the `approve` tool, which
+  posts an approval card and waits for the user; it answers only a Claude Code turn (the worker names the turn's host,
+  `AOS_AGENT_HOST`) and denies anything else. Its `--disallowedTools` deny every dot-path under its chat folder and each
+  working folder (`.git/**` and any `.*` file or folder, relative and through both forms of the vault's path), so no turn
+  plants a git config whose command a read-only `git status` there would run.
   A working folder is vault-relative and refused wherever a duty's write scope is (`lib/write-areas.js`: the runtime,
   schedules, workspaces, the Chief of Staff's guarded files and every instruction area), and anywhere in `persona/teams/`
   (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`,
@@ -304,12 +313,17 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   caches, `agents.json`'s commands among them, which the Agents tab's ❯_ runs) and `brain/memory/`. The tab's
   working-folder picker offers only what the runtime takes, held to the runtime's own rule by a test; those three names are
   no agent's id (`aos agent new` refuses them), and no Always rule in `persona/teams/` or
-  `persona/groups/` is kept for any agent, one with such a name included. An agent's own `persona/<name>/` is allowed,
-  but not the instruction files in it, which instruction-guard also denies a headless turn. A Codex turn runs with
-  `--approve-for-me` in a sandbox rooted at the chat folder, plus `--add-dir` per working folder; Codex cannot route a
-  prompt out, so a refusal ends the turn with a card that continues it in Code. The Chief of Staff's turns get the
-  duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty does: a working folder like
-  `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell command only by heuristics, so an
+  `persona/groups/` is kept for any agent, one with such a name included. Nor is one kept on what feeds every session:
+  `brain/_index/`, `brain/memory/`, or a file named `CLAUDE.md`, `AGENTS.md`, `AGENTICOS.md` or `MEMORY.md` at any
+  depth. An agent's own `persona/<name>/` is allowed, but not the instruction files in it, which instruction-guard also
+  denies a headless turn. A Codex turn runs with
+  `--approve-for-me` in Codex's workspace-write sandbox, rooted at the chat folder, plus `--add-dir` per working folder.
+  When the agent asks to go outside it, Codex's own automatic review decides, with no card; only a request that review
+  declines ends the turn with a card that continues it in Code. Checked on Codex CLI 0.172 on macOS: the sandbox keeps a
+  `.git` or `.codex` folder at the top of each writable root read-only and refuses to make one there, but a `.git`
+  deeper inside a writable folder can be written; a command the agent runs is inside its sandbox either way. The Chief
+  of Staff's turns get the duties' scope. Every Codex turn runs between duty-guard's snapshot and check, as a duty
+  does: a working folder like `persona/<name>/` holds instruction files, and instruction-guard reads a Codex shell command only by heuristics, so an
   instruction or trust file the turn changed is put back and the run fails with a card. The check runs however the turn
   ends, and `aos agent stop` signals only the turn's host, never the worker, so the worker still runs it. The host leads
   its own process group. Once the host has closed, however the turn ended (its own end, a stop, an error), the worker
@@ -332,11 +346,15 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   from it and record into it, so what an orphaned host writes meanwhile is still the turn's to restore. Only the reaper
   that closes the dead worker's run kills a host that outlived the worker, with its group, and checks the snapshot once
   the group has emptied (one still there after a two-second wait leaves the run and the snapshot to the next reap).
-  Otherwise the next snapshot or user write checks it, which restores its tamper (with the turn's card, a `STATE.md` flag
-  and a notification) and removes it, and no later snapshot inherits from it. A snapshot written before owners were
-  recorded counts as dead too, and a run whose process start cannot be read takes none and does not start (its live
-  snapshot would look dead). Inheritance never copies beneath a path already recorded, nor through a link in the
-  snapshot folder. Each stored copy and its recorded entry come from one read of the file, and that read is the one
+  Otherwise the next snapshot or user write ends it, and no later snapshot inherits from it. A dead snapshot taken
+  within its run's longest life (recorded in it: a duty's `PERSONA_TIMEOUT` plus five minutes, a Codex chat turn's hour)
+  is checked, which restores its tamper (with the turn's card, a `STATE.md` flag saying a run died, and a notification)
+  and removes it; a change the user made after the run died may be among what it restores, which the flag says. One
+  older than that, or written before owners were recorded (`aos upgrade` meets those), cannot tell the run's writes from
+  the user's own made since (`/feedback`, a skill install, a hand edit), so nothing is restored: it is moved aside to the
+  quarantine folder below with a notice listing what differs, and simply removed when nothing does. A run whose process
+  start cannot be read takes none and does not start (its live snapshot would look dead). Inheritance never copies
+  beneath a path already recorded, nor through a link in the snapshot folder. Each stored copy and its recorded entry come from one read of the file, and that read is the one
   compared with the earlier snapshots, so a write racing the snapshot can neither make them disagree nor slip in as its
   baseline. A live snapshot whose stored copies or ledger copy are missing, unreadable or not what its manifest records
   (which only damage in the config home causes) is moved aside to `<config home>/agenticos-duty-guard-quarantine/` with
@@ -348,11 +366,14 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   once-only answer, and again once the turn's host has exited or the wait for it after SIGKILL has ended, so a card it
   posted until then is denied too; the reaper denies a dead worker's orphaned host's cards the same way after its wait,
   whatever the turn served; an answered or expired card's two files are removed a week after the card was posted) and
-  the allow list (`allow.json`, mode 0600, written under a lock file that is 0600 too). No turn can write there, so an
-  agent can neither answer its own card, nor widen its own scope, nor release another turn's lock. `decide` reads only
+  the allow list (`allow.json`, mode 0600, written under a lock file that is 0600 too). `aos uninstall` removes the whole
+  folder with the config. No Claude Code turn can write there, and a Codex turn's sandbox does not reach it, so an agent
+  can neither answer its own card, nor widen its own scope, nor release another turn's lock; a Codex escalation that
+  Codex's own review approves runs outside the sandbox, and is the exception (see *The Codex gap*). `decide` reads only
   the request file, never a thread row, and the user's answer names what the card showed: an Always answer the rule
-  (`--rule`), an instructions or routine card's Allow the SHA-256 of the text the tab rendered (`--expect`). Either is
-  refused, with the card left open, unless it is what the request holds.
+  (`--rule`), every Allow from the tab the SHA-256 of the body it rendered (`--expect`; an approval card's request keeps
+  its body for this). Either is refused, with the card left open, unless it is what the request holds. A plain `allow`
+  from a terminal still answers an approval card once.
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
   the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread (a group turn's
   in its group's thread); an `agent_instructions` or `routine_propose` card row in the caller's own thread (likewise;
@@ -417,17 +438,22 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   per-file deny), so it can rewrite or forge rows in its own thread, and only there. Rows are what the tab shows, never
   what the runtime trusts: the queue, sessions, working folders, cards and allow list live in the control folder, the
   runtime never appends through a thread swapped for a link (a symlink, or a hard link that would make it write another
-  agent's thread), and `decide` acts on the request file alone, and only when the rule or text the user saw is the one
-  requested: an agent that rewrites its card row gets that answer refused. A handoff's answer counts only from its
+  agent's thread), and `decide` acts on the request file alone, and only when the rule, call or text the user saw is the
+  one requested: an agent that rewrites its card row gets the tab's answer refused. A handoff's answer counts only from its
   receiver (`from: agent:<id>`), so an answer row with the ref from anyone else is not taken as it. A routine's result
   row is read back the same way, only as the record of that routine's run (its status and text), never as a permission.
   The side panel's spend figure is the run log's (`runs.jsonl` in the control folder, its last 7 days, through `aos agent
   list --json`), never the `usd` a thread row carries.
-- **Cards cover what Claude Code would ask about, not what it allows unasked.** Claude Code runs some read-only shell
-  commands (for example `date` and `uname`) without asking, so they never reach a card.
-- **The Codex gap (spec D12).** A Codex agent's sandbox escalations are decided by Codex's own automatic review
-  (`--approve-for-me`), not by a card. In the live check it approved a write outside the agent's folders when the agent
-  asked to escalate.
+- **Cards cover writes and commands, not reads.** On Claude Code a card asks before a write or a command outside the
+  agent's folders. Reads never ask, anywhere: Read, Glob, Grep, WebSearch and WebFetch (and Skill, or any non-writing
+  tool its file names, an MCP connector included). Claude Code also runs its own read-only shell commands (for example
+  `date`, `uname`, `git status`) without asking, so they never reach a card. What a turn reads can leave the machine
+  through WebFetch without a card.
+- **The Codex gap (spec D12), kept on purpose.** A Codex agent's sandbox escalations are decided by Codex's own
+  automatic review (`--approve-for-me`), never by a card, and the user keeps it that way. In the live check that review
+  approved a write outside the agent's folders (a `~/Library/LaunchAgents` file) when the agent asked to escalate. An
+  approved escalation runs outside the sandbox, so it could even run `aos agent decide` on the agent's own cards:
+  decide's headless refusal rests on `AOS_HEADLESS`, which such a command could drop.
 - **Re-trust Codex's hooks after a plugin reinstall.** After `aos upgrade` reinstalls the Codex plugin, Codex asks you to
   review the agenticos hooks again (`/hooks`). Until then the hooks, the instruction guard among them, do not run for
   Codex agents or a Codex Chief of Staff.
@@ -438,7 +464,8 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   (`codex mcp get agenticos --json`, or `config.toml` from a CLI without `--json`); otherwise it is put back, so the
   marker never stands without the forwarding. A Codex server without that marker has no caller at all: `agent_ask`,
   `agent_read`, `agent_instructions`, `routine_propose`, `todo_add` and `notify_post` refuse, and it never counts as the
-  Chief of Staff.
+  Chief of Staff. Checked live on 2026-12-01: a Codex agent that is not the Chief of Staff had its `agent_read`
+  refused, and its `todo_add` was tagged `#agent/<id>`.
 - **New agents, instructions and Open in Code.** `aos agent new` writes one agent file in the chosen host's agents folder
   (a stub that asks for its job) and seats it in the Chief of Staff's team; an approved instructions card rewrites only the
   agent's own file (never an `aos agents sync` copy) and resets its session. Both hold duty-guard's lock. A path a running
@@ -453,7 +480,9 @@ the user answers a card, sets a working folder, makes an agent or opens an agent
   `aos agent attach` holds the session while it runs in a Code terminal, so no background turn resumes it at the same
   time, and copies the terminal's turns into the chat when it exits (the turns past the transcript's last one when it
   started: a transcript it cannot read first refuses before the hold, so it never copies the whole conversation in); a
-  hold whose process died is let go by the next message.
+  hold whose process died is let go by the next message. The terminal's session carries `AOS_AGENT_ID` (`persona` for
+  the Chief of Staff), so session-end auto-wrap and the Stop hook's Last Session summary skip it: an agent's
+  conversation is never extracted into the user's memories, `SESSION.md` or `BRAIN.md`.
 - **The user's writes while a turn or duty runs.** A check moves aside any change to a guarded path its run did not
   make, so the runtime's writers of guarded paths go through duty-guard's accept, as `new` and an instructions card do,
   and are the user's: `aos agents sync` and `aos skills sync` (the mirrors they write in the hosts' agent and skill
@@ -509,7 +538,7 @@ A program running inside a session (a dev server's "open the browser", `gh auth 
 | The page can refresh the list of both hosts' MCP servers and connectors, and run a live check that starts them | The Connectors tab: on opening, every `connectors.checkEveryMin` minutes while it stays open, and Check now (spec 2026-10-23-connectors-tab D8, D10, D11, D21) | Two background rules, exactly `aos mcp list --json` and `aos mcp check --json`. List reads each enabled host's MCP config (Claude Code's `.claude.json` user and local scope, each workspace's `.mcp.json` with its approval, enabled plugins' `.mcp.json`; Codex's `config.toml`, trusted projects' `.codex/config.toml`, enabled plugins' `.mcp.json` and `.app.json`) and both hosts' session transcripts, and writes `brain/_index/connectors.json`, `connectors-usage.json` (its index beside it) and `mcp-servers.json`; it starts nothing, and a row keeps only what `mcp-servers.json` already keeps (the program or a cleaned URL; never arguments, environment, headers or a URL's credentials or query). Check runs `claude mcp list`, `codex mcp list --json` and `codex login status`, and starts each MCP server its host would start itself (enabled, approved, in a trusted project, not called failed, pending or needing sign-in by the host's own list) with its full entry, read from the host's file at that moment and held in memory only, to ask `initialize` and `tools/list`: at most `connectors.probeConcurrency` at a time, each stopped after `connectors.probeTimeoutSec`, one per identical entry. It writes only `brain/_index/connectors-live.json`: statuses, a detail cut to 200 characters, and tool names with the first line of each description. One check at a time; neither writes a host's config or calls a model. Starting a server is what its host does on every session; a server with side effects at start-up has them once per check. |
 | The page can park a user-scope MCP server (take it off its host, its exact entry kept), turn it back on, remove one, or add a new one, each of which writes that host's own config | The Connectors tab: a server's sheet (Park, Turn on, Remove) and the header's Add server (spec 2026-10-23-connectors-tab D16–D18, D21, A1, A2) | A new `mcp-manage` surface (not more rules on `mcp`, so the verified copy stays on while these stay off), On by default since its live check on 2026-10-24 parked a server and turned it back on, removed it and added one with a `$VAR` secret, on each host. Its rules, exactly: `aos mcp park\|unpark\|remove <name> --host claude\|codex --dry-run --json` and the same with `--expect <64 lowercase hex> --json` in place of `--dry-run`; `aos mcp add <name> --to claude\|codex\|both` then either `--command <program>` (not dash-led, no NUL or line break) with up to 32 `--arg <a>` (any text but NUL and line breaks; dash-led allowed, since `--arg` takes the next argument here and in the runtime alike) and up to 16 `--env KEY=$VAR` (exactly a variable name after `$`, each key once), or `--url http(s)://…` (no blank) with an optional `--bearer-env $VAR`, then the dry run's or the real run's tail; each flag apart from its value, in that one order. The name is as both CLIs take it. It writes nothing in the vault itself. The runtime (`cli/mcp.js`) checks every value again: a secret is never a value (an `--env` or `--bearer-env` that is not `$NAME`, or whose name looks like a token, is refused without being echoed; a URL with credentials is refused), and Claude Code gets `${VAR}` references, which it expands when the server starts (checked with Claude Code 2.1.310, A2), Codex a command with no environment and the one `env_vars = [...]` line to paste (A1) or `--url` with `--bearer-token-env-var`. Each write is the dry run (nothing written) → the page's confirm with the exact command, file, backup and stash → the real run with the dry run's HMAC hash (the `mcp` row's key), refused when the entry or the command changed since; under the per-host lock it backs the host's config file up (`~/.local/share/unidex/backups/mcp/`, as the copy does), writes only through that host's own CLI (`claude mcp remove\|add-json --scope user`, `codex mcp remove\|add`), then lists both hosts again. Park first saves the server's exact entry, secrets included, to `~/.local/share/unidex/parked/mcp/<host>-<name>.json` (0600, created exclusively without following a link; each folder on the way a real folder the user owns, 0700), outside the vault, denied to the page by name (read-scope `deniedDirs`) and read back only without following a link and only when it is the user's own file that others cannot read; a failing remove deletes it again, and Turn on deletes it only after the host lists the server. Park takes only what Turn on can put back as it was (Claude Code: type, command, args, env, url, headers; Codex: command, args, env, url, bearer_token_env_var, env_vars); discovery lists a parked server with its program or cleaned URL alone. Refused, writing nothing: the vault's own `agenticos`, a plugin's server (Claude Code: `claude plugin disable <plugin>`, which turns its skills off too; Codex: its plugin settings), a connector (claude.ai's or ChatGPT's settings), a project's server, one turned off, one already parked or already on the host, a host that is off, a CLI not installed, a stale `--expect`, a host another write holds. A server added runs whatever command it names whenever its host starts it: that is what adding one means, and why the surface is off until checked and every add shows its exact command first. The same verbs in a Code terminal do the same. |
 | The page can create a new agent team | The Agent Workspace tab's + New team (spec 2026-11-12-agent-workspace D14) | A new `team-create` surface with two rules, exactly: `aos team new <id> --name <text> --lead <agent>` and the same with `--parent <team>` last; the id and the parent are lowercase letters, digits and dashes, start with a letter and are at most 41 characters; the name is at most 60 characters, does not start with a space or a dash, and has no control or line-separator character; the lead starts with a letter or digit. On by default since its live check on each host on 2026-11-25 (a team made through it with a Claude Code agent as its lead, and one with a Codex-only agent on a Codex-only install). The runtime (`team.js`) still refuses under headless mode, an unknown agent, a taken or malformed id, a missing parent and an empty or multi-line name; the same verb in a Code terminal does the same. |
-| The page can send agents messages, answer their cards, set their working folders, make a new agent, stop one, open its session in Code, turn the Chief of Staff back on, and make group chats, change who is in one and message one | The Agents tab's composer, cards, panel, New agent, Open in Code, and a group's composer, panel and New group (spec 2026-11-29-agents-chat §4.6, §4.7, §4.8, D14, D18, D24, D29) | A new `agent-chat` surface, on by default since its live check on each host on 2026-12-01 (a Claude Code agent and a Codex agent each answered, and Open in Code copied their turns back; a card was kept with Always and one denied; the Chief of Staff's `agent_ask` round-tripped; a group routed a message to its lead and an `@member` to that member only): `aos agent send <id> -- <text>` (the text one argument of at most 8000 characters; never `--from` or `--ref`), `decide <id> <card> allow\|deny`, `decide <id> <card> always --rule <rule>`, `decide <id> <card> allow --expect <sha256>` (an instructions or routine card: the hash of the text the page rendered), `set <id> --workdirs <folders>` (vault-relative and comma-separated, no `.` or `..` segment, none led by `/`, `~` or `-`, none led or ended by white space), `stop <id>`, `new <id> --name <text> [--host claude\|codex]`, `note <id> --kind routine\|team [--slug <s>] [--status <s>] -- <text>` and `attach <id>`, `aos persona on` (the Chief of Staff's Turn on, which removes `persona/DISABLED`), and for group chats `send --group <g> --from user -- <text>` (the runtime routes it: never to a member it does not name, never from an agent), `group new <g> --name <text> [--members <a,b>]`, `group add <g> <id>` and `group remove <g> <id>` (the Chief of Staff, the lead, is never a member to add or remove); `list --json` is a background read. The runtime checks every value again and refuses `decide`, `set`, `new`, `attach` and `group` headless; it writes rows only to threads, the control files only outside the vault, agent files only for `new` and an approved instructions card, a routine file only for an approved routine card, and a `GROUP.md` only for `group new\|add\|remove`, through duty-guard (*The Agents chat*, *Group chats*). A compromised page could answer a card the user has not read, or message an agent in the user's name: it must first be compromised, and every answer is a decision row in the agent's thread |
+| The page can send agents messages, answer their cards, set their working folders, make a new agent, stop one, open its session in Code, turn the Chief of Staff back on, and make group chats, change who is in one and message one | The Agents tab's composer, cards, panel, New agent, Open in Code, and a group's composer, panel and New group (spec 2026-11-29-agents-chat §4.6, §4.7, §4.8, D14, D18, D24, D29) | A new `agent-chat` surface, on by default since its live check on each host on 2026-12-01 (a Claude Code agent and a Codex agent each answered, and Open in Code copied their turns back; a card was kept with Always and one denied; the Chief of Staff's `agent_ask` round-tripped; a group routed a message to its lead and an `@member` to that member only): `aos agent send <id> -- <text>` (the text one argument of at most 8000 characters; never `--from` or `--ref`), `decide <id> <card> allow\|deny`, `decide <id> <card> always --rule <rule>`, `decide <id> <card> allow --expect <sha256>` (the hash of the body the page rendered, on every card it answers), `set <id> --workdirs <folders>` (vault-relative and comma-separated, no `.` or `..` segment, none led by `/`, `~` or `-`, none led or ended by white space), `stop <id>`, `new <id> --name <text> [--host claude\|codex]`, `note <id> --kind routine\|team [--slug <s>] [--status <s>] -- <text>` and `attach <id>`, `aos persona on` (the Chief of Staff's Turn on, which removes `persona/DISABLED`), and for group chats `send --group <g> --from user -- <text>` (the runtime routes it: never to a member it does not name, never from an agent), `group new <g> --name <text> [--members <a,b>]`, `group add <g> <id>` and `group remove <g> <id>` (the Chief of Staff, the lead, is never a member to add or remove); `list --json` is a background read. The runtime checks every value again and refuses `decide`, `set`, `new`, `attach` and `group` headless; it writes rows only to threads, the control files only outside the vault, agent files only for `new` and an approved instructions card, a routine file only for an approved routine card, and a `GROUP.md` only for `group new\|add\|remove`, through duty-guard (*The Agents chat*, *Group chats*). A compromised page could answer a card the user has not read, or message an agent in the user's name: it must first be compromised, and every answer is a decision row in the agent's thread |
 | The page can make one model call to draft a workspace's `workspace.md` | Spaces' Draft (spec 2026-10-09-spaces-redesign D13, D14) | One rule: `aos workspace draft <name> --json`, which writes no workspace file. It makes one `provider.js` call under the hook cap (`claude.perDayUsd` or `codex.perDayUsd`, and the per-call cap), on the workspace's own top-level files (no dot-files or credential names, never its code folder, each at most 16 KB; a Codex call runs read-only from an empty folder); with no provider or at the cap it is a labelled heuristic draft and no call. The model's text is shown as text, for review. Save (`aos workspace set … --expect`) writes only allow-listed frontmatter keys (summary, objectives, next, status, pinned, repo) that changed, keeps the body and every other key, and refuses a file that changed since the draft |
 | Links you made inside the vault are followed | Checks are on the vault's paths; a workspace linked to a code folder is read and written through the link, as you set it up | The page cannot create links; a write through one never lands in the runtime's folders, a dependency folder or a dot-path, and a path the disk would read differently from how it is written is refused |
 | A second mount of the same data under its own device number (a bind mount such as bindfs, or a network share of the vault's disk) is not recognised as the vault | The vault and the folders the page never reads are known by spelling and by identity (device and inode); a second mount gives the same folders another device number | The page cannot create links or mounts; such a link or mount is yours, made outside the app |

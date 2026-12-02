@@ -1055,7 +1055,8 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["send", "assistant", "--", `Two lines:${LF}- one${LF}- two`], ["send", "persona", "--", "--not a flag"], ["send", "assistant", "--", "x".repeat(8000)],
     ["decide", "assistant", "c_abc123", "allow"], ["decide", "persona", "c_mi3k0a1b2c3d", "deny"],
     ["decide", "assistant", "c_abc123", "always", "--rule", "Bash(git status --short)"], ["decide", "assistant", "c_abc123", "always", "--rule", "mcp__mail__search"],
-    // an instructions card's Allow names the SHA-256 of the text it showed (fix round 1, R2)
+    // every Allow names the SHA-256 of the body it showed: an instructions or routine card's (fix round 1, R2), and an
+    // approval card's too (final review F1), in this one form
     ["decide", "assistant", "c_abc123", "allow", "--expect", "0f".repeat(32)],
     ["set", "assistant", "--workdirs", "persona/assistant"], ["set", "assistant", "--workdirs", "notes/reading list,persona/assistant/drafts"], ["set", "assistant", "--workdirs", ""],
     ["stop", "assistant"],
@@ -1067,6 +1068,8 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["send", "--group", "crew", "--from", "user", "--", `@assistant two lines:${LF}here`], ["send", "--group", "crew-2", "--from", "user", "--", "--not a flag"],
     ["group", "new", "crew", "--name", "The crew"], ["group", "new", "crew", "--name", "The crew", "--members", "assistant,researcher"],
     ["group", "new", "c2", "--name", "Two", "--members", "assistant"], ["group", "add", "crew", "penny"], ["group", "remove", "crew", "assistant"],
+    // the edges the negatives below sit just past (F14 M7): a 60-character name, an 81-character agent id
+    ["new", "penny", "--name", "x".repeat(60)], ["group", "new", "crew", "--name", "x".repeat(60)], ["stop", "a".repeat(81)],
   ];
   for (const a of sent) {
     assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
@@ -1111,6 +1114,12 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["group", "new", "crew", "--name", "Crew", "--members", "a,"], ["group", "new", "crew", "--name", "Crew", "--members", "-a"], ["group", "new", "crew", "--members", "a", "--name", "Crew"],
     ["group", "add", "Crew", "assistant"], ["group", "add", "crew", "-x"], ["group", "add", "crew", "a,b"], ["group", "remove", "crew"], ["group", "remove", "crew", "--", "x"],
     ["group", "rename", "crew", "x"], ["group", "add", "crew", "penny", "--now"],
+    // final review F14 (M7): a name past 60 characters, an agent id past 81, an empty group message, a direct send that
+    // names even --from user, and a note's malformed slug or status
+    ["new", "penny", "--name", "x".repeat(61)], ["group", "new", "crew", "--name", "x".repeat(61)], ["send", "a".repeat(82), "--", "hi"],
+    ["decide", "a".repeat(82), "c_abc123", "allow"], ["send", "--group", "crew", "--from", "user", "--", ""], ["send", "assistant", "--from", "user", "--", "hi"],
+    ["note", "assistant", "--kind", "routine", "--slug", "-x", "--", "x"], ["note", "assistant", "--kind", "routine", "--slug", "a b", "--", "x"],
+    ["note", "assistant", "--kind", "routine", "--status", "OK!", "--", "x"], ["note", "assistant", "--kind", "routine", "--status", "", "--", "x"],
   ];
   for (const a of no) assert.equal(all.canSpawn(NODE, agent(a)), false, `never: ${JSON.stringify(a)}`);
   // The hero's Turn on (D19, §4.8): `aos persona on` alone, which removes persona/DISABLED; never off, the interview, a

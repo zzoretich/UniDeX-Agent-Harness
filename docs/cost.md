@@ -17,8 +17,13 @@ duty, a prompt routine, the graph's semantic pass, a cross-review) appends one r
 `brain/_index/provider-spend.jsonl`, with its `feature` (`duty:<name>`, `reason:<command>`, `routine:<slug>`,
 `graph:semantic`, …), provider, model and USD: Claude reports its own cost, and Codex's is estimated from its token
 counts (`brain/scripts/sdk/lib/codex-pricing.js`). Each family has its daily cap (`claude.perDayUsd` or
-`codex.perDayUsd` for the hooks, `persona.perDayUsd`, `reasoner.perDayUsd`, `routines.perDayUsd`,
+`codex.perDayUsd` for the hooks, `persona.perDayUsd`, `reasoner.perDayUsd`, `routines.perDayUsd`, `agents.perDayUsd`,
 `graph.semantic.perDayUsd`, `crossReview.perDayUsd`); `aos status` and ⚙ Settings show today's spend against each.
+
+- **Agent chats** (the Agents tab, `aos agent send`) are hosted turns on each agent's host, ledgered as `agent:<id>`.
+  `agents.perDayUsd` ($10) caps all of them together per day, and `agents.perTurnUsd` ($1) caps one Claude Code turn
+  through `--max-budget-usd` (Codex has no per-run budget flag: its turn is priced after it ends). A routine that runs
+  as an agent is `routine:<slug>` under `routines.perDayUsd` instead, never the agents' cap.
 
 - **Local calls are free and are not ledgered.** Under provider `local` (a new install's default since 2.0), background
   work runs on the model on this Mac. Each call is counted, per day and per feature, in

@@ -506,7 +506,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "agent-chat",
     label: "Agents chat",
-    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on, and group chats' messages and members (spec 2026-11-29-agents-chat §4.6, §4.7, §4.8)",
+    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, GroupChat.ts, GroupPanel.ts, ui/NewAgentModal.ts, ui/NewGroupModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on, and group chats' messages and members (spec 2026-11-29-agents-chat §4.6, §4.7, §4.8)",
     // The runtime writes, never the page: agent.js appends rows to persona/agents/<id>/thread.jsonl and keeps each agent's
     // control files (state, lock, workdirs, cards, allow list) in <config home>/agenticos-agents/<id>/, outside the vault;
     // `new` writes one agent file in a host's agents folder and a seat in the Chief of Staff's TEAM.md; an approved
@@ -520,8 +520,8 @@ export const SURFACES: readonly Surface[] = [
       { script: "agent.js", args: argv("decide", AGENT, CARD, /allow|deny/) },
       // Always names the rule the card showed: the runtime refuses it unless it is the rule the request holds.
       { script: "agent.js", args: argv("decide", AGENT, CARD, "always", "--rule", RULE) },
-      // An instructions card's Allow names the SHA-256 of the text the page rendered: the runtime refuses it unless that is
-      // the text the request holds, since an agent can rewrite the row the page shows.
+      // Every Allow names the SHA-256 of the body the page rendered (an approval card's too, final review F1): the runtime
+      // refuses it unless that is the body the request holds, since an agent can rewrite the row the page shows.
       // The page waits up to agentWriter DECIDE_TIMEOUT_MS (10 min) for any decide: a routine card's Create runs aos routines
       // sync inside it (launchctl or crontab, no limit of their own), and main sets no limit on a spawn.
       { script: "agent.js", args: argv("decide", AGENT, CARD, "allow", "--expect", HEX64) },

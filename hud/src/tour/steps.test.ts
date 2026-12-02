@@ -108,6 +108,18 @@ test("agents-chat §4.7: chapter agents replaces agent-workspace: list, hero, ch
   assert.deepEqual(BOOK.chapters.flatMap((ch) => ch.steps).filter((s) => s.anchor.includes("agent-workspace")).map((s) => s.anchor), []);
 });
 
+// Final review F13: no card is promised for everything outside an agent's folders. On Claude Code, writes and commands
+// ask and reads do not; on Codex, Codex's own review decides with no card. The tour and What's new say so.
+test("the Agents copy never promises a card for everything outside an agent's folders (F13)", () => {
+  const cards = chapterById(BOOK, "agents")!.steps.find((s) => s.id === "cards")!.body;
+  assert.match(cards, /Claude Code agent's write or command outside its folders waits on a card/);
+  assert.match(cards, /reads do not ask/);
+  assert.match(cards, /Codex agent's own review decides/);
+  const news = JSON.stringify(WHATS_NEW);
+  assert.doesNotMatch(`${cards} ${news}`, /Anything outside an agent's own folders/);
+  assert.match(news, /on Codex, Codex's own review decides/);
+});
+
 test("remove-sessions D13: code.history routes to Code with pane history and anchors on Code ▸ History", () => {
   const code = chapterById(BOOK, "code")!;
   const h = code.steps.find((s) => s.id === "history");

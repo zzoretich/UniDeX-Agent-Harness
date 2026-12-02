@@ -133,7 +133,7 @@ On the app's Code tab, a Claude Code or Codex session opens as a chat over the l
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/screens/agents.png" width="100%" alt="Agents: the Chief of Staff on top of the list, its chat with two team gates waiting, and its side panel" />
-      <br /><sub><b>Agents.</b> A chat with each of your agents, your Chief of Staff on top, and group chats it leads: messages run in the background, anything outside an agent's folders asks first on a card, team gates wait in the Chief of Staff's chat, and each agent has a side panel.</sub>
+      <br /><sub><b>Agents.</b> A chat with each of your agents, your Chief of Staff on top, and group chats it leads: messages run in the background, a Claude Code agent asks first on a card before it writes or runs a command outside its folders (a Codex agent's own review decides instead), team gates wait in the Chief of Staff's chat, and each agent has a side panel.</sub>
     </td>
   </tr>
   <tr>
