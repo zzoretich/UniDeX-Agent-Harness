@@ -728,3 +728,91 @@ test('a tamper between the listing and the read still loses to the older live sn
     assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', `${order.join(' then ')}: the original stays`);
   }
 });
+
+// R9: two runs of one duty can overlap (a slow run and the next tick's). Each takes its own snapshot folder, the slug's
+// plus its run (`<slug>@<run>`: run-duty.sh passes --run "$$"), so the second never deletes the first's, and each check
+// addresses its own: what run A changed before run B's snapshot comes back at A's check, and what B changed at B's.
+test('two overlapping runs of one duty: each has its own snapshot, and each check restores its own run\'s changes (R9)', () => {
+  const v = vault();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-cfg-'));
+  const root = path.join(home, 'agenticos-duty-guard');
+  const keep = path.join(v, 'persona', 'journal', 'logs');
+  const out = [];
+  const err = [];
+  const io = { stdout: (s) => out.push(s), stderr: (s) => err.push(s), env: { AOS_VAULT: v, AOS_CONFIG: path.join(home, 'agenticos.json') }, now: NOW };
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  const duty = path.join(v, 'persona', 'duties', 'tick.md');
+  const [a, b] = [process.pid, process.ppid].map(String); // two live runs: this process and its parent
+  assert.equal(G.main(['snapshot', 'tick', '--owner', a, '--run', a], io), 0, err.join(''));
+  fs.writeFileSync(identity, 'run a was here\n'); // run A's tamper
+  assert.equal(G.main(['snapshot', 'tick', '--owner', b, '--run', b], io), 0, err.join(''));
+  assert.deepEqual(fs.readdirSync(root).sort(), [`tick@${a}`, `tick@${b}`].sort(), 'each run its own snapshot');
+  assert.equal(G.guardDir('tick', home, a), path.join(root, `tick@${a}`));
+  out.length = 0;
+  assert.equal(G.main(['check', 'tick', '--run', a, '--keep', keep], io), G.EXIT_RESTORED);
+  assert.deepEqual(JSON.parse(out.join('')).restored.map((r) => r.path), ['persona/IDENTITY.md'], 'run A\'s change');
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n');
+  assert.deepEqual(fs.readdirSync(root), [`tick@${b}`], 'run B\'s snapshot is untouched');
+  fs.writeFileSync(duty, 'run b was here\n'); // run B's tamper
+  out.length = 0;
+  assert.equal(G.main(['check', 'tick', '--run', b, '--keep', keep], io), G.EXIT_RESTORED);
+  assert.deepEqual(JSON.parse(out.join('')).restored.map((r) => r.path), ['persona/duties/tick.md'], 'run B\'s change, and not A\'s again');
+  assert.equal(fs.readFileSync(duty, 'utf8'), 'tick duty\n');
+  assert.deepEqual(fs.readdirSync(root), []);
+  assert.match(fs.readFileSync(path.join(v, 'persona', 'STATE.md'), 'utf8'), /duty 'tick' wrote guarded file\(s\) persona\/duties\/tick\.md/, 'its flag names the duty');
+  // a --run that is not a run id is a usage error
+  for (const run of ['', '../x', 'a b']) assert.equal(G.main(['check', 'tick', '--run', run], io), 2, `--run ${JSON.stringify(run)}`);
+});
+
+// R9: a second live run that names a folder another live run's snapshot holds (as a caller that passes no run does) is
+// refused, never handed that folder: the first's snapshot stays and its check still runs.
+test('a snapshot never takes over a folder another live run\'s snapshot holds: refused, the first one kept (R9)', () => {
+  const v = vault();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-cfg-'));
+  const snap = path.join(home, 'agenticos-duty-guard', 'tick');
+  const err = [];
+  const io = { stdout: () => {}, stderr: (s) => err.push(s), env: { AOS_VAULT: v, AOS_CONFIG: path.join(home, 'agenticos.json') }, now: NOW };
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(process.pid)], io), 0);
+  fs.writeFileSync(identity, 'the first run was here\n');
+  assert.equal(G.main(['snapshot', 'tick', '--owner', String(process.ppid)], io), 1);
+  assert.match(err.join(''), /another live run \(pid \d+\) holds the snapshot tick/);
+  assert.equal(manifestOf(snap).owner.pid, process.pid, 'the first run\'s snapshot is kept');
+  assert.equal(G.main(['check', 'tick'], io), G.EXIT_RESTORED);
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n');
+  // the same run taking its snapshot again (one worker's next Codex turn) replaces its own
+  G.snapshot({ vault: v, slug: 'tick', dir: snap, now: NOW });
+  G.snapshot({ vault: v, slug: 'tick', dir: snap, now: NOW });
+  assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: snap, now: NOW, notify: () => assert.fail('clean') }).restored, []);
+});
+
+// R9: the F5 rules hold per run folder. A dead run of a duty, within its life, is checked as its own check would have
+// been (its flag names the duty, not the folder); one past its life restores nothing and is quarantined; and neither
+// touches the live run of the same duty.
+test('per run folder: a dead run within its life is checked under its duty\'s name, one past it quarantined, the live run kept (R9, F5)', () => {
+  for (const kind of ['within its life', 'past its life']) {
+    const v = vault();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-cfg-'));
+    const identity = path.join(v, 'persona', 'IDENTITY.md');
+    const dead = G.guardDir('tick', home, '4242');
+    const live = G.guardDir('tick', home, String(process.pid));
+    G.snapshot({ vault: v, slug: 'tick', dir: dead, now: NOW, owner: deadOwner() });
+    if (kind === 'past its life') { const m = manifestOf(dead); m.taken = Date.now() - G.DUTY_LIFE_MS - 60 * 1000; fs.writeFileSync(path.join(dead, 'manifest.json'), JSON.stringify(m)); }
+    fs.writeFileSync(identity, 'changed since the dead run began\n');
+    const notes = [];
+    G.snapshot({ vault: v, slug: 'tick', dir: live, now: NOW, notify: (t, m) => notes.push(m) });
+    assert.equal(fs.existsSync(dead), false, `${kind}: the dead run's folder is dealt with`);
+    assert.ok(fs.existsSync(path.join(live, 'manifest.json')), `${kind}: the live run's is there`);
+    const state = fs.readFileSync(path.join(v, 'persona', 'STATE.md'), 'utf8');
+    if (kind === 'within its life') {
+      assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', 'checked: restored');
+      assert.match(state, /a run that died \(duty 'tick'\)/, 'its flag names the duty');
+    } else {
+      assert.equal(fs.readFileSync(identity, 'utf8'), 'changed since the dead run began\n', 'past its life: nothing put back');
+      assert.equal(fs.readdirSync(path.join(home, 'agenticos-duty-guard-quarantine')).length, 1);
+      assert.doesNotMatch(state, /restored/);
+    }
+    assert.equal(notes.length, 1, kind);
+    assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: live, now: NOW, notify: () => assert.fail('clean') }).restored, [], `${kind}: the live run's check is clean`);
+  }
+});
