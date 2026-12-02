@@ -1386,14 +1386,29 @@ function weekSpend(ctl, now = Date.now()) {
   return { usd: Math.round(usd * 1e6) / 1e6, runs };
 }
 
-function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
+/** See the module comment. A control folder with no chat folder (`ctlOnly`) is listed while its agent still exists (an agent
+ *  file in either host's folder: its working folders are set there) or something is in flight (running, starting, held or
+ *  queued); a gone agent's leftover folder is left out. `cfg` and `dirs` are as resolveAgent's. */
+function listThreads(vault, { env = process.env, now = Date.now(), cfg, dirs } = {}) {
   const ids = new Set();
-  const scan = (root) => {
-    try { for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && T.AGENT_RE.test(e.name)) ids.add(e.name); } catch { /* none yet */ }
+  const ctlOnly = new Set();
+  const scan = (root, into) => {
+    try { for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && T.AGENT_RE.test(e.name)) into.add(e.name); } catch { /* none yet */ }
   };
-  scan(path.join(vault, 'persona', 'agents'));
-  scan(path.dirname(AT.approvalDir(AT.PERSONA_ID, env)));
-  return [...ids].sort().map((id) => {
+  scan(path.join(vault, 'persona', 'agents'), ids);
+  // An id found only in the config home (a gone agent's control folder) is listed while it has something in flight.
+  scan(path.dirname(AT.approvalDir(AT.PERSONA_ID, env)), ctlOnly);
+  for (const id of ids) ctlOnly.delete(id);
+  const all = new Set([...ids, ...ctlOnly]);
+  // whether an agent file is there, looked for only when a control folder needs it; where it cannot be told, it is there
+  let files = null;
+  const agentThere = (id) => {
+    if (files === null) {
+      try { const d = dirs || dirsFor(env, cfg || defaultConfig()); files = (x) => { const f = T.agentFiles(x, d); return !!(f.claude || f.codex); }; } catch { files = () => true; } // cannot tell: a dim row beats a hidden agent
+    }
+    return files(id);
+  };
+  return [...all].sort().map((id) => {
     const P = pathsFor(vault, id, env);
     const st = AT.readState(P.ctl);
     const lock = AT.lockInfo(P.ctl);
@@ -1405,6 +1420,7 @@ function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
     for (const q of st.queue) { const k = groupOf(q) ? `group:${groupOf(q)}` : DIRECT; queuedBy[k] = (queuedBy[k] || 0) + 1; }
     const held = liveHold(st);
     const start = starting(st);
+    if (ctlOnly.has(id) && id !== AT.PERSONA_ID && !(live || start || held || st.queue.length > 0) && !agentThere(id)) return null;
     return {
       id, running: live, run: live ? lock.run || null : null, held, queued: st.queue.length, queuedBy, workdirs: workdirsOf(vault, id, { env }),
       // final review F9: queued inputs with no live or starting worker (and no session held in Code) wait for a send
@@ -1412,7 +1428,7 @@ function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
       sessionHost: saved && H.HOSTS.includes(saved.host) ? saved.host : null, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null,
       weekUsd: week.usd, weekRuns: week.runs,
     };
-  });
+  }).filter(Boolean);
 }
 
 module.exports = {

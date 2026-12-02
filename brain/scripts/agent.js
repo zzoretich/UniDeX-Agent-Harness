@@ -220,7 +220,7 @@ async function main(argv, {
         // { id, running, run, held, queued, workdirs, sessionHost, last, weekUsd, weekRuns }: the HUD reads this, never the
         // config home (weekUsd / weekRuns: its last 7 days of runs.jsonl, agent-run.js weekSpend); each group's { id, name,
         // members, last, running } (agent-groups.js listGroups)
-        const rows = AR.listThreads(v, { env });
+        const rows = AR.listThreads(v, { env, ...(cfg ? { cfg } : {}) });
         const groups = require('./lib/agent-groups.js').listGroups(v, { env });
         if (flags.json) { out(`${JSON.stringify({ schema: 1, agents: rows, groups }, null, 2)}\n`); return 0; }
         if (!rows.length && !groups.length) { say('No agent chats yet. `aos agent send <id> -- <text>` starts one.'); return 0; }

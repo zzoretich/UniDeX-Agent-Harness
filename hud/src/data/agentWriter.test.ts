@@ -7,6 +7,7 @@ import { createRequire } from "module";
 import {
   AGENT_CLI, LIST_ARGS, RESERVED_IDS, BUILT_IN_NAMES, agentRunner, sendArgs, decideArgs, setWorkdirsArgs, stopArgs, newAgentArgs, attachArgs,
   attachCommand, agentIdFrom, GROUP_ID_RE, groupSendArgs, newGroupArgs, groupAddArgs, groupRemoveArgs, groupIdFrom,
+  agentFailure, surfaceOffLine, NO_AGENT_NEW, NO_GROUP_NEW,
 } from "./agentWriter";
 import { parseLive } from "./agentThreads";
 
@@ -169,4 +170,29 @@ test("groupIdFrom: a group's name gives an id group new takes (lowercase words j
     assert.equal(ST.codexName(id), id);
     assert.ok(!AR.RESERVED_IDS.includes(id));
   }
+});
+
+test("a refusal by the app's surface is one line naming the command for a terminal, for every verb (T8)", () => {
+  const off = { code: 1, stdout: "", stderr: "", error: "refused: no write surface that allows it is on" } as never;
+  const line = (args: string[], verb?: string) => agentFailure(off, verb, args);
+  assert.equal(line(["stop", "assistant"]), "Agent chat is off in this app. In a terminal: aos agent stop assistant");
+  assert.equal(line(["decide", "assistant", "c_mi3k0a1b2c", "deny"]), "Agent chat is off in this app. In a terminal: aos agent decide assistant c_mi3k0a1b2c deny");
+  assert.equal(line(["decide", "assistant", "c_mi3k0a1b2c", "always", "--rule", "Bash(git status)"]), "Agent chat is off in this app. In a terminal: aos agent decide assistant c_mi3k0a1b2c always --rule 'Bash(git status)'");
+  assert.equal(line(["decide", "assistant", "c_mi3k0a1b2c", "allow", "--expect", HEX]), `Agent chat is off in this app. In a terminal: aos agent decide assistant c_mi3k0a1b2c allow --expect ${HEX}`);
+  assert.equal(line(["set", "assistant", "--workdirs", "workspaces/my app,docs"]), "Agent chat is off in this app. In a terminal: aos agent set assistant --workdirs 'workspaces/my app,docs'");
+  assert.equal(line(["group", "add", "crew", "researcher"]), "Agent chat is off in this app. In a terminal: aos agent group add crew researcher");
+  // A message is quoted, on one line, and a body past 40 characters is cut with "…" (never the whole text).
+  assert.equal(line(["send", "assistant", "--", "Archive the newsletters"]), "Agent chat is off in this app. In a terminal: aos agent send assistant -- 'Archive the newsletters'");
+  const long = "Please archive every newsletter from last week and then summarise what is left in my inbox";
+  const cut = line(["send", "--group", "crew", "--from", "user", "--", long]);
+  assert.equal(cut, "Agent chat is off in this app. In a terminal: aos agent send --group crew --from user -- 'Please archive every newsletter from la…'");
+  assert.ok(!cut.includes("summarise"));
+  assert.equal(surfaceOffLine(["send", "assistant", "--", `a${LF}b${LF}${"x".repeat(60)}`]).split(LF).length, 1, "one line");
+  assert.equal(surfaceOffLine(["send", "assistant", "--", "x".repeat(40)]).endsWith(` -- ${"x".repeat(40)}`), true, "40 characters are kept whole");
+  assert.equal(surfaceOffLine(["send", "assistant", "--", "x".repeat(41)]).endsWith(` -- '${"x".repeat(39)}…'`), true, "41 are cut to 39 and …");
+  // new and group keep their own forms (placeholders, never the name typed); anything that is not a surface refusal is as before.
+  assert.equal(line(["new", "penny", "--name", "Penny"], "new"), NO_AGENT_NEW);
+  assert.equal(line(["group", "new", "crew", "--name", "Crew"], "group"), NO_GROUP_NEW);
+  assert.equal(agentFailure({ code: 1, stdout: "", stderr: "agent: refused: not now\n" } as never, undefined, ["stop", "assistant"]), "not now");
+  assert.equal(agentFailure(off), "could not run aos agent: refused: no write surface that allows it is on");
 });

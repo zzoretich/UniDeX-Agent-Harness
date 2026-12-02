@@ -216,6 +216,17 @@ test("the group chat names each speaker; the composer's @ completes members", as
   assert.equal(b2.value, "cc @assistant ");
   assert.equal(second.calls.runs.length, before, "picking a member sent nothing");
   assert.ok(second.calls.drafts.includes("cc @assistant "), "the draft follows");
+  // T12: a pick with the caret in the middle of the word replaces the whole mention, not only up to the caret.
+  const midWord = (text: string, caret: number): string => {
+    b2.value = text; b2.setSelectionRange(caret, caret); b2.fire("input");
+    b2.fire("keydown", { key: "Enter" });
+    return b2.value;
+  };
+  assert.equal(midWord("hi @assi", 6), "hi @assistant ", "@as|si");
+  assert.equal(b2.selectionStart, "hi @assistant ".length);
+  assert.equal(midWord("hi @assi there", 6), "hi @assistant there");
+  assert.equal(b2.selectionStart, "hi @assistant there".length - "there".length);
+  assert.equal(midWord("@researcher", 3), "@researcher ", "the whole id is the mention, caret inside or not");
   // An @ inside a word (mail@example) or after a name already finished is no mention.
   b2.type("mail@ex");
   assert.equal(fresh.find("aos-ag-mentions").filter((e) => !e.cls.has("is-hidden")).length, 0);
