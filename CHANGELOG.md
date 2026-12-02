@@ -42,6 +42,9 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - The commands a turn started are stopped before that check; a command that detaches from the agent's process group is not covered (see SECURITY.md).
 - A proposed routine is created only from the text its card showed: the answer carries that text's SHA-256, and a different text is refused.
 
+### Upgrading
+- **Codex users: re-trust the agenticos hooks after `aos upgrade`.** Codex asks you to review them again at its next start (or open `/hooks`). Until you trust them, the hooks, the instruction guard among them, do not run for Codex agents or a Codex Chief of Staff.
+
 ## [2.10.0] — 2026-11-29
 
 ### Added

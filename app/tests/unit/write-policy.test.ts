@@ -1045,7 +1045,7 @@ test("team-create admits only aos team new as the page builds it, and is on sinc
   assert.equal(SURFACES.find((s) => s.id === "team-create")?.verified, true, "on by default since its live check on each host (2026-11-25)");
 });
 
-test("agent-chat admits the Agents tab's aos agent verbs exactly as the page builds them; list --json is a background read; off until its live check (agents-chat §4.7)", () => {
+test("agent-chat admits the Agents tab's aos agent verbs exactly as the page builds them; list --json is a background read; on since its live check (agents-chat §4.7)", () => {
   const p = new WritePolicy(VAULT, ["agent-chat"]);
   const others = new WritePolicy(VAULT, SURFACE_IDS.filter((id) => id !== "agent-chat"));
   const none = new WritePolicy(VAULT, []);
@@ -1123,8 +1123,7 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
   }
   assert.equal(p.canWrite(v("persona/agents/assistant/thread.jsonl")), false, "the runtime writes the threads; the page never does");
   const s = SURFACES.find((x) => x.id === "agent-chat");
-  assert.equal(s?.verified, false, "off by default until its live check on each host");
-  assert.equal(parseSurfaces(undefined).ids.includes("agent-chat"), false);
+  assert.equal(s?.verified, true, "on by default since its live check on each host (2026-12-01)");
 });
 
 test("every argv the Agents tab builds (hud/src/data/agentWriter.ts) is one the agent-chat surface admits (agents-chat §4.7)", () => {

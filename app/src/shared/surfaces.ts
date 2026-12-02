@@ -546,11 +546,16 @@ export const SURFACES: readonly Surface[] = [
       { script: "agent.js", args: argv("group", "add", GROUP, AGENT) },
       { script: "agent.js", args: argv("group", "remove", GROUP, AGENT) },
     ],
-    // Off until its live check on each host (spec §4.7): a Claude Code agent and a Codex agent each answer a message, have
-    // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns; the
-    // Chief of Staff turned off and back on from the hero; a group made, a message routed to the lead and an @mention to
-    // one member.
-    verified: false,
+    // On since its live check on each host (2026-12-01, spec §4.7), through the exact argv the page builds. Claude Code: an
+    // agent made with New agent answered a message; one card was answered Always (its exact rule kept, and it applied from
+    // the next turn) and one was denied; the Chief of Staff's agent_ask round-tripped, and a late answer, sent after the
+    // 600 s wait ran out, reported back to its chat; Open in Code resumed the session in a terminal and its turn was copied
+    // into the chat on exit. Codex: an agent made with --host codex answered a message, and Open in Code resumed `codex
+    // resume <session>` and copied its turn on exit. Groups: one made with --members; with the Chief of Staff off, a message
+    // naming nobody got the no-lead notice, and with it back on, the lead's answer in the group's own session; an @member
+    // message reached that member only. Not checked live: a codex-blocked card (Codex's own automatic review approved the
+    // action, so no card came), set --workdirs and stop.
+    verified: true,
   },
   {
     id: "files",
