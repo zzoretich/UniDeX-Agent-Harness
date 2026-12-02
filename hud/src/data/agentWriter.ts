@@ -188,6 +188,24 @@ export function idFromName(name: string): string {
   return codexName(String(name ?? "").normalize("NFKD").replace(/[^\x00-\x7f]/g, ""));
 }
 
+/** What a New agent's or a New group's name makes, and the first thing in it the runtime would refuse: the name trimmed,
+ *  the id made from it (idFromName; null when none is left or it is reserved), and why Create is off, or null. One rule
+ *  for both dialogs (fix F3), as `aos agent new` and `aos agent group new` share NAME_MAX, the NAME rule and the reserved
+ *  ids; each dialog adds only its own tail (a host's built-in names and the hosts; the ids agents and groups hold). */
+export function nameRule(raw: string, noun: "agent" | "group"): { name: string; id: string | null; reason: string | null } {
+  const name = String(raw ?? "").trim();
+  const made = idFromName(name);
+  const off = (reason: string, id: string | null = made || null) => ({ name, id, reason });
+  if (!name) return off(`Name the ${noun}: its id is made from the name.`, null);
+  if (name.length > NAME_MAX) return off(`A name is at most ${NAME_MAX} characters.`);
+  if (NAME_CONTROL_RE.test(name)) return off("A name is one line, with no control character.");
+  if (name.startsWith("-")) return off("A name cannot start with -.");
+  if (!NAME_RE.test(name)) return off("This name cannot be used: start it with a letter or a digit.");
+  if (!made) return off(`No ${noun} id can be made from this name: put a letter (a–z) in it.`, null);
+  if (RESERVED_IDS.includes(made)) return off(`${made} is a name the runtime keeps for itself: pick another.`, null);
+  return { name, id: made, reason: null };
+}
+
 /** A New agent's id from its name (idFromName); null when nothing is left or the id is one `new` refuses by name
  *  (reserved, or a host's built-in agent's). */
 export function agentIdFrom(name: string): string | null {

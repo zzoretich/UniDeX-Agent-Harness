@@ -342,7 +342,7 @@ test('list --json reports each group: id, name, members, last row and running me
   await makeCrew(w);
   let r = await cli(w, ['list', '--json']);
   let out = JSON.parse(r.out);
-  assert.deepEqual(out.groups, [{ id: 'crew', name: 'The crew', members: ['assistant', 'researcher'], last: null, running: [] }]);
+  assert.deepEqual(out.groups, [{ id: 'crew', name: 'The crew', members: ['assistant', 'researcher'], last: null, running: [], queued: 0 }]);
   const h = harness(w);
   await post(w, h, '@assistant hi');
   await h.settle();
@@ -358,6 +358,22 @@ test('list --json reports each group: id, name, members, last row and running me
   fs.unlinkSync(path.join(ctl, 'running.json'));
   r = await cli(w, ['list']);
   assert.match(r.out, /^group crew {2}2 members · idle/m);
+});
+
+test('list --json splits each agent\'s queued inputs by session (queuedBy) and counts each group\'s waiting inputs (fix F1)', async () => {
+  const w = groupWorld();
+  personaOn(w);
+  await makeCrew(w);
+  // inputs waiting, as startTurn queues them: a direct one and two for the crew (a queue entry carries its group)
+  const queue = (id, entries) => { fs.mkdirSync(w.ctl(id), { recursive: true }); AT.updateState(w.ctl(id), (s) => { s.queue.push(...entries); }); };
+  queue('assistant', [{ row: 'r1', kind: 'user', from: 'user', text: 'mine' }, { row: 'r2', kind: 'user', from: 'user', text: 'a', group: 'crew' }, { row: 'r3', kind: 'user', from: 'user', text: 'b', group: 'crew' }]);
+  queue('persona', [{ row: 'r4', kind: 'user', from: 'user', text: 'c', group: 'crew' }]);
+  const out = JSON.parse((await cli(w, ['list', '--json'])).out);
+  const a = out.agents.find((x) => x.id === 'assistant');
+  assert.deepEqual([a.queued, a.queuedBy], [3, { direct: 1, 'group:crew': 2 }], 'queued keeps the total; queuedBy splits it by session');
+  assert.deepEqual(out.agents.find((x) => x.id === 'persona').queuedBy, { 'group:crew': 1 });
+  assert.deepEqual(out.agents.find((x) => x.id === 'researcher')?.queuedBy ?? {}, {});
+  assert.equal(out.groups.find((g) => g.id === 'crew').queued, 3, 'the group\'s inputs waiting across its lead and members');
 });
 
 test('a member\'s card posts in the group with its id, decide <member> answers it there, and its decision row follows (G3)', async () => {

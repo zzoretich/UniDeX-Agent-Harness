@@ -6,13 +6,14 @@
 // the member's message just above; the fold records how it ended), a member's cards answered through the member's id
 // (Cards.ts, as in its own chat), and the runtime's notices (no lead, a chain past agents.maxHops, a member moved on from
 // a card elsewhere, a member that could not take a message) as notices, never as a turn that failed. Then who is working,
-// and the composer (Composer.ts) with the group's argv (`send --group <g> --from user`), its state, and an @ that
-// completes the members and @everyone. Thread text is untrusted: every name and line is a text node, an agent's reply
-// text unless the tab hands `md` (as Chat.ts). No runtime import of obsidian here, so it is unit-tested in a fake DOM.
+// the group's inputs waiting and Stop (`stop <id>` for each agent running in it), and the composer (Composer.ts) with the
+// group's argv (`send --group <g> --from user`), its state, and an @ that completes the members and @everyone. Thread text
+// is untrusted: every name and line is a text node, an agent's reply text unless the tab hands `md` (as Chat.ts). No
+// runtime import of obsidian here, so it is unit-tested in a fake DOM.
 import { ThreadRow, ListRow, AgentLive, GroupLive, PERSONA_ID, decisions, openCards } from "../../data/agentThreads";
 import type { SessionHost } from "../../data/aosConfig";
-import { groupSendArgs } from "../../data/agentWriter";
-import { postTime } from "../teams/ui";
+import { groupSendArgs, stopArgs } from "../../data/agentWriter";
+import { errorLine, postTime } from "../teams/ui";
 import { ChatCtx, agentOf, chatItems, drawRow, drawSteps, who } from "./Chat";
 import { AgentRun, CardCtx, renderCard } from "./Cards";
 import { ComposerState, Mention, renderComposer } from "./Composer";
@@ -167,10 +168,29 @@ function answer(log: HTMLElement, ctx: GroupChatCtx, r: ThreadRow): void {
   else el.createDiv({ cls: "aos-ag-msgtext", text });
 }
 
-/** Who is working in the group now (`aos agent list --json`'s running for it): the group's ring, said in words. */
+/** Who is working in the group now (`aos agent list --json`'s running for it): the group's ring, said in words; its inputs
+ *  waiting; and Stop (fix F2), one `stop <id>` per agent running in it, as an agent's own chat's Stop runs it. */
 function working(host: HTMLElement, ctx: GroupChatCtx): void {
-  const names = ctx.group.running.map((id) => ctx.name(id));
-  if (!names.length) return;
+  const running = ctx.group.running;
+  const names = running.map((id) => ctx.name(id));
+  const waiting = ctx.group.queued;
+  if (!names.length && !waiting) return;
   const el = host.createDiv({ cls: "aos-ag-working", attr: { role: "status" } });
-  el.createSpan({ cls: "aos-ag-workingtext", text: `${and(names)} ${names.length === 1 ? "is" : "are"} working…` });
+  if (names.length) el.createSpan({ cls: "aos-ag-workingtext", text: `${and(names)} ${names.length === 1 ? "is" : "are"} working…` });
+  if (waiting) el.createSpan({ cls: "aos-ag-queued", text: `${waiting} message${waiting === 1 ? "" : "s"} waiting` });
+  if (!running.length) return;
+  const keys = running.map((id) => `stop:${id}`);
+  const busy = keys.some((k) => ctx.busy(k));
+  const title = names.length === 1 ? `Stop ${names[0]}'s turn and drop the messages waiting for it` : `Stop the turns of ${and(names)} and drop the messages waiting for them`;
+  const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: busy ? "Stopping…" : "Stop", attr: { type: "button", title } });
+  b.disabled = busy;
+  b.addEventListener("click", () => {
+    if (b.disabled) return;
+    running.forEach((id, i) => {
+      let args: string[];
+      try { args = stopArgs(id); } catch (e) { ctx.fail(keys[i], e instanceof Error ? e.message : String(e)); return; }
+      void ctx.run(keys[i], args);
+    });
+  });
+  for (const k of keys) errorLine(el, ctx.error(k));
 }

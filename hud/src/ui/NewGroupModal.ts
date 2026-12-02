@@ -1,15 +1,16 @@
 import { App, Modal } from "obsidian";
-import { NAME_CONTROL_RE, NAME_MAX, NAME_RE, RESERVED_IDS, groupIdFrom, idFromName, newGroupArgs } from "../data/agentWriter";
+import { NAME_MAX, nameRule, newGroupArgs } from "../data/agentWriter";
 import { dialogId } from "./spaces/SpaceDialogs";
+import { createFlow } from "./createFlow";
 
 /**
- * + New group (spec 2026-11-29-agents-chat D14, §4.6; ruling H4): a name, the id made from it (agentWriter groupIdFrom, as
- * New agent's) shown under the field, and the members, one checkbox per agent of yours (agents.json). The name is the one
- * text box (data entry). Create builds `aos agent group new`'s argv (with --members only when some are ticked) and hands
- * it to `onCreate`, the Agents tab's own runner, with the id: the dialog writes and spawns nothing itself. It waits for
- * the verdict, closes on success (the tab then selects the new group), and on a refusal stays open with the refusal's
- * words (the runtime's, or the app's when the Agents chat surface is off) and Create on again. The Chief of Staff leads
- * every group: it is never a member to pick.
+ * + New group (spec 2026-11-29-agents-chat D14, §4.6; ruling H4): a name, the id made from it by the name rule New agent
+ * shares (agentWriter nameRule) shown under the field, and the members, one checkbox per agent of yours (agents.json). The
+ * name is the one text box (data entry). Create builds `aos agent group new`'s argv (with --members only when some are
+ * ticked) and hands it to `onCreate`, the Agents tab's own runner, with the id (ui/createFlow.ts, New agent's flow too):
+ * the dialog writes and spawns nothing itself. It waits for the verdict, closes on success (the tab then selects the new
+ * group), and on a refusal stays open with the refusal's words (the runtime's, or the app's when the Agents chat surface
+ * is off) and Create on again. The Chief of Staff leads every group: it is never a member to pick.
  */
 export interface NewGroupOptions {
   /** Your agents agents.json lists: the members to pick from. */
@@ -31,21 +32,15 @@ export interface NewGroupCheck {
   reason: string | null;
 }
 
-/** What Create would make of the name: the id, and the first thing that keeps Create off. */
+/** What Create would make of the name: the id, and the first thing that keeps Create off. The name rule is the one New
+ *  agent shares (agentWriter nameRule); then a group's id, and an agent's. */
 export function newGroupCheck(raw: string, taken: ReadonlySet<string>, groups: ReadonlySet<string>): NewGroupCheck {
-  const name = raw.trim();
-  const made = idFromName(name);
-  const off = (reason: string, id: string | null = made || null): NewGroupCheck => ({ id, reason });
-  if (!name) return off("Name the group: its id is made from the name.", null);
-  if (name.length > NAME_MAX) return off(`A name is at most ${NAME_MAX} characters.`);
-  if (NAME_CONTROL_RE.test(name)) return off("A name is one line, with no control character.");
-  if (name.startsWith("-")) return off("A name cannot start with -.");
-  if (!NAME_RE.test(name)) return off("This name cannot be used: start it with a letter or a digit.");
-  if (!made) return off("No group id can be made from this name: put a letter (a–z) in it.", null);
-  if (RESERVED_IDS.includes(made) || !groupIdFrom(name)) return off(`${made} is a name the runtime keeps for itself: pick another.`, null);
-  if (groups.has(made)) return off(`A group with the id ${made} already exists.`);
-  if (taken.has(made)) return off(`${made} is an agent's id: a group needs a name no agent has.`);
-  return { id: made, reason: null };
+  const r = nameRule(raw, "group");
+  if (r.reason) return { id: r.id, reason: r.reason };
+  const id = r.id as string;
+  if (groups.has(id)) return { id, reason: `A group with the id ${id} already exists.` };
+  if (taken.has(id)) return { id, reason: `${id} is an agent's id: a group needs a name no agent has.` };
+  return { id, reason: null };
 }
 
 export class NewGroupModal extends Modal {
@@ -94,52 +89,22 @@ export class NewGroupModal extends Modal {
     const cancel = acts.createEl("button", { cls: "aos-ag-btn", text: "Cancel", attr: { type: "button" } });
     const create = acts.createEl("button", { cls: "aos-ag-btn aos-ag-primary aos-ag-newcreate", text: "Create", attr: { type: "button" } });
 
-    let busy = false;
     const check = (): NewGroupCheck => newGroupCheck(name.value, this.o.taken, this.o.groups);
-    const update = (): void => {
-      const c = check();
-      idLine.setText(c.id ? `id ${c.id} · persona/groups/${c.id}/` : "id —");
-      why.setText(c.reason ?? "");
-      if (name.value.trim() && c.reason) name.setAttr("aria-invalid", "true"); else name.removeAttribute("aria-invalid");
-      create.setText(busy ? "Creating…" : "Create");
-      create.disabled = busy || !!c.reason;
-      name.disabled = busy;
-      for (const b of boxes) b.disabled = busy;
-    };
-    const edited = (): void => { error.setText(""); update(); };
-    const submit = async (): Promise<void> => {
-      const c = check();
-      if (busy || c.reason || !c.id) return;
-      busy = true;
-      error.setText("");
-      update();
-      let ok = false;
-      let threw: string | null = null;
-      try {
-        ok = await this.o.onCreate(newGroupArgs(c.id, name.value.trim(), boxes.filter((b) => b.checked).map((b) => b.value)), c.id);
-      } catch (e) {
-        // A run that throws is a refusal like any other: Creating… never sticks.
-        threw = e instanceof Error ? e.message : String(e);
-      } finally {
-        busy = false;
-      }
-      if (ok) { this.close(); return; }
-      error.setText(this.o.failure?.() || (threw ? `The group was not made: ${threw}` : "The group was not made."));
-      update();
-      name.focus();
-    };
-
-    name.addEventListener("input", edited);
-    for (const b of boxes) b.addEventListener("change", () => error.setText(""));
-    // Enter in the name field is Create, only while Create is on (an IME's Enter composes a character).
-    name.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || e.isComposing) return;
-      e.preventDefault();
-      if (!create.disabled) void submit();
+    const flow = createFlow({
+      name, create, error, check, noun: "group",
+      draw: (busy) => {
+        const c = check();
+        idLine.setText(c.id ? `id ${c.id} · persona/groups/${c.id}/` : "id —");
+        why.setText(c.reason ?? "");
+        for (const b of boxes) b.disabled = busy;
+      },
+      args: (id) => newGroupArgs(id, name.value.trim(), boxes.filter((b) => b.checked).map((b) => b.value)),
+      onCreate: (args, id) => this.o.onCreate(args, id),
+      failure: () => this.o.failure?.() ?? null,
+      close: () => this.close(),
     });
+    for (const b of boxes) b.addEventListener("change", flow.edited);
     cancel.addEventListener("click", () => this.close());
-    create.addEventListener("click", () => void submit());
-    update();
     name.focus();
   }
 

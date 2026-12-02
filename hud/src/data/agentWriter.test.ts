@@ -127,7 +127,7 @@ test("the runner drives the real agent.js: list --json reads into the list's liv
   const live = parseLive(r.json);
   assert.deepEqual([...live.keys()], ["assistant", "dev-lead", "gone", "persona", "researcher"]);
   assert.deepEqual(live.get("assistant"), {
-    id: "assistant", running: false, run: null, held: false, queued: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
+    id: "assistant", running: false, run: null, held: false, queued: 1, queuedBy: { direct: 1 }, queuedDirect: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
     weekUsd: 0.3, weekRuns: 1,
   });
   assert.deepEqual(live.get("dev-lead")?.last, { id: "r_d1", kind: "team", ts: "2026-11-27T14:30:00.000Z" });

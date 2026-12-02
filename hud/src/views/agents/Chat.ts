@@ -245,18 +245,21 @@ export function drawSteps(log: HTMLElement, ctx: ChatCtx, list: ThreadRow[]): vo
   }
 }
 
-/** While a turn runs: Working… with Stop; inputs waiting; its session held in Code (D29). */
+/** While a turn runs: Working… with Stop (Working in <group>… when the turn is a group's: fix F1, never as its own); its
+ *  own inputs waiting (a group's wait in the group's chat); its session held in Code (D29). */
 function working(host: HTMLElement, ctx: ChatCtx): void {
   const l = ctx.live;
+  const waiting = l?.queuedDirect ?? 0;
   const running = !!l?.running || ctx.row.status === "working";
-  if (!running && !l?.held && !(l?.queued)) return;
+  if (!running && !l?.held && !waiting) return;
   const el = host.createDiv({ cls: "aos-ag-working", attr: { role: "status" } });
   if (l?.held) el.createSpan({ cls: "aos-ag-workingtext", text: "Open in Code: its turns come into this chat when that terminal closes" });
-  else if (running) el.createSpan({ cls: "aos-ag-workingtext", text: "Working…" });
-  if (l?.queued) el.createSpan({ cls: "aos-ag-queued", text: `${l.queued} message${l.queued === 1 ? "" : "s"} waiting` });
+  else if (running) el.createSpan({ cls: "aos-ag-workingtext", text: ctx.workingIn ? `Working in ${ctx.workingIn}…` : "Working…" });
+  if (waiting) el.createSpan({ cls: "aos-ag-queued", text: `${waiting} message${waiting === 1 ? "" : "s"} waiting` });
   if (running && !l?.held) {
     const key = `stop:${ctx.id}`;
-    const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: ctx.busy(key) ? "Stopping…" : "Stop", attr: { type: "button", title: "Stop this turn and drop the messages waiting" } });
+    const title = ctx.workingIn ? `Stop ${ctx.row.name}'s turn in ${ctx.workingIn} and drop the messages waiting for it` : "Stop this turn and drop the messages waiting";
+    const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: ctx.busy(key) ? "Stopping…" : "Stop", attr: { type: "button", title } });
     b.disabled = ctx.busy(key);
     b.addEventListener("click", () => {
       let args: string[];

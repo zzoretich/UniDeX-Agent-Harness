@@ -1137,6 +1137,35 @@ test.describe("Agents with the Agents chat surface on", () => {
     await expect(sec.locator(".aos-ag-member[data-member='persona'] .aos-ag-memberlead")).toHaveText("LEAD");
   });
 
+  test("a member's group turn: its own chat reads Working in the group, never as its own; the group chat's Stop stops it (fix F1, F2)", async () => {
+    await ensureCrew();
+    // A turn that takes a while, so it can be seen running and stopped.
+    chatReply({ stdout: stream(REPLY), delayMs: 30_000 });
+    try {
+      const box = main().locator("textarea.aos-ag-msgbox");
+      await box.click();
+      await box.fill("@assistant sort the whole reading list");
+      await box.press("Enter");
+      const working = main().locator(".aos-ag-working");
+      await expect(working.locator(".aos-ag-workingtext")).toHaveText("assistant is working…", { timeout: 15_000 });
+      // Its own chat: Working in the group, with a Stop that says so; its list row is not Working.
+      await row("assistant").click();
+      await expect(main().locator(".aos-ag-working .aos-ag-workingtext")).toHaveText("Working in The crew…", { timeout: 10_000 });
+      await expect(main().locator(".aos-ag-working .aos-ag-stop")).toHaveAttribute("title", "Stop assistant's turn in The crew and drop the messages waiting for it");
+      await expect(main().locator(".aos-ag-working .aos-ag-queued")).toHaveCount(0);
+      await expect(row("assistant").locator(".aos-ag-avatar")).not.toHaveClass(/is-working/);
+      // The group chat's Stop: stop assistant, through the page's runner; its turn ends stopped.
+      await row("group:the-crew").click();
+      await working.locator(".aos-ag-stop").click();
+      await expect.poll(() => groupRows("the-crew").filter((r) => r.kind === "run" && r.phase === "end").map((r) => [r.status, String(r.error ?? "").split(" ")[0]]).pop(), { timeout: 15_000 })
+        .toEqual(["killed", "stopped"]);
+      await expect(main().locator(".aos-ag-working")).toHaveCount(0, { timeout: 15_000 });
+      await expect(log().locator(".aos-ag-runend").last()).toHaveText("assistant: Stopped");
+    } finally {
+      chatReply({ stdout: stream(REPLY) });
+    }
+  });
+
   test("with the Chief of Staff off, the group's composer says a message naming nobody gets no answer; one sent gets the no-lead notice and runs no turn (D19)", async () => {
     const flag = FX.v("persona/DISABLED");
     fs.writeFileSync(flag, `disabled ${new Date().toISOString()}\n`);

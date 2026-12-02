@@ -126,9 +126,11 @@
  *     loses its invisible characters first (invisible.js; line breaks and tabs stay), as every row an agent writes for
  *     the user does.
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
- *   listThreads(vault, { env, now })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last,
- *     weekUsd, weekRuns }, so the HUD never reads the config home. weekUsd and weekRuns are weekSpend's: its last 7 days of
- *     turns from runs.jsonl (the Agents panel's spend, which no turn can write).
+ *   listThreads(vault, { env, now })  →  each agent: { id, running, run, held, queued, queuedBy, workdirs, sessionHost,
+ *     last, weekUsd, weekRuns }, so the HUD never reads the config home. `queued` counts every input waiting, `queuedBy`
+ *     the same by the session each will run in (`direct`, `group:<g>`: a queue entry carries its group), so a member's own
+ *     chat counts only its own. weekUsd and weekRuns are weekSpend's: its last 7 days of turns from runs.jsonl (the Agents
+ *     panel's spend, which no turn can write).
  *   weekSpend(ctl, now)  →  { usd, runs }: the end rows of a control folder's runs.jsonl from the last 7 days, counted, and
  *     their usd summed (rounded to 6 places); a missing file, a worker-error row, or a torn or foreign line counts nothing.
  *   nativeHosts(files)  →  the hosts whose agent file is the agent's own, not an `aos agents sync` mirror.
@@ -1355,8 +1357,10 @@ function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
     const live = !!(lock && lock.alive);
     const saved = st.sessions[DIRECT];
     const week = weekSpend(P.ctl, now);
+    const queuedBy = {};
+    for (const q of st.queue) { const k = groupOf(q) ? `group:${groupOf(q)}` : DIRECT; queuedBy[k] = (queuedBy[k] || 0) + 1; }
     return {
-      id, running: live, run: live ? lock.run || null : null, held: liveHold(st), queued: st.queue.length, workdirs: workdirsOf(vault, id, { env }),
+      id, running: live, run: live ? lock.run || null : null, held: liveHold(st), queued: st.queue.length, queuedBy, workdirs: workdirsOf(vault, id, { env }),
       sessionHost: saved && H.HOSTS.includes(saved.host) ? saved.host : null, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null,
       weekUsd: week.usd, weekRuns: week.runs,
     };

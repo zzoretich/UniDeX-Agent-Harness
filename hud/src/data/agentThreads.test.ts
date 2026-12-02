@@ -138,11 +138,11 @@ test("parseLive: aos agent list --json by id; anything else is no live state", (
     { id: "constructor", running: false, held: { pid: 1 }, queued: "x", sessionHost: "cursor", weekUsd: -1, weekRuns: 1.5 }, { running: true }, null,
   ] });
   assert.deepEqual(live.get("assistant"), {
-    id: "assistant", running: true, run: "run_a1", held: false, queued: 2, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
-    weekUsd: 0.75, weekRuns: 2,
+    id: "assistant", running: true, run: "run_a1", held: false, queued: 2, queuedBy: {}, queuedDirect: 2, workdirs: ["notes"], sessionHost: "claude",
+    last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" }, weekUsd: 0.75, weekRuns: 2,
   });
   // A week's spend that is not a sum and a count (negative, fractional, missing) reads as none (Task 13 F3).
-  assert.deepEqual(live.get("constructor"), { id: "constructor", running: false, run: null, held: false, queued: 0, workdirs: [], sessionHost: null, last: null, weekUsd: 0, weekRuns: 0 });
+  assert.deepEqual(live.get("constructor"), { id: "constructor", running: false, run: null, held: false, queued: 0, queuedBy: {}, queuedDirect: 0, workdirs: [], sessionHost: null, last: null, weekUsd: 0, weekRuns: 0 });
   assert.equal(live.size, 2);
   for (const bad of [null, "nope", { schema: 2, agents: [] }, { schema: 1 }]) assert.equal(parseLive(bad).size, 0);
 });
@@ -303,7 +303,7 @@ test("parseGroups: aos agent list --json's groups by id (name, members, last row
   });
   assert.deepEqual([...g.keys()], ["crew", "broken"]);
   assert.deepEqual(g.get("crew"), {
-    id: "crew", name: "The crew", members: ["assistant", "researcher"], last: { id: "r_1", kind: "text", ts: "2026-11-27T10:00:00.000Z" }, running: ["persona"], error: null,
+    id: "crew", name: "The crew", members: ["assistant", "researcher"], last: { id: "r_1", kind: "text", ts: "2026-11-27T10:00:00.000Z" }, running: ["persona"], queued: 0, error: null,
   });
   assert.equal(g.get("broken")!.error, "group broken's GROUP.md does not parse (bad line 2)");
   // an older runtime (no groups) or anything else: none
@@ -357,6 +357,26 @@ test("the direct row is not Working for group work: a member whose live turn ser
   const own = listModel(await input({ live, groups: groupInputs(parseGroups({ schema: 1, agents: [], groups: [{ id: "crew", name: "The crew", members: ["researcher"], last: null, running: [] }] }), new Map()) }));
   assert.equal(own.agents.find((r) => r.id === "researcher")!.status, "working");
   assert.equal(own.groups[0].status, "idle");
+});
+
+test("queuedBy: an agent's own row counts only its direct inputs; a queued group input makes it neither Working nor waiting (fix F1)", async () => {
+  // A runtime that splits the queue: assistant has one input waiting for the crew and none of its own, no live turn yet
+  // (its worker starting): its own row stays idle with nothing waiting.
+  const live = parseLive({ schema: 1, agents: [
+    { id: "assistant", running: false, held: false, queued: 1, queuedBy: { "group:crew": 1 }, workdirs: [], sessionHost: "claude", last: null },
+    { id: "researcher", running: false, held: false, queued: 3, queuedBy: { direct: 2, "group:crew": 1, x: "bad", y: -1 }, workdirs: [], sessionHost: "codex", last: null },
+  ] });
+  assert.deepEqual([live.get("assistant")!.queuedDirect, live.get("researcher")!.queuedDirect], [0, 2]);
+  assert.deepEqual(live.get("researcher")!.queuedBy, { direct: 2, "group:crew": 1 });
+  const groups = parseGroups({ schema: 1, agents: [], groups: [{ id: "crew", name: "The crew", members: ["assistant", "researcher"], last: null, running: [], queued: 2 }] });
+  assert.equal(groups.get("crew")!.queued, 2);
+  const m = listModel(await input({ live, groups: groupInputs(groups, new Map()) }));
+  const a = m.agents.find((r) => r.id === "assistant")!;
+  assert.deepEqual([a.status, a.queued], ["needs", 0], "its open card still leads; nothing of its own waits");
+  const r = m.agents.find((x) => x.id === "researcher")!;
+  assert.deepEqual([r.status, r.queued], ["working", 2], "its own two inputs: its worker is starting");
+  // An older runtime (no queuedBy): the total stands for its own, as before.
+  assert.equal(parseLive({ schema: 1, agents: [{ id: "assistant", running: false, held: false, queued: 2, workdirs: [], sessionHost: null, last: null }] }).get("assistant")!.queuedDirect, 2);
 });
 
 test("Needs you and Working list a group: an open card in its thread, or a member running in it", async () => {

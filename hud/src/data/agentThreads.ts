@@ -233,10 +233,11 @@ export function statusOf(tail: readonly ThreadRow[], running: boolean, cards: nu
 // ── aos agent list --json ──
 
 /** One agent's live state (lib/agent-run.js listThreads): its turn running, its session held in Code (D29), inputs
- *  queued, its working folders, its session's host, its last row, and its last 7 days of turns from runs.jsonl (weekSpend:
- *  their usd summed and their count), which no turn can write. */
+ *  queued (all of them, and by the session each runs in: `direct`, `group:<g>`; `queuedDirect` its own chat's, the total
+ *  on a runtime that does not split them), its working folders, its session's host, its last row, and its last 7 days of
+ *  turns from runs.jsonl (weekSpend: their usd summed and their count), which no turn can write. */
 export interface AgentLive {
-  id: string; running: boolean; run: string | null; held: boolean; queued: number; workdirs: string[];
+  id: string; running: boolean; run: string | null; held: boolean; queued: number; queuedBy: Record<string, number>; queuedDirect: number; workdirs: string[];
   sessionHost: AgentHost | null; last: { id: string; kind: string; ts: string } | null;
   weekUsd: number; weekRuns: number;
 }
@@ -251,9 +252,14 @@ export function parseLive(raw: unknown): Map<string, AgentLive> {
     const id = a && str(a.id);
     if (!a || !id || !AGENT_ID_RE.test(id)) continue;
     const last = obj(a.last);
+    const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
+    const by = obj(a.queuedBy);
+    const queuedBy: Record<string, number> = {};
+    for (const [k, v] of Object.entries(by ?? {})) if (count(v)) queuedBy[k] = count(v);
+    const queued = count(a.queued);
     out.set(id, {
       id, running: a.running === true, run: str(a.run) ?? null, held: a.held === true,
-      queued: typeof a.queued === "number" && Number.isInteger(a.queued) && a.queued > 0 ? a.queued : 0,
+      queued, queuedBy, queuedDirect: by ? queuedBy.direct ?? 0 : queued,
       workdirs: Array.isArray(a.workdirs) ? a.workdirs.filter((w): w is string => typeof w === "string") : [],
       sessionHost: a.sessionHost === "claude" || a.sessionHost === "codex" ? a.sessionHost : null,
       last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
@@ -268,7 +274,10 @@ export function parseLive(raw: unknown): Map<string, AgentLive> {
  *  lead, the Chief of Staff, is implicit), its last row, the lead and members whose live turn serves it now (their lock's
  *  input names this group), and why its GROUP.md would not parse. */
 export interface GroupLive {
-  id: string; name: string; members: string[]; last: { id: string; kind: string; ts: string } | null; running: string[]; error: string | null;
+  id: string; name: string; members: string[]; last: { id: string; kind: string; ts: string } | null; running: string[];
+  /** Its inputs waiting in its lead's and members' queues. */
+  queued: number;
+  error: string | null;
 }
 
 /** A group id as `aos agent group new` takes one (lib/agent-groups.js checkGroupId; the agent-chat surface's GROUP). */
@@ -292,7 +301,7 @@ export function parseGroups(raw: unknown): Map<string, GroupLive> {
     out.set(id, {
       id, name: str(g.name)?.trim() || id, members: ids(g.members, false),
       last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
-      running: ids(g.running, true), error: str(g.error) ?? null,
+      running: ids(g.running, true), queued: typeof g.queued === "number" && Number.isInteger(g.queued) && g.queued > 0 ? g.queued : 0, error: str(g.error) ?? null,
     });
   }
   return out;
@@ -512,8 +521,8 @@ function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], l
   const card = cards[0] ?? null;
   const cardFirst = !!card && (!gates || gates.since === null || card.ts <= gates.since);
   const last = lastLine(tail);
-  // queued with no hold: its worker is starting
-  const running = !!live && !inGroup && (live.running || (live.queued > 0 && !live.held));
+  // its own inputs queued with no hold: its worker is starting (a group's inputs are the group's row's, fix F1)
+  const running = !!live && !inGroup && (live.running || (live.queuedDirect > 0 && !live.held));
   return {
     id, name: agent ? displayName(agent) : id, about: agent && !NEW_AGENT_DESC.test(agent.description) ? agent.description : "",
     colour: colourOf({ id, color: agent?.color }), status: statusOf(tail, running, cards.length + (gates?.n ?? 0)),
@@ -521,7 +530,7 @@ function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], l
     since: card && cardFirst ? card.ts || null : gates ? gates.since : null,
     last: last?.text ?? null, lastKind: last?.kind ?? null, lastTs: last?.ts ?? null,
     cards: cards.length, gates: gates?.n ?? 0,
-    host: live?.sessionHost ?? agent?.origin.host ?? null, held: live?.held ?? false, queued: live?.queued ?? 0,
+    host: live?.sessionHost ?? agent?.origin.host ?? null, held: live?.held ?? false, queued: live?.queuedDirect ?? 0,
     readOnly: false, noAgent: !agent && id !== PERSONA_ID, lead: false,
   };
 }

@@ -38,6 +38,8 @@ export interface ComposerCtx {
   state?: ComposerState;
   placeholder?: string;
   mentions?: readonly Mention[];
+  /** The group whose turn this agent's live turn is (fix F1): its own chat says it works there, never as its own. */
+  workingIn?: string | null;
 }
 
 /** A name the composer's @ completes: the id it puts in, the name it shows and matches, and a word on it (not matched). */
@@ -106,7 +108,7 @@ export function composerState(ctx: ComposerCtx): ComposerState {
   const live = ctx.live;
   const hint = live?.held ? "Its session is open in Code: your message waits until that terminal closes"
     : openCards(ctx.rows, ctx.now.getTime()).length ? "Sending moves on from its open card, which is then denied"
-      : live?.running || r.status === "working" ? "It is working: your message runs next"
+      : live?.running || r.status === "working" ? (ctx.workingIn ? `It is working in ${ctx.workingIn}: your message runs next` : "It is working: your message runs next")
         : null;
   return { why: null, note, hint };
 }

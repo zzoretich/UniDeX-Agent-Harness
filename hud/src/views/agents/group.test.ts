@@ -87,7 +87,7 @@ const html = (e: El) => e as unknown as HTMLElement;
 const rows = (...lines: Record<string, unknown>[]): ThreadRow[] => parseThread(lines.map((l) => JSON.stringify({ schema: 1, ...l })).join("\n")).rows;
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
-const CREW: GroupLive = { id: "crew", name: "The crew", members: ["assistant", "researcher"], last: null, running: [], error: null };
+const CREW: GroupLive = { id: "crew", name: "The crew", members: ["assistant", "researcher"], last: null, running: [], queued: 0, error: null };
 const NAMES: Record<string, string> = { persona: "Chief", assistant: "Assistant", researcher: "researcher" };
 const groupRow = (over: Partial<ListRow> = {}): ListRow => ({
   id: "crew", name: "The crew", about: "", colour: INK, status: "idle", needs: null, since: null, last: null, lastKind: null, lastTs: null, cards: 0, gates: 0,
@@ -291,10 +291,32 @@ test("a member's card in the group is answered through the member's id: Allow on
   assert.match(blocked.one("aos-ag-cardout").text, /researcher's own chat/);
 });
 
+test("the group chat's Stop runs stop <id> for each running member through the tab's runner; Stopping… while busy; the group's own waiting count (fix F2)", async () => {
+  const h = harness({ group: { ...CREW, running: ["persona", "assistant"], queued: 2 }, row: groupRow({ status: "working" }) });
+  const main = draw(h.ctx);
+  const line = main.one("aos-ag-working");
+  assert.equal(line.one("aos-ag-workingtext").text, "Chief and Assistant are working…");
+  assert.equal(line.one("aos-ag-queued").text, "2 messages waiting");
+  const stop = line.one("aos-ag-stop");
+  assert.equal(stop.text, "Stop");
+  assert.equal(stop.attrs.get("title"), "Stop the turns of Chief and Assistant and drop the messages waiting for them");
+  stop.fire("click");
+  await h.ran;
+  assert.deepEqual(h.calls.runs.map((r) => [r.key, r.args]), [["stop:persona", ["stop", "persona"]], ["stop:assistant", ["stop", "assistant"]]]);
+  // Busy: one of those stops still running.
+  const busy = draw({ ...h.ctx, busy: (k) => k === "stop:assistant" }).one("aos-ag-stop");
+  assert.deepEqual([busy.text, busy.disabled], ["Stopping…", true]);
+  // Nobody running but inputs waiting (a member's worker starting): the count, no Stop.
+  const waiting = draw(harness({ group: { ...CREW, running: [], queued: 1 } }).ctx).one("aos-ag-working");
+  assert.equal(waiting.one("aos-ag-queued").text, "1 message waiting");
+  assert.equal(waiting.find("aos-ag-stop").length, 0);
+  // Quiet: no working line.
+  assert.equal(draw(harness().ctx).find("aos-ag-working").length, 0);
+});
+
 test("the group composer: Working names who runs; the Chief of Staff off says a message naming nobody gets no answer until it is back, and @member still works (D19); a broken GROUP.md takes no message", async () => {
   const running = draw(harness({ group: { ...CREW, running: ["persona", "assistant"] }, row: groupRow({ status: "working" }) }).ctx);
   assert.equal(running.one("aos-ag-working").one("aos-ag-workingtext").text, "Chief and Assistant are working…");
-  assert.equal(running.find("aos-ag-stop").length, 0);
   // Off: the composer stays on and says so; a message to @researcher still sends.
   const off = harness({ personaOff: true });
   const st = groupComposerState(off.ctx);

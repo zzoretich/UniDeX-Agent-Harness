@@ -461,9 +461,10 @@ export class AgentsTab {
    *  its first message is sent (the agent's stub answers it by asking for its job), its chat is selected, and a
    *  background `aos agents sync` lists it. */
   private newAgent(): void {
-    const taken = new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? []), ...this.groupIds()]);
+    const taken = new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? [])]);
     new NewAgentModal(this.plugin.app, {
-      hosts: this.hosts, taken, chief: this.persona.setUp,
+      // `aos agent new` refuses a group's id too (lib/agent-manage.js newAgent): the dialog says a group holds it.
+      hosts: this.hosts, taken, groups: new Set(this.groupIds()), chief: this.persona.setUp,
       onCreate: async (args, id) => {
         const ok = await this.agentAct(NEW_AGENT_KEY, args, { verb: "new" });
         if (ok) {
@@ -602,6 +603,8 @@ export class AgentsTab {
     return {
       id, row: r, rows: chats.rows(id), more: chats.more(id), gates: gatesFor(this.teams, this.persona, id),
       live: this.live?.get(id) ?? null, hosts: this.hosts, personaOff: m.hero.off, now: new Date(),
+      // Its live turn a group's (the lock's input.group, as a group's running names it): its chat says so (fix F1).
+      workingIn: [...(this.groups?.values() ?? [])].find((g) => g.running.includes(id))?.name ?? null,
       name: (a) => (a === PERSONA_ID ? m.hero.name : findRow(m, a)?.name ?? a),
       expanded: this.expanded, draft: this.drafts.get(id) ?? "", focusRef: this.focus?.id === id ? this.focus.ref : null,
       vault: this.plugin.vaultRoot(), node: this.plugin.nodeBin(), hostEnv: this.hostEnv(),

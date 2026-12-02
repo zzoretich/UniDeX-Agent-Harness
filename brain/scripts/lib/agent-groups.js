@@ -59,9 +59,10 @@
  *     leaves nothing that holds the id); a name of 1 to NAME_MAX characters on one line; members comma-separated, none
  *     empty (UsageError), each an agents.json id and not the lead, each once. add: an agents.json id, not the lead nor
  *     `everyone` (which @everyone means), not in the group yet. remove: a member, never the lead.
- *   listGroups(vault, { env })  →  each group: { id, name, members, last: { id, kind, ts } | null, running } (G8): `running`
- *     the lead and members whose live turn (its one-turn lock) serves this group; one whose GROUP.md does not parse says
- *     why in `error`. `aos agent list --json` reports them, so the HUD never reads a control folder.
+ *   listGroups(vault, { env })  →  each group: { id, name, members, last: { id, kind, ts } | null, running, queued } (G8):
+ *     `running` the lead and members whose live turn (its one-turn lock) serves this group, `queued` the inputs for this
+ *     group waiting in their queues; one whose GROUP.md does not parse says why in `error`. `aos agent list --json` reports
+ *     them, so the HUD never reads a control folder.
  */
 const fs = require('fs');
 const path = require('path');
@@ -414,7 +415,11 @@ function listGroups(vault, { env = process.env } = {}) {
       try { lock = AT.lockInfo(AT.approvalDir(m, env)); } catch { return false; }
       return !!(lock && lock.alive && lock.input && lock.input.group === id);
     });
-    out.push({ id, name: group.name, members: group.members, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null, running, ...(error ? { error } : {}) });
+    let queued = 0;
+    for (const m of [LEAD, ...group.members]) {
+      try { queued += AT.readState(AT.approvalDir(m, env)).queue.filter((q) => q && q.group === id).length; } catch { /* no control folder yet */ }
+    }
+    out.push({ id, name: group.name, members: group.members, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null, running, queued, ...(error ? { error } : {}) });
   }
   return out;
 }
