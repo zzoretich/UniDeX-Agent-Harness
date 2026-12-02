@@ -16,6 +16,13 @@
  *
  * Every function takes the folder it works on. Readers skip a line that does not parse: an unparsable last line is an
  * append that was cut short.
+ *
+ * thread.jsonl, state.json and agent.json are read through openChecked (readRows, readState, readAgentConfig, and
+ * readBackwards for agent-run.js's runs.jsonl): only a regular file with one name (lstat, then fstat on the open file:
+ * not a symlink, a hard link, a FIFO or a device), no larger than its cap (STATE_MAX for state.json and agent.json,
+ * THREAD_MAX for a whole thread; a tail read has none: it reads only the end). A file refused reads as absent, and one
+ * line on stderr names it (once per file and reason in a process; never stdout, which a hook's caller reads). A Codex
+ * turn can rewrite its own chat folder, and a link there would hand the runtime any file the user can read.
  */
 const fs = require('fs');
 const path = require('path');
@@ -28,6 +35,9 @@ const PERSONA_ID = 'persona';
 const ROW_KINDS = ['user', 'text', 'step', 'ask', 'asked', 'answer', 'card', 'decision', 'routine', 'team', 'run'];
 const THREAD = 'thread.jsonl';
 const BLOCK = 64 * 1024;
+/** The most readState and readAgentConfig read (state.json, agent.json), and the most a whole-thread read reads. */
+const STATE_MAX = 256 * 1024;
+const THREAD_MAX = 32 * 1024 * 1024;
 /** How long a lock with no recorded process start counts as alive, and how long a spawn marker (agent-run.js) or an
  *  unreadable lock is given before it is called stale. */
 const STALE_LOCK_MS = 10000;
@@ -89,27 +99,129 @@ const parseLine = (l) => {
   try { const r = JSON.parse(l); return r && typeof r === 'object' ? r : null; } catch { return null; }
 };
 
+/** Read-only, never through a symlink (O_NOFOLLOW where the OS has it), never blocking on a FIFO swapped in after the lstat. */
+const READ_CHECKED = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+/** The refusals already said in this process: one stderr line per file and reason. */
+const refusedSaid = new Set();
+
+/** Why a file's stats refuse it, or null. */
+function statRefusal(st, max) {
+  if (st.isSymbolicLink()) return 'is a symlink';
+  if (!st.isFile()) return 'is not a regular file';
+  if (st.nlink !== 1) return 'is a hard link (another name for the same file)';
+  if (st.size > max) return `is larger than ${max} bytes`;
+  return null;
+}
+
+/** null, after one stderr line saying why `file` reads as absent (once per file and reason). */
+function refused(file, why) {
+  const key = `${file}\0${why}`;
+  if (!refusedSaid.has(key)) {
+    refusedSaid.add(key);
+    try { process.stderr.write(`agenticos: ${file} ${why}, so it reads as absent\n`); } catch { /* stderr is gone */ }
+  }
+  return null;
+}
+
+/** See the module comment. → { fd, size } (the caller closes fd), or null: absent, or refused. */
+function openChecked(file, { max = Infinity } = {}) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? null : refused(file, `cannot be read (${e.code || e.message})`); }
+  const why = statRefusal(st, max);
+  if (why) return refused(file, why);
+  let fd;
+  try { fd = fs.openSync(file, READ_CHECKED); } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    return refused(file, e && e.code === 'ELOOP' ? 'is a symlink' : `cannot be read (${e.code || e.message})`);
+  }
+  let opened;
+  try { opened = fs.fstatSync(fd); } catch (e) { fs.closeSync(fd); return refused(file, `cannot be read (${e.code || e.message})`); }
+  const swapped = statRefusal(opened, max) || (opened.ino !== st.ino || opened.dev !== st.dev ? 'was replaced while it was opened' : null);
+  if (swapped) { fs.closeSync(fd); return refused(file, swapped); }
+  return { fd, size: opened.size };
+}
+
+/** The whole of `file` as text through openChecked, at most `max` bytes (one that grew past it since the check is refused
+ *  too), or null. */
+function readChecked(file, max) {
+  const o = openChecked(file, { max });
+  if (!o) return null;
+  try {
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.alloc(BLOCK);
+    for (;;) {
+      const n = fs.readSync(o.fd, buf, 0, Math.min(BLOCK, max + 1 - total), null);
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      total += n;
+      if (total > max) return refused(file, `is larger than ${max} bytes`);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } catch { return null; } finally { fs.closeSync(o.fd); }
+}
+
+/**
+ * The JSONL `file` read backwards from its end, BLOCK bytes at a time, through openChecked: `onBlock(rows)` gets each
+ * block's parsable rows (its complete lines; torn and foreign lines skipped), newest first, and returns false to stop
+ * there. A line that crosses a block's start is completed by the next block; the file's first line once its start is
+ * reached; a stop leaves the partial one unread. `read` is fs.readSync's shape (a test counts the bytes read).
+ */
+function readBackwards(file, onBlock, { read = fs.readSync } = {}) {
+  const o = openChecked(file);
+  if (!o) return;
+  try {
+    let pos = o.size;
+    let carry = Buffer.alloc(0); // the start of the line that crosses the last block read's start
+    while (pos > 0) {
+      const len = Math.min(BLOCK, pos);
+      pos -= len;
+      const buf = Buffer.alloc(len);
+      let got = 0;
+      while (got < len) {
+        const n = read(o.fd, buf, got, len - got, pos + got);
+        if (!(n > 0)) break;
+        got += n;
+      }
+      if (got < len) return; // cut short since it was opened: what was read is all there is
+      const data = carry.length ? Buffer.concat([buf, carry]) : buf;
+      const rows = [];
+      let end = data.length;
+      for (let i = data.length - 1; i >= 0; i--) {
+        if (data[i] !== 0x0a) continue;
+        const r = parseLine(data.subarray(i + 1, end).toString('utf8'));
+        if (r) rows.push(r);
+        end = i;
+      }
+      carry = Buffer.from(data.subarray(0, end));
+      if (pos === 0 && carry.length) { const r = parseLine(carry.toString('utf8')); if (r) rows.push(r); }
+      if (onBlock(rows) === false) return;
+    }
+  } finally { fs.closeSync(o.fd); }
+}
+
 /** The thread's rows (the last `last` parsable rows when given; torn lines are skipped, not counted) and how many
- *  lines did not parse. */
+ *  lines did not parse. A thread openChecked refuses reads as empty; a whole read stops at THREAD_MAX. */
 function readRows(dir, { last } = {}) {
   const file = path.join(dir, THREAD);
-  let fd;
-  try { fd = fs.openSync(file, 'r'); } catch { return { rows: [], torn: 0 }; }
   let lines;
-  try {
-    const size = fs.fstatSync(fd).size;
-    if (!last) {
-      lines = fs.readFileSync(fd, 'utf8').split('\n');
-    } else {
+  if (!last) {
+    const text = readChecked(file, THREAD_MAX);
+    if (text === null) return { rows: [], torn: 0 };
+    lines = text.split('\n');
+  } else {
+    const o = openChecked(file);
+    if (!o) return { rows: [], torn: 0 };
+    try {
       // read blocks backwards until there are more than `last` parsable lines (the first piece may be partial)
-      let pos = size;
+      let pos = o.size;
       const chunks = [];
       let newlines = 0;
       while (pos > 0) {
         const len = Math.min(BLOCK, pos);
         pos -= len;
         const buf = Buffer.alloc(len);
-        fs.readSync(fd, buf, 0, len, pos);
+        fs.readSync(o.fd, buf, 0, len, pos);
         for (let i = 0; i < len; i++) if (buf[i] === 0x0a) newlines++;
         chunks.unshift(buf);
         if (newlines <= last) continue;
@@ -121,8 +233,8 @@ function readRows(dir, { last } = {}) {
       }
       lines = Buffer.concat(chunks).toString('utf8').split('\n');
       if (pos > 0) lines.shift(); // starts mid-line
-    }
-  } finally { fs.closeSync(fd); }
+    } finally { fs.closeSync(o.fd); }
+  }
   lines = lines.filter((l) => l.trim());
   let rows = [];
   let torn = 0;
@@ -138,11 +250,11 @@ const defaultState = () => ({ schema: 1, sessions: {}, queue: [], held: null });
 const stateFile = (dir) => path.join(dir, 'state.json');
 const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** state.json, or the default state when it is missing or corrupt; each known field has its type (a hand edit or an
- *  older writer cannot hand the worker a null queue or an array of sessions). */
+/** state.json, or the default state when it is missing, corrupt or refused (openChecked, STATE_MAX); each known field has
+ *  its type (a hand edit or an older writer cannot hand the worker a null queue or an array of sessions). */
 function readState(dir) {
   let s = null;
-  try { s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8')); } catch { /* missing or corrupt */ }
+  try { s = JSON.parse(readChecked(stateFile(dir), STATE_MAX)); } catch { /* missing or corrupt */ }
   if (!plainObject(s)) return defaultState();
   return {
     ...defaultState(), ...s,
@@ -164,10 +276,10 @@ function updateState(dir, fn) {
   });
 }
 
-/** agent.json's workdirs (strings only); missing or corrupt reads as none. */
+/** agent.json's workdirs (strings only); missing, corrupt or refused (openChecked, STATE_MAX) reads as none. */
 function readAgentConfig(dir) {
   try {
-    const c = JSON.parse(fs.readFileSync(path.join(dir, 'agent.json'), 'utf8'));
+    const c = JSON.parse(readChecked(path.join(dir, 'agent.json'), STATE_MAX));
     const w = c && Array.isArray(c.workdirs) ? c.workdirs.filter((x) => typeof x === 'string') : [];
     return { workdirs: w };
   } catch { return { workdirs: [] }; }
@@ -236,6 +348,6 @@ function releaseLock(dir, { run } = {}) {
 }
 
 module.exports = {
-  PERSONA_ID, ROW_KINDS, STALE_LOCK_MS, threadDir, approvalDir, appendRow, readRows, readState, updateState, readAgentConfig,
-  takeLock, lockInfo, releaseLock, processAlive,
+  PERSONA_ID, ROW_KINDS, STALE_LOCK_MS, STATE_MAX, THREAD_MAX, threadDir, approvalDir, appendRow, readRows, readBackwards, readState,
+  updateState, readAgentConfig, takeLock, lockInfo, releaseLock, processAlive, openChecked,
 };

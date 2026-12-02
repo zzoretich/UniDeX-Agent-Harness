@@ -187,3 +187,55 @@ test('readRows last: a torn last line does not use up one of the rows asked for'
   assert.equal(one.torn, 1);
   assert.deepEqual(T.readRows(d, { last: 3 }).rows.map((r) => r.n), [2, 3, 4]);
 });
+
+// R6: what a turn can reach (its own thread, and state.json or agent.json should a link or a hand edit put one there) is
+// read only as a regular file with one name and a size under its cap; anything else reads as absent, and one line says
+// so on stderr, never stdout (a hook's stdout is read).
+function quiet(fn) {
+  const real = { out: process.stdout.write, err: process.stderr.write };
+  const said = { out: [], err: [] };
+  process.stdout.write = (s) => { said.out.push(String(s)); return true; };
+  process.stderr.write = (s) => { said.err.push(String(s)); return true; };
+  try { fn(); } finally { process.stdout.write = real.out; process.stderr.write = real.err; }
+  return { out: said.out.join(''), err: said.err.join('') };
+}
+
+test('a symlink, a hard link and an oversized file each read as absent: the thread, state.json and agent.json, one stderr line each (R6)', () => {
+  const root = tmp();
+  const rows = [1, 2].map((n) => JSON.stringify({ schema: 1, id: `r_${n}`, kind: 'text', n })).join('\n') + '\n';
+  const state = JSON.stringify({ schema: 1, sessions: { direct: { host: 'claude', id: 's' } }, queue: [{ row: 'r' }], held: null });
+  const agent = JSON.stringify({ workdirs: ['notes'] });
+  // each file as it reads when it is a plain one, so a refusal is told from a parse that fails anyway
+  const plain = path.join(root, 'plain');
+  fs.mkdirSync(plain);
+  fs.writeFileSync(path.join(plain, 'thread.jsonl'), rows);
+  fs.writeFileSync(path.join(plain, 'state.json'), state);
+  fs.writeFileSync(path.join(plain, 'agent.json'), agent);
+  assert.equal(T.readRows(plain).rows.length, 2);
+  assert.equal(T.readState(plain).queue.length, 1);
+  assert.deepEqual(T.readAgentConfig(plain).workdirs, ['notes']);
+  for (const kind of ['symlink', 'hard-link', 'oversized']) {
+    const d = path.join(root, kind);
+    fs.mkdirSync(d);
+    const put = (name, text, cap) => {
+      const file = path.join(d, name);
+      if (kind === 'symlink') { fs.writeFileSync(path.join(root, `${kind}.${name}`), text); fs.symlinkSync(path.join(root, `${kind}.${name}`), file); }
+      else if (kind === 'hard-link') { fs.writeFileSync(file, text); fs.linkSync(file, path.join(root, `${kind}.${name}`)); }
+      else if (name === 'thread.jsonl') { fs.writeFileSync(file, rows); fs.truncateSync(file, cap + 1); } // sparse past the cap
+      else fs.writeFileSync(file, text + ' '.repeat(cap)); // still JSON, past the cap
+    };
+    put('thread.jsonl', rows, T.THREAD_MAX);
+    put('state.json', state, T.STATE_MAX);
+    put('agent.json', agent, T.STATE_MAX);
+    const said = quiet(() => {
+      assert.deepEqual(T.readRows(d), { rows: [], torn: 0 }, `${kind}: the whole thread`);
+      if (kind !== 'oversized') assert.deepEqual(T.readRows(d, { last: 5 }), { rows: [], torn: 0 }, `${kind}: its tail`);
+      assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null }, `${kind}: state.json`);
+      assert.deepEqual(T.readAgentConfig(d), { workdirs: [] }, `${kind}: agent.json`);
+    });
+    assert.equal(said.out, '', `${kind}: nothing on stdout`);
+    const lines = said.err.trim().split('\n');
+    assert.equal(lines.length, 3, `${kind}: one line per refused file: ${said.err}`);
+    for (const name of ['thread.jsonl', 'state.json', 'agent.json']) assert.ok(lines.some((l) => l.includes(path.join(d, name))), `${kind}: ${name} named`);
+  }
+});

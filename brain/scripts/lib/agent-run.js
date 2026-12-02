@@ -136,8 +136,10 @@
  *     the same by the session each will run in (`direct`, `group:<g>`: a queue entry carries its group), so a member's own
  *     chat counts only its own. weekUsd and weekRuns are weekSpend's: its last 7 days of turns from runs.jsonl (the Agents
  *     panel's spend, which no turn can write).
- *   weekSpend(ctl, now)  →  { usd, runs }: the end rows of a control folder's runs.jsonl from the last 7 days, counted, and
- *     their usd summed (rounded to 6 places); a missing file, a worker-error row, or a torn or foreign line counts nothing.
+ *   weekSpend(ctl, now, { read })  →  { usd, runs }: the end rows of a control folder's runs.jsonl from the last 7 days,
+ *     counted, and their usd summed (rounded to 6 places); a missing file, a worker-error row, or a torn or foreign line
+ *     counts nothing. The file is read backwards from its end (agent-threads.js readBackwards), and the block holding the
+ *     first row older than the window is the last one read; a file openChecked refuses counts nothing.
  *   nativeHosts(files)  →  the hosts whose agent file is the agent's own, not an `aos agents sync` mirror.
  *   workerFailed(id, error, { env, since })  →  a worker that broke outside a turn (agent.js): its worker-error row, and
  *     the spawn marker cleared when it predates the worker.
@@ -1372,17 +1374,27 @@ function noteRow(vault, id, { kind, slug, status, text } = {}) {
 /** The window weekSpend sums over. */
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** See the module comment. */
-function weekSpend(ctl, now = Date.now()) {
-  let usd = 0;
+/** See the module comment. `read` is fs.readSync's shape (a test counts the bytes read). */
+function weekSpend(ctl, now = Date.now(), { read } = {}) {
+  const usds = [];
   let runs = 0;
-  for (const r of T.readJsonl(path.join(ctl, 'runs.jsonl'))) {
-    if (r.kind !== undefined || typeof r.status !== 'string') continue; // a worker-error row, or not a turn's end
-    const at = Date.parse(r.ts);
-    if (!Number.isFinite(at) || at < now - WEEK_MS || at > now + 60 * 1000) continue;
-    runs++;
-    if (typeof r.usd === 'number' && Number.isFinite(r.usd)) usd += r.usd;
-  }
+  // From the end, a block at a time (agent-threads.js readBackwards): rows go in in time order, so the block that holds a
+  // row older than the window is the last one read (its rows inside the window still count: two appenders' rows can
+  // land a moment out of order).
+  AT.readBackwards(path.join(ctl, 'runs.jsonl'), (rows) => {
+    let past = false;
+    for (const r of rows) {
+      const at = Date.parse(r.ts);
+      if (Number.isFinite(at) && at < now - WEEK_MS) { past = true; continue; }
+      if (r.kind !== undefined || typeof r.status !== 'string') continue; // a worker-error row, or not a turn's end
+      if (!Number.isFinite(at) || at > now + 60 * 1000) continue;
+      runs++;
+      if (typeof r.usd === 'number' && Number.isFinite(r.usd)) usds.push(r.usd);
+    }
+    return !past;
+  }, read ? { read } : {});
+  let usd = 0;
+  for (let i = usds.length - 1; i >= 0; i--) usd += usds[i]; // in the file's order, as a front-to-back read sums them
   return { usd: Math.round(usd * 1e6) / 1e6, runs };
 }
 

@@ -1438,6 +1438,48 @@ test('list --json carries each agent\'s last 7 days from its runs.jsonl: the end
   assert.deepEqual(AR.weekSpend(w.ctl('assistant'), Date.now() + 2 * 24 * 3600 * 1000), { usd: 0.25, runs: 1 }, 'the window moves with the clock');
 });
 
+// R5: runs.jsonl only grows, and list --json reads every agent's on each refresh: weekSpend reads it backwards from its
+// end and stops at the block that reaches past the window (rows go in in time order), with the sums a whole read gives.
+test('weekSpend reads runs.jsonl from its end and stops at the first block older than 7 days; its sums are a whole read\'s (R5)', () => {
+  const ctl = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-week-'));
+  const file = path.join(ctl, 'runs.jsonl');
+  const day = 24 * 3600 * 1000;
+  const now = Date.parse('2026-12-01T12:00:00.000Z');
+  const old = now - 400 * day;
+  const row = (at, o = {}) => JSON.stringify({ schema: 1, ts: new Date(at).toISOString(), run: 'run_x', agent: 'assistant', host: 'claude', model: null, session: null, usd: 0.01, status: 'ok', error: null, ms: 1, ...o });
+  const lines = [];
+  for (let n = 0; n < 30000; n++) lines.push(row(old + n * 1000)); // a long history, a second apart, more than a year ago
+  for (let n = 6; n >= 2; n--) lines.push(row(now - n * day, { usd: 0.5 })); // this week's five
+  lines.push(JSON.stringify({ schema: 1, ts: new Date(now - day).toISOString(), kind: 'worker-error', agent: 'assistant', run: null, error: 'boom' }));
+  fs.writeFileSync(file, `${lines.join('\n')}\n{"schema":1,"ts":"torn`);
+  const size = fs.statSync(file).size;
+  let bytes = 0;
+  const read = (fd, buf, off, len, pos) => { const n = fs.readSync(fd, buf, off, len, pos); bytes += n; return n; };
+  assert.deepEqual(AR.weekSpend(ctl, now, { read }), { usd: 2.5, runs: 5 });
+  assert.ok(bytes > 0 && bytes <= 2 * 64 * 1024, `read ${bytes} bytes of ${size}: the last block or two`);
+  // what the whole file gives, for windows that end this week, later, inside the history (many blocks, rows across their
+  // edges) and past all of it (a read to the start, its first line included)
+  const whole = (at) => {
+    let usd = 0;
+    let runs = 0;
+    for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
+      let r = null;
+      try { r = JSON.parse(l); } catch { continue; }
+      if (!r || typeof r !== 'object' || r.kind !== undefined || typeof r.status !== 'string') continue;
+      const t = Date.parse(r.ts);
+      if (!Number.isFinite(t) || t < at - 7 * day || t > at + 60 * 1000) continue;
+      runs++;
+      if (typeof r.usd === 'number') usd += r.usd;
+    }
+    return { usd: Math.round(usd * 1e6) / 1e6, runs };
+  };
+  for (const at of [now, now + 3 * day, old + 15000 * 1000 + 7 * day, now - 395 * day]) {
+    bytes = 0;
+    assert.deepEqual(AR.weekSpend(ctl, at, { read }), whole(at), new Date(at).toISOString());
+    if (at === old + 15000 * 1000 + 7 * day) assert.ok(bytes < size * 0.6, `stopped about halfway (${bytes} of ${size})`);
+  }
+});
+
 test('new writes the agent file on the picked host, seats it in the Chief of Staff\'s team, refuses headless and a taken id', async () => {
   const w = world({ agents: { assistant: 'claude' } });
   chiefTeam(w);
