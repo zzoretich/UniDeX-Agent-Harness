@@ -134,6 +134,21 @@ export function linkPending(want: { node: string | null }, answered: boolean): b
   return !!want.node?.startsWith("group:") && !answered;
 }
 
+/** How the tab was last brought up (AgentsTab.want). */
+export interface WantLink { via: "rail" | "link"; node: string | null; pane: string | null }
+
+/** What settling a visit does (T11): the want that stays (a group link waits for the list's first answer), and the link's
+ *  target to apply now, if any. */
+export function settleWant(m: ListModel, want: WantLink | null, answered: boolean): { want: WantLink | null; target: LinkTarget | null } {
+  if (want?.via === "link" && linkPending(want, answered)) return { want, target: null };
+  return { want: null, target: want?.via === "link" ? linkTarget(m, want, { answered }) : null };
+}
+
+/** A row the user picks cancels a link still waiting for the list's answer (M2): it must not override the pick. */
+export function cancelPending(want: WantLink | null): WantLink | null {
+  return want?.via === "link" && linkPending(want, false) ? null : want;
+}
+
 /** The agents whose turn runs now, each once, in list order. */
 function working(m: ListModel): ListRow[] {
   const seen = new Set<string>();

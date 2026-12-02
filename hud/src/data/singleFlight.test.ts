@@ -96,3 +96,29 @@ test("stop lets the waiting go and cancels the timer; a read that throws still a
   await sf.want({ soon: true });
   assert.equal(n, 1);
 });
+
+test("a soon want that comes during a read keeps its hurry for the read after it (M3); New group's want joins the one read", async () => {
+  const { sf, reads, advance } = rig();
+  void sf.want();
+  await advance(0);
+  const b = sf.want({ soon: true });
+  reads[0].finish();
+  await flush();
+  await advance(0);
+  assert.equal(reads.length, 2, "the follow-up starts at once, not LIVE_EVERY_MS later");
+  reads[1].finish();
+  await b;
+  // The tab's sequence for New group: the action's own want, then New group's, within the interval: one read answers both.
+  const r2 = rig();
+  void r2.sf.want();
+  await r2.advance(0);
+  r2.reads[0].finish();
+  await flush();
+  void r2.sf.want();
+  const g = r2.sf.want({ soon: true });
+  await r2.advance(0);
+  assert.equal(r2.reads.length, 2);
+  r2.reads[1].finish();
+  await g;
+  assert.equal(r2.max(), 1);
+});

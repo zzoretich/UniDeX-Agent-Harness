@@ -28,7 +28,7 @@ import { NOTIFICATIONS_DIR } from "../data/notifications";
 import { SingleFlight } from "../data/singleFlight";
 import { env, fs as hostFs, shell } from "../host";
 import { TeamsCtx, TeamsUiState, Confirm } from "./teams/ui";
-import { AgentsCtx, ListFilter, findRow, groupKey, linkPending, linkTarget, renderList, teamFold, withMade } from "./agents/List";
+import { AgentsCtx, ListFilter, findRow, groupKey, cancelPending, linkTarget, renderList, settleWant, teamFold, withMade } from "./agents/List";
 import { ChatCtx, agentOf, openWhy, renderChat } from "./agents/Chat";
 import type { MentionUi } from "./agents/Composer";
 import { openInCode } from "./agents/Cards";
@@ -214,6 +214,7 @@ export class AgentsTab {
   /** Shows a row's chat. */
   select(key: string): void {
     if (key !== this.selected) this.focus = null;
+    this.want = cancelPending(this.want);   // a pick made before the first list answer stands over a waiting group link
     this.selected = key;
     this.render();
   }
@@ -319,15 +320,12 @@ export class AgentsTab {
     // An answer that changes nothing shown (the same live state, the same note) draws nothing: a thread write is one read
     // and one redraw, not a second redraw when the list answers.
     const was = this.liveKey();
-    try {
-      const r = await this.agentCli().json<unknown>(AGENT_LIST_ARGS);
-      // Reads overlap (the clock, a chat write, New group's own read): an answer older than the one shown is dropped.
-      if (r.json) {
-        if (seq > this.liveSeen) { this.live = parseLive(r.json); this.groups = parseGroups(r.json); this.liveSeen = seq; }
-        this.liveNote = liveAnswerNote(r.json);
-      }
-      else this.liveNote = /Cannot find module/.test(r.stderr) ? "This vault's runtime has no aos agent yet: run aos upgrade" : `aos agent list failed: ${failureText(r)}`;
-    } finally { /* the scheduler ends the flight */ }
+    const r = await this.agentCli().json<unknown>(AGENT_LIST_ARGS);
+    if (r.json) {
+      this.live = parseLive(r.json); this.groups = parseGroups(r.json); this.liveSeen = seq;
+      this.liveNote = liveAnswerNote(r.json);
+    }
+    else this.liveNote = /Cannot find module/.test(r.stderr) ? "This vault's runtime has no aos agent yet: run aos upgrade" : `aos agent list failed: ${failureText(r)}`;
     if (this.liveKey() !== was || this.panelUi.workdirHold.size) this.render();
   }
 
@@ -527,12 +525,11 @@ export class AgentsTab {
 
   /** Settles the row shown: once per visit, and again when it is gone from the files (the Chief of Staff stands in). */
   private settle(m: ListModel): void {
-    const want = this.want;
     // A group link waits for the first `aos agent list --json` answer (or its failure): the groups come from it (T11).
-    const answered = this.groups !== null || this.liveNote !== null;
-    if (!(want?.via === "link" && linkPending(want, answered))) this.want = null;
-    if (want?.via === "link" && !this.want) {
-      const t = linkTarget(m, want, { answered });
+    const r = settleWant(m, this.want, this.groups !== null || this.liveNote !== null);
+    this.want = r.want;
+    const t = r.target;
+    if (t) {
       for (const f of t.open) this.open.add(f);
       if (t.filter) this.filter = t.filter;
       if (t.key && t.key !== this.selected) { this.selected = t.key; this.focus = null; }

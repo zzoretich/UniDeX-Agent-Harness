@@ -8,7 +8,7 @@ import { readAgents, parseAgents } from "../../data/agents";
 import { readTeams, diskAdapter } from "../../data/teams";
 import { agentsBadge, touchesBadges } from "../../data/badges";
 import { PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND } from "../../data/agentWriter";
-import { renderList, withMade, findRow, linkPending, linkTarget, AgentsCtx, ListFilter } from "./List";
+import { renderList, withMade, findRow, linkPending, linkTarget, settleWant, cancelPending, AgentsCtx, ListFilter } from "./List";
 
 // The Agents tab's list (spec 2026-11-29-agents-chat D4, D5, D17): the Chief of Staff's hero card, the All · Needs you ·
 // Working chips, a row per agent with its colour, its ring and its last line, and the keyboard; drawn into a small fake
@@ -484,6 +484,22 @@ test("GROUPS lists each group with stacked avatars and its last line", async () 
   // Before any answer the model has no groups: the link names no row yet, so it must not be settled on.
   const before = listModel({ ...(await input()), groups: [] });
   assert.deepEqual(linkTarget(before, { node: "group:pair", pane: null }), { key: null, open: [] });
+  // The tab's settle, as a visit goes: the link made at mount stays pending through the first draws, then resolves.
+  const link = { via: "link" as const, node: "group:pair", pane: null };
+  let st = settleWant(before, link, false);
+  assert.deepEqual([st.want, st.target], [link, null], "pending before the first answer");
+  st = settleWant(m, st.want, true);
+  assert.deepEqual([st.want, st.target], [null, { key: "group:pair", open: [] }], "the group is there: selected, the link spent");
+  st = settleWant(before, link, true);
+  assert.deepEqual([st.want, st.target], [null, { key: PERSONA_ID, open: [] }], "answered and the group is not there: the Chief of Staff");
+  st = settleWant(m, { via: "link", node: "group:nope", pane: null }, true);
+  assert.deepEqual(st.target, { key: PERSONA_ID, open: [] }, "no such group: the Chief of Staff");
+  assert.deepEqual(settleWant(m, { via: "rail", node: null, pane: null }, false), { want: null, target: null });
+  // M2: a row picked before the answer cancels the waiting link; any other want is left alone.
+  assert.equal(cancelPending(link), null);
+  const agentLink = { via: "link" as const, node: "agent:assistant", pane: null };
+  assert.equal(cancelPending(agentLink), agentLink);
+  assert.equal(cancelPending(null), null);
 });
 
 test("+ New group sits at the list's foot beside + New agent and + New team, under every chip; the tour's groups step finds it", async () => {

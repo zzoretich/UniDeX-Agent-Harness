@@ -599,7 +599,8 @@ test("one tail read per chat write, shared by the rail's badge and the tab; none
   assert.ok(!/(?:await|void)\s+this\.fetchLive\b/.test(src("AgentsTab.ts")), "no direct read of the live list outside the scheduler");
   assert.match(src("AgentsTab.ts"), /await this\.wantLive\(\{ soon: true \}\)/);
   // T11: a group link made at mount waits for the first answer.
-  assert.match(src("AgentsTab.ts"), /linkPending\(want, answered\)/);
+  assert.match(src("AgentsTab.ts"), /settleWant\(m, this\.want, /);
+  assert.match(src("AgentsTab.ts"), /this\.want = cancelPending\(this\.want\)/);
 });
 
 test("a long chat loads its last rows only; older reads the next ones; a file rewritten shorter is read again", () => {

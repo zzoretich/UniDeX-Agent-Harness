@@ -16,6 +16,8 @@ export interface SingleFlightOptions {
 export class SingleFlight {
   private busy = false;
   private again = false;
+  /** A `soon` want came while a read was in flight: the read after it starts at once. */
+  private againSoon = false;
   private timer: unknown = null;
   private at = 0;
   /** Those waiting for a read that has not started: resolved when the next one to start ends. */
@@ -42,13 +44,14 @@ export class SingleFlight {
   stop(): void {
     if (this.timer !== null) { this.clearTimer(this.timer); this.timer = null; }
     this.again = false;
+    this.againSoon = false;
     const w = this.waiters;
     this.waiters = [];
     for (const r of w) r();
   }
 
   private arm(soon: boolean): void {
-    if (this.busy) { this.again = true; return; }
+    if (this.busy) { this.again = true; if (soon) this.againSoon = true; return; }
     const wait = soon ? 0 : Math.max(0, this.at + this.o.every - this.now());
     if (this.timer !== null) {
       if (!soon) return;
@@ -64,6 +67,6 @@ export class SingleFlight {
     this.waiters = [];
     try { await this.o.read(); } catch { /* the read reports its own failure */ } finally { this.busy = false; }
     for (const r of mine) r();
-    if (this.again) { this.again = false; this.arm(false); }
+    if (this.again) { const soon = this.againSoon; this.again = false; this.againSoon = false; this.arm(soon); }
   }
 }

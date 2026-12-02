@@ -1404,7 +1404,7 @@ function listThreads(vault, { env = process.env, now = Date.now(), cfg, dirs } =
   let files = null;
   const agentThere = (id) => {
     if (files === null) {
-      try { const d = dirs || dirsFor(env, cfg || defaultConfig()); files = (x) => { const f = T.agentFiles(x, d); return !!(f.claude || f.codex); }; } catch { files = () => true; }
+      try { const d = dirs || dirsFor(env, cfg || defaultConfig()); files = (x) => { const f = T.agentFiles(x, d); return !!(f.claude || f.codex); }; } catch { files = () => true; } // cannot tell: a dim row beats a hidden agent
     }
     return files(id);
   };
@@ -1420,7 +1420,7 @@ function listThreads(vault, { env = process.env, now = Date.now(), cfg, dirs } =
     for (const q of st.queue) { const k = groupOf(q) ? `group:${groupOf(q)}` : DIRECT; queuedBy[k] = (queuedBy[k] || 0) + 1; }
     const held = liveHold(st);
     const start = starting(st);
-    if (ctlOnly.has(id) && !(live || start || held || st.queue.length > 0) && !agentThere(id)) return null;
+    if (ctlOnly.has(id) && id !== AT.PERSONA_ID && !(live || start || held || st.queue.length > 0) && !agentThere(id)) return null;
     return {
       id, running: live, run: live ? lock.run || null : null, held, queued: st.queue.length, queuedBy, workdirs: workdirsOf(vault, id, { env }),
       // final review F9: queued inputs with no live or starting worker (and no session held in Code) wait for a send

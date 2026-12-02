@@ -1441,6 +1441,10 @@ test('list --json leaves out a gone agent\'s control folder unless something is 
   assert.deepEqual(await ids(), ['ghost'], 'running');
   fs.rmSync(path.join(w.ctl('ghost'), 'running.json'));
   assert.deepEqual(await ids(), []);
+  // the Chief of Staff is never a leftover: idle, with a control folder and no chat folder or agent file, it is listed
+  fs.mkdirSync(w.ctl('persona'), { recursive: true });
+  assert.deepEqual(await ids(), ['persona']);
+  fs.rmSync(w.ctl('persona'), { recursive: true });
   // a chat folder keeps it listed, as before (the thread stays readable); so does an agent that still exists
   fs.mkdirSync(w.dir('ghost'), { recursive: true });
   assert.deepEqual(await ids(), ['ghost'], 'its chat folder');

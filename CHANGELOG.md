@@ -38,7 +38,6 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 ### Fixed
 - An approval card more than 200 messages back in a chat is no longer lost: it shows at the top of the chat under "Waiting from earlier" with its usual buttons, and still counts toward Needs you and the rail.
 - With a vault runtime newer than the app, the Agents tab says to update the app instead of showing every agent as idle.
-- **+ New agent** starts its host picker on the host `aos agent new` would use.
 - If you close **+ New agent** or **+ New group** while it is creating and the runtime then refuses, you now see the refusal as a notice instead of losing it.
 - When the app's Agents chat setting is off, every refused action (a message, stop, a card's answer, a working-folder change and the rest) names the `aos agent` command to run in a terminal, not only New agent, New group and Turn on.
 - Picking an **@** name with the caret in the middle of a word now replaces the whole name, not just the part before the caret.
