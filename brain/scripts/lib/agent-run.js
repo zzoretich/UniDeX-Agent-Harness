@@ -43,9 +43,10 @@
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
  *     A worker told to stop (ctl.stopping: a signal) takes no more turns; what is queued when it ends (a message sent while
  *     it ended its turn, after stop dropped the queue) gets one successor worker, started as a send starts one: the spawn
- *     marker, unless a send started one already (R4). Each turn: the daily cap (agents.perDayUsd over agent:* rows; a routine input's, routines.perDayUsd over routine:*
- *     rows), the host (a disabled or missing one, or a saved session of the other host, is a `cap` card and no spawn; a
- *     routine input's model when it is one of that host's, and its budget), then the host with headlessEnv plus
+ *     marker, unless a send started one already (R4). Each turn: the daily cap (agents.perDayUsd over agent:* rows; a
+ *     routine input's, routines.perDayUsd over routine:* rows), the host (a disabled or missing one, or a saved session
+ *     of the other host, is a `cap` card and no spawn; a routine input's model when it is one of that host's, and its
+ *     budget), then the host with headlessEnv plus
  *     AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and
  *     AOS_AGENT_HOST (the turn's host: approve answers only claude, agent-tools.js), and for Claude
  *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h) and
@@ -82,8 +83,8 @@
  *     it answered."). A stop ends a turn only when its signal reached the host while the host ran: stop records when it
  *     signalled the host (the lock's hostSignalled), which the worker compares with its host's exit, or it signalled the
  *     worker before the host started; a stop that found the host gone, or a signal after the host exited, leaves the
- *     turn its own outcome (R3). The receiver's row goes in under its state lock; the asker's, and any report-back, after it is
- *     released. A routine's input (from routine:<slug>, with a ref) owes its thread a `routine` row the same way (§4.5):
+ *     turn its own outcome (R3). The receiver's row goes in under its state lock; the asker's, and any report-back, after
+ *     it is released. A routine's input (from routine:<slug>, with a ref) owes its thread a `routine` row the same way (§4.5):
  *     { slug, ref, run, status, text: the turn's final text or why it failed }, once, however the turn ends (a reaped run's
  *     `killed`, a stopped or dropped one's `stopped`); a turn that ended ok with an approval card no one answered (expired,
  *     or passed over by a new message) failed, its text naming the call. run-routine waits for that row (routineIn).
