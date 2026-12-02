@@ -341,7 +341,11 @@ this on purpose.
   before it (a path one of them recorded otherwise than the disk now has is recorded as the oldest one did, the ledger
   likewise): overlapping turns and duties cannot reinstate one another's tampering, whichever check ends first. A
   snapshot names its owner (the worker or `run-duty.sh`, by pid and process start, as the one-turn lock does), and a
-  Codex turn's also names its host once the host starts. A Codex turn whose snapshot cannot record its host (the guard
+  Codex turn's also names its host once the host starts. Each run of a duty has a snapshot folder of its own
+  (`<slug>@<run>`, `run-duty.sh` naming its pid), and its check reads that folder, so two runs of one duty that overlap
+  never share a snapshot and the second never deletes the first's; a snapshot never takes over a folder that another
+  live run's snapshot holds (it is refused, and the run that asked does not start). A Codex chat turn's snapshot is the
+  agent's one folder (`agents-chat-<id>`): an agent runs one turn at a time. A Codex turn whose snapshot cannot record its host (the guard
   lock busy, a failed write, a process start that cannot be read) has its host's group killed at once and fails with a
   card. So a snapshot a run that died left behind (a worker killed with `kill -9`, a reboot) is dead once its owner and
   its host are both gone. Until then it stays live: no other run's snapshot or user write checks it away, they inherit
@@ -367,8 +371,14 @@ this on purpose.
   0600, never read or written through a link; `aos agent stop` denies the stopped turn's open cards through that same
   once-only answer, and again once the turn's host has exited or the wait for it after SIGKILL has ended, so a card it
   posted until then is denied too; the reaper denies a dead worker's orphaned host's cards the same way after its wait,
-  whatever the turn served; an answered or expired card's two files are removed a week after the card was posted) and
-  the allow list (`allow.json`, mode 0600, written under a lock file that is 0600 too). `aos uninstall` removes the whole
+  whatever the turn served; once a turn's host has exited, however the turn ended, the worker denies that run's open
+  approval cards the same way, since the call that asked can no longer take an answer, each with a decision row saying
+  the turn ended (or that the user stopped it), while an instructions or routine card stays open for the user; an answered or expired card's two
+  files are removed a week after the card was posted) and the allow list (`allow.json`, mode 0600, written under a lock
+  file that is 0600 too). The runtime reads `state.json`, `agent.json` and a chat's `thread.jsonl` only as a regular
+  file with one name (not a symlink, a hard link, a FIFO or a device, checked before and after it opens the file) under
+  a size cap (256 KB for `state.json` and `agent.json`, 32 MB for a whole thread); any other reads as absent, with a
+  line on stderr. The run log is read from its end, a block at a time, back to the week the Agents tab counts. `aos uninstall` removes the whole
   folder with the config. No Claude Code turn can write there, and a Codex turn's sandbox does not reach it, so an agent
   can neither answer its own card, nor widen its own scope, nor release another turn's lock; a Codex escalation that
   Codex's own review approves runs outside the sandbox, and is the exception (see *The Codex gap*). `decide` reads only

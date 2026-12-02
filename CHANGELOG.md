@@ -35,6 +35,13 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 ### Removed
 - Agent Workspace's org tree and its filter, a team's Activity feed, the Needs you pane, **Seed the example team** (run `aos team init`), the header's counts and **sync now** (a stale agents list still syncs on its own), and the Items board view. Their work is in the Agents tab's list, chats and side panels.
 
+### Fixed
+- An approval card left open when an agent's turn ended (its host exited without the answer) is now closed as denied, noting that the turn ended, instead of waiting for an answer nothing could use. Cards for new instructions and proposed routines stay open for you.
+- A Stop that lands after an agent's turn has already finished no longer marks that turn stopped: it keeps its own result, and a handoff gets its real answer.
+- A message you send while an agent is stopping no longer waits in its queue until your next message: it runs once the stopped turn has ended.
+- `aos agent new` and **+ New agent** write the agent's copy for your other host at once when both hosts are on, so the agent shows as shared right away instead of pending until `aos agents sync`.
+- Two runs of the same duty that overlap no longer share one guard snapshot: the second no longer deletes the first one's, and each run's check puts back what changed during its own run.
+
 ### Security
 - An instructions card is approved against the exact text shown: the answer carries that text's SHA-256, and a different text is refused.
 - An agent's working folders can never be the runtime's own `persona/` folders (teams, agents, groups), the runtime, schedules or any instruction area.
