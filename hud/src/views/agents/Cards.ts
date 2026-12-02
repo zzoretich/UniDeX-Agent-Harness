@@ -63,6 +63,7 @@ function alwaysRule(r: ThreadRow): string | null {
 /** The line a card shows once it is answered: who decided, what, and any note the runtime added. */
 function outcome(r: ThreadRow, d: ThreadRow): string {
   const by = d.by ?? "user";
+  if (by === "ended") return "Closed · the turn ended"; // its note says the same: no one denied it
   let text: string;
   if (by === "expired") text = "Expired: nothing was decided in time, so it was denied";
   else if (by === "moved-on") text = "Moved on: a new message came, so it was denied";

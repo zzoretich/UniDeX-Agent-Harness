@@ -31,7 +31,8 @@ export const CARD_TYPES = ["approval", "codex-blocked", "routine", "instructions
 export type CardType = typeof CARD_TYPES[number];
 export const CHOICES = ["allow", "always", "deny"] as const;
 export type Choice = typeof CHOICES[number];
-export const DECIDED_BY = ["user", "expired", "moved-on", "stopped"] as const;
+/** `ended`: the runtime closed an approval card whose turn's host had exited, so its call could take no answer (R2). */
+export const DECIDED_BY = ["user", "expired", "moved-on", "stopped", "ended"] as const;
 export type DecidedBy = typeof DECIDED_BY[number];
 
 /** One row of a chat (§4.1): `{schema: 1, id, ts, kind, from, …}` with the fields its kind carries, as the runtime writes them. */
