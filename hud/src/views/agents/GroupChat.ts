@@ -14,7 +14,7 @@ import { ThreadRow, ListRow, AgentLive, GroupLive, PERSONA_ID, decisions, openCa
 import type { SessionHost } from "../../data/aosConfig";
 import { groupSendArgs, stopArgs } from "../../data/agentWriter";
 import { errorLine, postTime } from "../teams/ui";
-import { ChatCtx, agentOf, chatItems, drawRow, drawSteps, stalledText, who } from "./Chat";
+import { ChatCtx, agentOf, chatItems, drawEarlier, drawRow, drawSteps, stalledText, who } from "./Chat";
 import { AgentRun, CardCtx, renderCard } from "./Cards";
 import { ComposerState, Mention, MentionUi, renderComposer } from "./Composer";
 import { avatar, initial } from "./List";
@@ -28,6 +28,8 @@ export interface GroupChatCtx {
   /** Its thread's rows as ChatTails last read them, oldest first; `more` when older ones exist. */
   rows: readonly ThreadRow[];
   more: boolean;
+  /** Cards from before `rows` that no decision answers yet (ChatTails.earlier), oldest first (T5). */
+  earlier?: readonly ThreadRow[];
   /** The hosts that are on (aosConfig sessionHosts). */
   hosts: SessionHost[];
   /** The Chief of Staff, its lead, is off (D19), and whether it was ever set up (off and never set up says so). */
@@ -108,10 +110,13 @@ export function renderGroupChat(host: HTMLElement, ctx: GroupChatCtx): void {
   if (!items.length) {
     log.createDiv({ cls: "aos-ag-chatempty", text: `No messages yet. A message naming nobody goes to ${ctx.name(PERSONA_ID)}, which leads the group; @name goes to that member only.` });
   }
-  const open = new Set(openCards(ctx.rows, ctx.now.getTime()).map((c) => c.card ?? c.id));
+  const earlier = ctx.earlier ?? [];
+  const open = new Set(openCards([...earlier, ...ctx.rows], ctx.now.getTime()).map((c) => c.card ?? c.id));
   const decided = decisions(ctx.rows);
   /** A card is its member's: answered with that member's id (the row's `agent`, else its sender), as in its own chat. */
   const cardsOf = (owner: string): CardCtx => ({ ...chat, id: owner, live: ctx.liveOf(owner), openCards: open, decided, inGroup: ctx.name(owner) });
+  const own = (r: ThreadRow): void => renderCard(log.createDiv({ cls: "aos-ag-carditem", attr: { "data-item": "card", "data-row": r.id } }), r, cardsOf(r.agent ?? agentOf(r.from)));
+  drawEarlier(log, earlier, { openCards: open }, own);
   for (const it of items) {
     if (it.kind === "steps") { drawSteps(log, chat, it.rows); continue; }
     if (it.kind !== "row") continue;
@@ -119,8 +124,7 @@ export function renderGroupChat(host: HTMLElement, ctx: GroupChatCtx): void {
     if (r.kind === "ask") ask(log, ctx, r, speaker);
     else if (r.kind === "answer") answer(log, ctx, r);
     else if (r.kind === "card") {
-      const owner = r.agent ?? agentOf(r.from);
-      renderCard(log.createDiv({ cls: "aos-ag-carditem", attr: { "data-item": "card", "data-row": r.id } }), r, cardsOf(owner));
+      own(r);
     } else drawRow(log, chat, r, cardsOf(agentOf(r.from)));
   }
   working(host, ctx);

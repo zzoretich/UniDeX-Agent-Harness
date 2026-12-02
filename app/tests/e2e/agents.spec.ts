@@ -713,7 +713,8 @@ test.describe("Agents: group chats, read-only", () => {
     await expect(box).toBeFocused();
     // Enter sends the group's own form; this app writes nothing, so the refusal shows and nothing is written.
     await box.press("Enter");
-    await expect(main().locator(".aos-ag-compose .aos-at-error")).toContainText("refused; no write surface that allows it is on");
+    // T8: the refusal is one line naming the command for a terminal, as the tab built it.
+    await expect(main().locator(".aos-ag-compose .aos-at-error")).toHaveText("Agent chat is off in this app. In a terminal: aos agent send --group crew --from user -- 'Thanks @everyone and @assistant'");
     await expect.poll(async () => (await h.guard()).filter((e) => e.kind === "spawn" && / send /.test(e.what)).map((e) => e.what))
       .toEqual([expect.stringMatching(/\/agent\.js send --group crew --from user -- Thanks @everyone and @assistant$/)]);
     expect(groupRows("crew").length).toBe(6);
@@ -797,6 +798,22 @@ test.describe("Agents: group chats, read-only", () => {
     await win.keyboard.press("Escape");
     await expect(dlg).toHaveCount(0);
     await h.win.evaluate(() => { (window as unknown as { aosHost: { guard: { log: unknown[] } } }).aosHost.guard.log.length = 0; });
+  });
+});
+
+test.describe("Agents: a group link made as the tab first opens (T11)", () => {
+  const app = useApp({ prepare: groupsFixture });
+  const { main } = agentsUi(app);
+
+  test("a group: link opened before the first aos agent list answer waits for it, then selects that group's chat", async () => {
+    // The tab has not been opened yet: the link mounts it, and the groups come only from the list's first answer.
+    const opened = await reveal(app().win, { tab: "agent-teams", node: "group:crew" });
+    expect(opened).toBe(true);
+    await expect(main()).toHaveAttribute("data-key", "group:crew", { timeout: 15_000 });
+    await expect(main().locator(".aos-ag-chattitle")).toHaveText("The crew");
+    // A link to a group that does not exist falls back to the Chief of Staff once the list has answered.
+    await reveal(app().win, { tab: "agent-teams", node: "group:nope" });
+    await expect(main()).toHaveAttribute("data-key", "persona", { timeout: 15_000 });
   });
 });
 
@@ -998,6 +1015,40 @@ test.describe("Agents with the Agents chat surface on", () => {
       await expect(answered).toBeFocused();
       // F1: the Allow named the body it showed, and the runtime took it (a mismatch would leave the card open)
       expect(rowsOf("assistant").filter((r) => r.kind === "decision").pop()).toMatchObject({ choice: "allow", by: "user" });
+    } finally {
+      child.kill();
+    }
+  });
+
+  test("an approval card more than 200 rows back still waits: drawn at the top under 'Waiting from earlier', counted, and answered with the hash it showed (T5)", async () => {
+    await show("assistant");
+    const lib = FX.v("brain/scripts/lib/agent-approve.js");
+    const child: ChildProcess = spawn(process.execPath, ["-e",
+      `require(${JSON.stringify(lib)}).requestApproval({ vault: ${JSON.stringify(FX.vault)}, id: "assistant", run: "run_e2e_old", toolName: "Bash", input: { command: "git status --short" }, from: "user", pollMs: 50 }).then((a) => process.stdout.write(JSON.stringify(a)))`],
+      { env: appEnv({ AOS_HEADLESS: undefined }), stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout!.on("data", (d) => { out += String(d); });
+    try {
+      await expect(log().locator(".aos-ag-card.is-approval.is-open .aos-ag-cardtitle")).toHaveText("assistant wants to use Bash", { timeout: 15_000 });
+      // The chat runs on: 250 more rows push the card out of the 200-row window.
+      let more = "";
+      for (let i = 0; i < 250; i++) more += `${JSON.stringify({ schema: 1, id: `r_old${i}`, ts: new Date(Date.now() + i).toISOString(), kind: "text", from: "assistant", text: `Later note ${i}.` })}\n`;
+      fs.appendFileSync(thread("assistant"), more);
+      await expect(log().locator(".aos-ag-msgtext", { hasText: "Later note 249." })).toBeVisible({ timeout: 15_000 });
+      await expect(log().locator(".aos-ag-msgtext", { hasText: "Later note 0." })).toHaveCount(0);
+      const earlier = log().locator(".aos-ag-earlier");
+      await expect(earlier).toHaveText("Waiting from earlier");
+      const card = log().locator(".aos-ag-card.is-approval.is-open");
+      await expect(card).toHaveCount(1);
+      // the first thing in the chat, the label then the card, and the row says it needs you
+      await expect(log().locator("[data-item]").first()).toHaveAttribute("data-item", "earlier");
+      await expect(row("assistant")).toHaveAttribute("aria-label", /Needs you · assistant wants to use Bash/);
+      await expect(card.locator("button")).toHaveText(["Allow once", "Always allow", "Deny"]);
+      await card.locator("button", { hasText: "Allow once" }).click();
+      // The runtime took the answer (it checks the --expect hash of the body the card showed).
+      await expect.poll(() => out, { timeout: 15_000 }).toContain('"behavior":"allow"');
+      expect(rowsOf("assistant").filter((r) => r.kind === "decision").pop()).toMatchObject({ choice: "allow", by: "user" });
+      await expect(log().locator(".aos-ag-earlier")).toHaveCount(0);
     } finally {
       child.kill();
     }

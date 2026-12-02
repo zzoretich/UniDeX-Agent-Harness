@@ -37,6 +37,13 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - Agent Workspace's org tree and its filter, a team's Activity feed, the Needs you pane, **Seed the example team** (run `aos team init`), the header's counts and **sync now** (a stale agents list still syncs on its own), and the Items board view. Their work is in the Agents tab's list, chats and side panels.
 
 ### Fixed
+- An approval card more than 200 messages back in a chat is no longer lost: it shows at the top of the chat under "Waiting from earlier" with its usual buttons, and still counts toward Needs you and the rail.
+- With a vault runtime newer than the app, the Agents tab says to update the app instead of showing every agent as idle.
+- If you close **+ New agent** or **+ New group** while it is creating and the runtime then refuses, you now see the refusal as a notice instead of losing it.
+- When the app's Agents chat setting is off, every refused action (a message, stop, a card's answer, a working-folder change and the rest) names the `aos agent` command to run in a terminal, not only New agent, New group and Turn on.
+- Picking an **@** name with the caret in the middle of a word now replaces the whole name, not just the part before the caret.
+- A link to a group chat opened as the app starts now waits for the group list and opens that chat, instead of being dropped.
+- A gone agent's leftover control folder no longer shows as a dim "no agent" row in the Agents list.
 - An approval card left open when an agent's turn ended (its host exited without the answer) is now closed as denied, noting that the turn ended, instead of waiting for an answer nothing could use. Cards for new instructions and proposed routines stay open for you.
 - A Stop that lands after an agent's turn has already finished no longer marks that turn stopped: it keeps its own result, and a handoff gets its real answer.
 - A message you send while an agent is stopping no longer waits in its queue until your next message: it runs once the stopped turn has ended.

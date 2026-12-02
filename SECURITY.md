@@ -334,7 +334,8 @@ this on purpose.
   SIGKILL, the same wait. So a command the host left running in its group, backgrounded or ignoring SIGTERM, is gone
   before the check. One still there after that gets a card saying it could not be stopped, and the check runs anyway, so
   a change it makes afterwards is not restored. `stop` sends SIGTERM to the host's group, and SIGKILL after its grace
-  period; a worker that crashes sends SIGKILL to it on its way out. Two residuals remain. A command that leaves the
+  period (a `stop` before the host has started has no group to signal, so it sends SIGTERM to the worker, which then never
+  starts the host); a worker that crashes sends SIGKILL to it on its way out. Two residuals remain. A command that leaves the
   host's process group (`setsid`, a daemonising command, or a host that runs its tools in process groups of their own)
   can outlive the turn, and nothing watches it after the check. And when the worker itself was killed and its host had
   already exited, the reaper cannot tell that host's process group from a reused id, so it does not signal the group and
@@ -388,6 +389,14 @@ this on purpose.
   rule forms matched, and case variants such as `claude.md` on macOS (where it is read as `CLAUDE.md`). Working folders
   are not covered: an agent may edit a project's own instruction files in a working folder the user gave it, and its
   next turn that reads them takes them in.
+- **What an Always rule may keep.** Always keeps one exact rule in the agent's `allow.json`, outside the vault: the exact
+  Bash command the card showed (no wildcard, shell operator, interpreter, task runner or path word in it), one exact file
+  path for a file tool (no glob), or an MCP tool's exact name. A file rule is refused for the session-feed files
+  (`brain/_index/`, `brain/memory/`, and a `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`,
+  `AGENTICOS.md` or `MEMORY.md` at any depth), for the guarded and instruction areas, another agent's folder, a group's
+  or team's, its own thread, and the config homes; a rule that is refused is not kept, and the call is allowed once.
+  The residual is the Bash side: the list of commands that are refused as a rule is a denylist, and it is incomplete,
+  so an exact command that is on none of its lists can still be kept even if it can do more than its card said.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
@@ -460,8 +469,10 @@ this on purpose.
   agent's host with the agent's allowlist and approval cards, never `routines.tools`. Nobody watches a scheduled turn, so
   its card lives `agents.cardTtlMin` (30 minutes) and then expires as a deny, and the routine records failed. Its spend is
   `routine:<slug>` under `routines.perDayUsd`, checked before the routine sends its turn and again when the turn starts,
-  so a routine never spends the agents' daily budget, nor an agent's chat the routines'. The worker writes the routine's
-  result row in the agent's thread once, however the turn ends (a reaped run's `killed`, a stopped one's `stopped`).
+  so a routine never spends the agents' daily budget, nor an agent's chat the routines'. The routine's result row in the agent's
+  thread is written once, however the turn ends, by one of three: the worker when its turn ends, the reaper for a run
+  whose worker died (only when the worker has not written it: a reaped run's `killed`), or `stop` for a queued routine
+  input it drops (`stopped`).
   An agent only proposes a routine (`routine_propose`): a `routine` card in its own chat for a prompt routine that runs
   as that agent and no other, its name, schedule and prompt checked by the routines store first. As with
   `agent_instructions`, an interactive session counts as the Chief of Staff while the persona is on, so it may post one

@@ -230,8 +230,10 @@ function mentions(pop: HTMLElement, box: HTMLTextAreaElement, list: readonly Men
     const o = open;
     const m = o?.matches[i];
     if (!o || !m) return;
-    const caret = box.selectionStart ?? box.value.length;
-    const after = box.value.slice(caret);
+    // The mention is replaced whole, its id characters past the caret too (`@as|si` is `@assistant`, not `@assistant si`).
+    let end = o.start + 1;
+    while (end < box.value.length && MENTION_CHAR.test(box.value[end])) end++;
+    const after = box.value.slice(end);
     const put = after.startsWith(" ") ? `@${m.id}` : `@${m.id} `;
     box.value = `${box.value.slice(0, o.start)}${put}${after}`;
     const to = o.start + put.length + (after.startsWith(" ") ? 1 : 0);

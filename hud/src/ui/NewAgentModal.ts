@@ -20,6 +20,10 @@ export interface NewAgentOptions {
   taken: ReadonlySet<string>;
   /** The ids groups hold: `new` refuses those too (lib/agent-manage.js newAgent). */
   groups?: ReadonlySet<string>;
+  /** The host `aos agent new` takes when none is named (aosConfig defaultAgentHost): the picker starts on it when it is on. */
+  defaultHost?: AgentHost | null;
+  /** Shows a refusal that came back after the dialog was closed (Escape while Creating…): the tab's notice. */
+  notice?(text: string): void;
   /** Runs the argv; true only when the agent was made. */
   onCreate(args: string[], id: string): Promise<boolean>;
   /** Why the last Create was refused, as the tab recorded it. */
@@ -70,7 +74,11 @@ export function newAgentCheck(raw: string, taken: ReadonlySet<string>, hosts: re
 export class NewAgentModal extends Modal {
   constructor(app: App, private o: NewAgentOptions) { super(app); }
 
+  /** Closed (by Create, Cancel or Escape): a refusal after that goes to the tab's notice (createFlow). */
+  private gone = false;
+
   onOpen(): void {
+    this.gone = false;
     const { contentEl, modalEl } = this;
     const hosts = this.o.hosts;
     const ids = { title: dialogId("newagent-title"), id: dialogId("newagent-id"), why: dialogId("newagent-why") };
@@ -94,14 +102,14 @@ export class NewAgentModal extends Modal {
     });
     const idLine = contentEl.createDiv({ cls: "aos-ag-newid", attr: { id: ids.id } });
 
-    // Both hosts on: the agent's file goes to the one picked (the runtime would take its configured default otherwise).
+    // Both hosts on: the agent's file goes to the one picked, which starts on the host `new` would take unasked.
     let host: HTMLSelectElement | null = null;
     if (hosts.length > 1) {
       const hostField = contentEl.createEl("label", { cls: "aos-ag-newfield" });
       hostField.createSpan({ cls: "aos-ag-newlabel", text: "Host" });
       host = hostField.createEl("select", { cls: "dropdown aos-ag-newhost" });
       for (const h of hosts) host.createEl("option", { value: h, text: HOST_LABEL[h] });
-      host.value = hosts[0];
+      host.value = this.o.defaultHost && hosts.includes(this.o.defaultHost) ? this.o.defaultHost : hosts[0];
     }
 
     const why = contentEl.createDiv({ cls: "aos-ag-newwhy", attr: { id: ids.why, "aria-live": "polite" } });
@@ -125,11 +133,13 @@ export class NewAgentModal extends Modal {
       onCreate: (args, id) => this.o.onCreate(args, id),
       failure: () => this.o.failure?.() ?? null,
       close: () => this.close(),
+      gone: () => this.gone,
+      notify: (text) => this.o.notice?.(text),
     });
     host?.addEventListener("change", flow.edited);
     cancel.addEventListener("click", () => this.close());
     name.focus();
   }
 
-  onClose(): void { this.contentEl.empty(); }
+  onClose(): void { this.gone = true; this.contentEl.empty(); }
 }

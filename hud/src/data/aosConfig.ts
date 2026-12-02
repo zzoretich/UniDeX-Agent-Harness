@@ -154,6 +154,13 @@ export function sessionHosts(cfg: AgenticosJson | null): SessionHost[] {
   return (["claude", "codex"] as SessionHost[]).filter((k) => !!h[k] && h[k]!.enabled !== false);
 }
 
+/** The host `aos agent new` picks when the app names none (lib/host.js resolveHost on the vault's config, no AOS_HOST and
+ *  no Claude session in its env): the one host that is on when exactly one is, else Claude Code. */
+export function defaultAgentHost(cfg: AgenticosJson | null): SessionHost {
+  const on = sessionHosts(cfg);
+  return on.length === 1 ? on[0] : "claude";
+}
+
 /**
  * The enabled hosts that are signed in, by the login caches the runtime keeps in provider-state.json (local-first A17:
  * Sessions follows these, whatever the background provider). A login never checked is not signed in.

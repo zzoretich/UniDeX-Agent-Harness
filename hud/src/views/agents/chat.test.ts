@@ -5,8 +5,8 @@ import * as os from "os";
 import * as path from "path";
 import { createHash } from "crypto";
 import {
-  CHAT_WINDOW, PERSONA_ID, ListInput, ListModel, ThreadRow, gatesFor, listModel, parseLive, parseThread, readPersona, readThread, threadIds,
-} from "../../data/agentThreads";
+  CHAT_WINDOW, PERSONA_ID, ListInput, ListModel, ThreadRow, gatesFor, listModel, needsYou, parseLive, parseThread, readPersona, scanOpenCards, tailThread } from "../../data/agentThreads";
+import { readThread, threadIds } from "../../data/fixtures/threads";
 import { readAgents } from "../../data/agents";
 import { readTeams, diskAdapter, expectOf } from "../../data/teams";
 import { agentsBadge } from "../../data/badges";
@@ -597,6 +597,12 @@ test("one tail read per chat write, shared by the rail's badge and the tab; none
   }
   assert.match(src("AgentsTab.ts"), /private onChats = \(\): void => \{\s*if \(!this\.wb\.isTabActive\(TAB\)\) return;/);
   assert.ok(!/touchesThreads/.test(src("AgentsTab.ts")), "the tab's own watcher leaves chat files to the view");
+  // T10: `aos agent list --json` is read only through the one scheduler (data/singleFlight.ts): New group waits on it too.
+  assert.ok(!/(?:await|void)\s+this\.fetchLive\b/.test(src("AgentsTab.ts")), "no direct read of the live list outside the scheduler");
+  assert.match(src("AgentsTab.ts"), /await this\.wantLive\(\{ soon: true \}\)/);
+  // T11: a group link made at mount waits for the first answer.
+  assert.match(src("AgentsTab.ts"), /settleWant\(m, this\.want, /);
+  assert.match(src("AgentsTab.ts"), /this\.want = cancelPending\(this\.want\)/);
 });
 
 test("a long chat loads its last rows only; older reads the next ones; a file rewritten shorter is read again", () => {
@@ -613,8 +619,17 @@ test("a long chat loads its last rows only; older reads the next ones; a file re
     assert.equal(chats.rows("assistant").length, CHAT_WINDOW);
     assert.equal(chats.rows("assistant").at(-1)?.id, "r_49999");
     assert.equal(chats.more("assistant"), true);
-    assert.ok(bytes < fs.statSync(file).size / 10, `read ${bytes} bytes of ${fs.statSync(file).size}`);
+    // The window is read backwards from the end, a tenth of the file at most; the cards outside it (T5) are found by one scan
+    // of the whole thread, once, never again for a row that lands or an older read.
+    const size = fs.statSync(file).size;
+    const read = bytes;
+    bytes = 0;
+    tailThread(counted, file, CHAT_WINDOW, { complete: true });
+    assert.ok(bytes < size / 10, `the window read ${bytes} bytes of ${size}`);
+    assert.ok(read < size + 3 * 64 * 1024, `the first read took ${read} bytes of ${size}: the window and one scan`);
+    bytes = 0;
     chats.older("assistant");
+    assert.ok(bytes < size / 10, `older read ${bytes} bytes: no second scan`);
     assert.equal(chats.rows("assistant").length, CHAT_WINDOW * 2);
     assert.equal(chats.rows("assistant")[0].id, `r_${50_000 - CHAT_WINDOW * 2}`);
     // A handoff's ref further back: reveal reads back until its row is in.
@@ -732,4 +747,83 @@ test("the composer of a Chief of Staff never set up says Set up…, not turn it 
   assert.equal(draw(off.ctx).one("aos-ag-composewhy").text, "The Chief of Staff is not set up yet: Set up… on its card starts it; your other agents still chat");
   const was = await harness(PERSONA_ID, { personaOff: true, personaSetUp: true });
   assert.equal(draw(was.ctx).one("aos-ag-composewhy").text, "The Chief of Staff is off: turn it on to chat with it here; your other agents still chat");
+});
+
+// ── T5: an open card outside the chat's window ──
+
+test("a card outside the 200-row window still waits: counted, listed, drawn under 'Waiting from earlier' and answerable; a decided one is not", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aos-chats-"));
+  try {
+    const file = path.join(dir, "persona/agents/assistant/thread.jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const base = { schema: 1, from: "assistant" };
+    const ts = (i: number) => new Date(Date.parse("2026-11-20T00:00:00.000Z") + i * 1000).toISOString();
+    const lines: string[] = [];
+    // 600 rows of 150 bytes or more with multi-byte text (a block of the backward scan ends mid-character), a card 250 rows
+    // from the end that nothing answers, and one earlier that a decision row answers.
+    for (let i = 0; i < 600; i++) {
+      if (i === 350) lines.push(JSON.stringify({ ...base, id: "r_open", ts: ts(i), kind: "card", card: "c_open00001", type: "approval", title: "wants to use Tool", body: "Tool {\"x\":1}", rule: "Tool", actions: ["allow", "always", "deny"] }));
+      else if (i === 100) lines.push(JSON.stringify({ ...base, id: "r_dec", ts: ts(i), kind: "card", card: "c_dec000001", type: "approval", title: "wants to use Other", body: "Other {}", actions: ["allow", "deny"] }));
+      else if (i === 120) lines.push(JSON.stringify({ ...base, id: "r_decision", ts: ts(i), kind: "decision", from: "user", card: "c_dec000001", choice: "deny", by: "user" }));
+      else lines.push(JSON.stringify({ ...base, id: `r_${i}`, ts: ts(i), kind: "text", text: `row ${i} ${"é".repeat(70)}` }));
+    }
+    fs.writeFileSync(file, `${lines.join("\n")}\n`);
+    const chats = new ChatTails(hostFs, () => dir);
+    chats.read();
+    assert.equal(chats.rows("assistant").length, CHAT_WINDOW);
+    assert.ok(!chats.rows("assistant").some((r) => r.card === "c_open00001"), "the card is outside the window");
+    assert.deepEqual(chats.earlier("assistant").map((r) => r.card), ["c_open00001"], "the decided card is not waiting");
+    // The same source counts it everywhere: the row's card count, the Needs you chip, the rail's badge.
+    const m = listModel({ ...(await input()), threads: chats.all(), now: NOW });
+    const row = findRow(m, "assistant")!;
+    assert.equal(row.cards, 1);
+    assert.equal(row.status, "needs");
+    assert.ok(needsYou(m).some((r) => r.id === "assistant"));
+    assert.equal(agentsBadge([], chats.every(), NOW), 1);
+    // Drawn at the top of the window under its dim label, with the buttons of any card; Allow names the body's hash.
+    const h = await harness("assistant");
+    const main = draw({ ...h.ctx, rows: chats.rows("assistant"), earlier: chats.earlier("assistant") });
+    const items = main.one("aos-ag-log").kids.filter((k) => k.attrs.has("data-item"));
+    assert.equal(items[0].attrs.get("data-item"), "earlier");
+    assert.equal(items[0].text, "Waiting from earlier");
+    assert.equal(items[1].attrs.get("data-item"), "card");
+    const card = items[1].one("aos-ag-card");
+    assert.deepEqual(card.buttons().map((b) => b.text), ["Allow once", "Always allow", "Deny"]);
+    card.button("Allow once").fire("click");
+    await h.calls.next;
+    assert.deepEqual(h.calls.runs[0].args, ["decide", "assistant", "c_open00001", "allow", "--expect", sha256("Tool {\"x\":1}")]);
+    // Nothing to wait for, no label.
+    assert.equal(draw({ ...h.ctx, rows: chats.rows("assistant"), earlier: [] }).find("aos-ag-earlier").length, 0);
+    // Its decision row lands: nothing waits any more.
+    fs.appendFileSync(file, `${JSON.stringify({ ...base, id: "r_d2", ts: ts(700), kind: "decision", from: "user", card: "c_open00001", choice: "allow", by: "user" })}\n`);
+    chats.read(["persona/agents/assistant/thread.jsonl"]);
+    assert.deepEqual(chats.earlier("assistant"), []);
+    assert.equal(agentsBadge([], chats.every(), NOW), 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a card that slides out of the window as rows land keeps waiting; scanOpenCards stops at 50", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aos-chats-"));
+  try {
+    const file = path.join(dir, "persona/agents/assistant/thread.jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const row = (o: Record<string, unknown>) => `${JSON.stringify({ schema: 1, from: "assistant", ts: "2026-11-27T08:00:00.000Z", ...o })}\n`;
+    let text = row({ id: "r_card", kind: "card", card: "c_slide", type: "approval", title: "t", actions: ["allow", "deny"] });
+    for (let i = 0; i < CHAT_WINDOW - 1; i++) text += row({ id: `r_${i}`, kind: "text", text: "x" });
+    fs.writeFileSync(file, text);
+    const chats = new ChatTails(hostFs, () => dir);
+    chats.read();
+    assert.ok(chats.rows("assistant").some((r) => r.card === "c_slide"), "in the window");
+    assert.deepEqual(chats.earlier("assistant"), []);
+    fs.appendFileSync(file, row({ id: "r_next", kind: "text", text: "y" }));
+    chats.read(["persona/agents/assistant/thread.jsonl"]);
+    assert.ok(!chats.rows("assistant").some((r) => r.card === "c_slide"), "slid out");
+    assert.deepEqual(chats.earlier("assistant").map((r) => r.card), ["c_slide"]);
+    // Newest first, at most 50: of 60 open cards the newest 50 are kept, oldest first; a cap card is none.
+    let many = row({ id: "r_cap", kind: "card", card: "c_cap", type: "cap", title: "cap" });
+    for (let i = 0; i < 60; i++) many += row({ id: `r_c${i}`, kind: "card", card: `c_${i}`, type: "approval", title: "t", actions: ["allow", "deny"] });
+    fs.writeFileSync(file, many);
+    const scanned = scanOpenCards(hostFs, file);
+    assert.deepEqual(scanned.map((r) => r.card), Array.from({ length: 50 }, (_, i) => `c_${i + 10}`));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
