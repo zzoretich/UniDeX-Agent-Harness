@@ -1,9 +1,11 @@
-// InteractPane.ts — a team's Channel in the Agent Workspace (agent-workspace D9; agent-teams D12): the team channel with its
-// @mentions, a filter by item, "Talk to <lead>" per enabled host, and a message box to the lead. The box is data entry,
-// which the settings rule allows; its text posts to the channel as the user, addressed @<lead>, through `aos team post`.
+// InteractPane.ts — a team's Channel, drawn in its lead's side panel in the Agents tab (agents-chat D16; agent-workspace D9;
+// agent-teams D12): the team channel with its @mentions, a filter by item, and a message box to the lead. The box is data
+// entry, which the settings rule allows; its text posts to the channel as the user, addressed @<lead>, through `aos team
+// post --no-lead-row`: the lead's chat is right beside it, so the post is not also a row there (D22's channel row would
+// show it twice, Task 13). Talking to the lead is its chat and Open in Code, so the pane has no ❯_ of its own.
 import { channelView, CHANNEL_WINDOW } from "../../data/teams";
 import { postArgs } from "../../data/teamWriter";
-import { TeamsCtx, postRow, errorLine, hostButtons, talkCommand, HOST_LABEL } from "./ui";
+import { TeamsCtx, postRow, errorLine } from "./ui";
 
 /** The most items the filter row offers: the ones posted about most recently. */
 const FILTER_ITEMS = 8;
@@ -12,11 +14,6 @@ export function renderInteract(host: HTMLElement, ctx: TeamsCtx): void {
   const t = ctx.team;
   const lead = t.members.find((m) => m.id === t.lead);
   const leadName = lead?.name ?? t.lead;
-
-  const bar = host.createDiv({ cls: "aos-at-interactbar" });
-  hostButtons(bar, ctx, `Talk to ${leadName}`, (h) => talkCommand(ctx, lead?.agent ?? null, h),
-    (h, cmd) => `Start a ${HOST_LABEL[h]} session as ${leadName}: ${cmd}`,
-    ctx.hosts.length ? `${leadName}'s agent (${lead?.agent ?? "none"}) is not in the agents list: sync now, at the top of Agent Workspace, refreshes it` : "Enable Claude Code or Codex to talk to the lead");
 
   const recent: string[] = [];
   for (const p of [...t.channel].reverse()) if (p.item && !recent.includes(p.item)) recent.push(p.item);
@@ -53,12 +50,12 @@ export function renderInteract(host: HTMLElement, ctx: TeamsCtx): void {
   send.disabled = busy || !draft.trim();
   box.addEventListener("input", () => { ctx.ui.drafts.set(t.id, box.value); send.disabled = busy || !box.value.trim(); });
   const submit = () => {
-    const args = postArgs(t.id, t.lead, ctx.ui.drafts.get(t.id) ?? "");
+    const args = postArgs(t.id, t.lead, ctx.ui.drafts.get(t.id) ?? "", { leadRow: false });
     if (!args || busy) return;
     void ctx.act(key, args).then((ok) => { if (ok) { ctx.ui.drafts.delete(t.id); ctx.render(); } });
   };
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
   form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
-  host.createDiv({ cls: "aos-dim aos-at-hint", text: `Posts as you. ${leadName} reads the channel on its next step; Talk to ${leadName} starts one now.` });
+  host.createDiv({ cls: "aos-dim aos-at-hint", text: `Posts as you, to the team's channel, not into this chat. ${leadName} reads the channel on its next step.` });
   errorLine(host, ctx.error(key));
 }

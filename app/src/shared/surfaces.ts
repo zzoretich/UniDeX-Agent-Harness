@@ -382,7 +382,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "sharing",
     label: "Skills & Agents",
-    source: "views/SkillsTab.ts, views/AgentWorkspaceTab.ts with views/workspace/AgentPane.ts (share, unshare)",
+    source: "views/SkillsTab.ts, views/agents/Panel.ts (share, unshare)",
     writes: [],
     spawns: [{ script: "cli/aos.js", args: argv(/skills|agents/, /include|exclude/, ID) }],
     verified: true,
@@ -468,7 +468,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "teams",
     label: "Agent Teams",
-    source: "data/teamWriter.ts (views/AgentWorkspaceTab.ts, views/teams/BoardPane.ts, InteractPane.ts, views/workspace/TeamPane.ts, SettingsPane.ts, AgentPane.ts)",
+    source: "data/teamWriter.ts (views/AgentsTab.ts, views/agents/Panel.ts, views/teams/BoardPane.ts, InteractPane.ts)",
     writes: [],
     spawns: [
       { script: "team.js", args: /^init$/ },
@@ -481,13 +481,15 @@ export const SURFACES: readonly Surface[] = [
       { script: "team.js", args: argv("set", ID, ID, /provider|model|effort/, WORD) },
       { script: "team.js", args: argv("member", /add|remove/, ID, ID) },
       { script: "team.js", args: argv("post", ID, "--from", "user", "--kind", "note", TEXT) },
+      // From the lead's own side panel (the Agents tab, agents-chat Task 13): the post adds no row to that lead's chat.
+      { script: "team.js", args: argv("post", ID, "--from", "user", "--kind", "note", "--no-lead-row", TEXT) },
     ],
     verified: true,
   },
   {
     id: "team-create",
     label: "New agent teams",
-    source: "ui/NewTeamModal.ts (views/AgentWorkspaceTab.ts): + New team, spec 2026-11-12-agent-workspace D14",
+    source: "ui/NewTeamModal.ts (views/AgentsTab.ts): + New team, spec 2026-11-12-agent-workspace D14",
     writes: [],
     spawns: [
       { script: "team.js", args: argv("new", TEAM_ID, "--name", NAME, "--lead", ID) },
@@ -500,7 +502,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "agent-chat",
     label: "Agents chat",
-    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop and Open in Code (spec 2026-11-29-agents-chat §4.7, §4.8)",
+    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on (spec 2026-11-29-agents-chat §4.7, §4.8)",
     // The runtime writes, never the page: agent.js appends rows to persona/agents/<id>/thread.jsonl and keeps each agent's
     // control files (state, lock, workdirs, cards, allow list) in <config home>/agenticos-agents/<id>/, outside the vault;
     // `new` writes one agent file in a host's agents folder and a seat in the Chief of Staff's TEAM.md; an approved
@@ -515,6 +517,8 @@ export const SURFACES: readonly Surface[] = [
       { script: "agent.js", args: argv("decide", AGENT, CARD, "always", "--rule", RULE) },
       // An instructions card's Allow names the SHA-256 of the text the page rendered: the runtime refuses it unless that is
       // the text the request holds, since an agent can rewrite the row the page shows.
+      // The page waits up to agentWriter DECIDE_TIMEOUT_MS (10 min) for any decide: a routine card's Create runs aos routines
+      // sync inside it (launchctl or crontab, no limit of their own), and main sets no limit on a spawn.
       { script: "agent.js", args: argv("decide", AGENT, CARD, "allow", "--expect", HEX64) },
       { script: "agent.js", args: argv("set", AGENT, "--workdirs", REL_LIST) },
       { script: "agent.js", args: argv("stop", AGENT) },
@@ -525,9 +529,13 @@ export const SURFACES: readonly Surface[] = [
       })),
       // Open in Code (D29), in a Code terminal: the agent's session there; its turns come into the chat when it closes.
       { script: "agent.js", args: argv("attach", AGENT) },
+      // The Chief of Staff off (D19, §4.8): the hero's Turn on, which removes persona/DISABLED. Its Set up… types `aos
+      // persona` into a Code terminal, which spawns nothing through the page.
+      { script: "cli/aos.js", args: /^persona on$/ },
     ],
     // Off until its live check on each host (spec §4.7): a Claude Code agent and a Codex agent each answer a message, have
-    // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns.
+    // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns; the
+    // Chief of Staff turned off and back on from the hero.
     verified: false,
   },
   {

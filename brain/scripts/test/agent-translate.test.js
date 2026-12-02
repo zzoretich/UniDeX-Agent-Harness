@@ -71,10 +71,11 @@ test('tomlString: round-trips quotes, backslashes, triple quotes and control cha
   assert.equal(A.tomlString('a\r\nb'), '"a\\nb"');
 });
 
-test('readClaude: name, description, tools inline or as a list, model, keys; no frontmatter is refused', () => {
+test('readClaude: name, description, tools inline or as a list, model, color, keys; no frontmatter is refused', () => {
   const a = A.readClaude(claudeMd('name: reviewer\ndescription: Reviews diffs\ntools: Read, Grep, "Glob"\nmodel: sonnet\ncolor: cyan\n# hooks:\n#   x: y'));
   assert.equal(a.ok, true);
-  assert.deepEqual([a.name, a.description, a.model], ['reviewer', 'Reviews diffs', 'sonnet']);
+  assert.deepEqual([a.name, a.description, a.model, a.color], ['reviewer', 'Reviews diffs', 'sonnet', 'cyan']);
+  assert.equal(A.readClaude(claudeMd('name: x\ndescription: y')).color, null);
   assert.deepEqual(a.tools, ['Read', 'Grep', 'Glob']);
   assert.deepEqual(a.keys, ['name', 'description', 'tools', 'model', 'color']);
   assert.deepEqual(A.readClaude(claudeMd('name: x\ndescription: y\ntools:\n  - Read\n  - Bash(git:*)')).tools, ['Read', 'Bash(git:*)']);

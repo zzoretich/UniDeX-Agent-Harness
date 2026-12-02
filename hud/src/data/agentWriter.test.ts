@@ -1,0 +1,135 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { createRequire } from "module";
+import {
+  AGENT_CLI, LIST_ARGS, RESERVED_IDS, BUILT_IN_NAMES, agentRunner, sendArgs, decideArgs, setWorkdirsArgs, stopArgs, newAgentArgs, attachArgs,
+  attachCommand, agentIdFrom,
+} from "./agentWriter";
+import { parseLive } from "./agentThreads";
+
+// What the Agents tab runs (spec 2026-11-29-agents-chat §4.7): `aos agent` through the agent-chat surface, which admits
+// each verb in one form and order (app/src/shared/surfaces.ts; its own test checks these builders against the rules).
+const REPO = path.resolve(__dirname, "../../..");
+const req = createRequire(__filename);
+const AR = req(path.join(REPO, "brain/scripts/lib/agent-run.js"));
+const AX = req(path.join(REPO, "brain/scripts/lib/agent-translate.js"));
+const ST = req(path.join(REPO, "brain/scripts/lib/skill-translate.js"));
+const FIXTURE = path.resolve(__dirname, "fixtures/agents-vault");
+const LF = String.fromCharCode(10);
+const HEX = "0f".repeat(32);
+
+test("argv builders deep-equal the surface's shapes (agent-chat, Task 7)", () => {
+  assert.equal(AGENT_CLI, "brain/scripts/agent.js");
+  assert.deepEqual(LIST_ARGS, ["list", "--json"]);
+  assert.deepEqual(sendArgs("assistant", `Two lines:${LF}- one${LF}- two`), ["send", "assistant", "--", `Two lines:${LF}- one${LF}- two`]);
+  assert.deepEqual(sendArgs("persona", "--not a flag"), ["send", "persona", "--", "--not a flag"]);
+  assert.deepEqual(sendArgs("assistant", "x".repeat(8000)), ["send", "assistant", "--", "x".repeat(8000)]);
+  assert.deepEqual(sendArgs("assistant", `  hello${LF}  `), ["send", "assistant", "--", "hello"], "the box's surrounding white space is not the message");
+  assert.deepEqual(decideArgs("assistant", "c_abc123", "allow"), ["decide", "assistant", "c_abc123", "allow"]);
+  assert.deepEqual(decideArgs("persona", "c_mi3k0a1b2c3d", "deny"), ["decide", "persona", "c_mi3k0a1b2c3d", "deny"]);
+  assert.deepEqual(decideArgs("assistant", "c_abc123", "always", { rule: "Bash(git status --short)" }), ["decide", "assistant", "c_abc123", "always", "--rule", "Bash(git status --short)"]);
+  assert.deepEqual(decideArgs("assistant", "c_abc123", "always", { rule: "mcp__mail__search" }), ["decide", "assistant", "c_abc123", "always", "--rule", "mcp__mail__search"]);
+  // an instructions or routine card's Allow names the SHA-256 of the text the card rendered
+  assert.deepEqual(decideArgs("assistant", "c_abc123", "allow", { expect: HEX }), ["decide", "assistant", "c_abc123", "allow", "--expect", HEX]);
+  assert.deepEqual(setWorkdirsArgs("assistant", ["persona/assistant"]), ["set", "assistant", "--workdirs", "persona/assistant"]);
+  assert.deepEqual(setWorkdirsArgs("assistant", ["notes/reading list", "persona/assistant/drafts"]), ["set", "assistant", "--workdirs", "notes/reading list,persona/assistant/drafts"]);
+  assert.deepEqual(setWorkdirsArgs("assistant", []), ["set", "assistant", "--workdirs", ""]);
+  assert.deepEqual(setWorkdirsArgs("assistant", [" notes ", "", "notes", "drafts/", "\u00A0inbox\t"]), ["set", "assistant", "--workdirs", "notes,drafts,inbox"], "trimmed as the runtime trims, each once, no trailing slash");
+  assert.deepEqual(stopArgs("assistant"), ["stop", "assistant"]);
+  assert.deepEqual(newAgentArgs("penny", "Penny", "codex"), ["new", "penny", "--name", "Penny", "--host", "codex"]);
+  assert.deepEqual(newAgentArgs("penny", "Penny Lane"), ["new", "penny", "--name", "Penny Lane"]);
+  assert.deepEqual(newAgentArgs("penny", "  Penny  ", null), ["new", "penny", "--name", "Penny"]);
+  assert.deepEqual(attachArgs("assistant"), ["attach", "assistant"]);
+});
+
+test("argv builders never build what the surface refuses: they throw instead", () => {
+  const no: [string, () => unknown][] = [
+    // send: one message of 1 to 8000 characters, for an agent id
+    ["empty", () => sendArgs("assistant", "")], ["blank", () => sendArgs("assistant", ` ${LF}\t`)], ["8001", () => sendArgs("assistant", "x".repeat(8001))],
+    ["dash id", () => sendArgs("-x", "hi")], ["path id", () => sendArgs("../x", "hi")], ["empty id", () => sendArgs("", "hi")],
+    // decide: a card id, allow or deny, always only with its rule, --expect only with allow
+    ["maybe", () => decideArgs("assistant", "c_abc123", "maybe" as never)], ["always, no rule", () => decideArgs("assistant", "c_abc123", "always")],
+    ["allow with a rule", () => decideArgs("assistant", "c_abc123", "allow", { rule: "Read" })],
+    ["a rule on two lines", () => decideArgs("assistant", "c_abc123", "always", { rule: `Bash(ls${LF}rm -rf x)` })],
+    ["a dash rule", () => decideArgs("assistant", "c_abc123", "always", { rule: "-x" })],
+    ["path card", () => decideArgs("assistant", "../../x", "allow")], ["upper card", () => decideArgs("assistant", "c_ABC123", "allow")],
+    ["short card", () => decideArgs("assistant", "c_abc", "allow")], ["long card", () => decideArgs("assistant", `c_${"a".repeat(33)}`, "allow")],
+    ["upper hex", () => decideArgs("assistant", "c_abc123", "allow", { expect: "0F".repeat(32) })], ["63 hex", () => decideArgs("assistant", "c_abc123", "allow", { expect: "0".repeat(63) })],
+    ["deny with expect", () => decideArgs("assistant", "c_abc123", "deny", { expect: HEX })],
+    ["always with expect", () => decideArgs("assistant", "c_abc123", "always", { rule: "Read", expect: HEX })],
+    // set: vault-relative folders, no . or .. segment, none led by / ~ or -, no comma or line break in a name
+    ["..", () => setWorkdirsArgs("assistant", ["../x"])], ["inner ..", () => setWorkdirsArgs("assistant", ["notes/../../x"])], ["bare ..", () => setWorkdirsArgs("assistant", [".."])],
+    ["absolute", () => setWorkdirsArgs("assistant", ["/abs/x"])], ["home", () => setWorkdirsArgs("assistant", ["~/x"])], ["dot", () => setWorkdirsArgs("assistant", ["./notes"])],
+    ["dash", () => setWorkdirsArgs("assistant", ["-notes"])], ["comma", () => setWorkdirsArgs("assistant", ["a,b"])], ["line break", () => setWorkdirsArgs("assistant", [`notes${LF}x`])],
+    ["only a slash", () => setWorkdirsArgs("assistant", ["/"])],
+    // new: an id new accepts, a name on one line, the host one of the two
+    ["name on two lines", () => newAgentArgs("penny", `Pen${LF}ny`)], ["dash name", () => newAgentArgs("penny", "-dash")], ["no name", () => newAgentArgs("penny", "  ")],
+    ["61 chars", () => newAgentArgs("penny", "x".repeat(61))], ["cursor", () => newAgentArgs("penny", "Penny", "cursor" as never)],
+    ["dash id", () => newAgentArgs("-penny", "Penny")], ["upper id", () => newAgentArgs("Penny", "Penny")], ["reserved", () => newAgentArgs("persona", "Chief")],
+    ["runtime folder", () => newAgentArgs("teams", "Teams")], ["built-in", () => newAgentArgs("explore", "Explore")],
+    // the rest
+    ["stop", () => stopArgs("../x")], ["attach", () => attachArgs("-x")],
+  ];
+  for (const [why, f] of no) assert.throws(f, Error, why);
+});
+
+test("agentIdFrom: a name gives an id new accepts, never a reserved, built-in or empty one (the runtime's rules)", () => {
+  assert.equal(agentIdFrom("Penny"), "penny");
+  assert.equal(agentIdFrom("Penny Lane"), "penny-lane");
+  assert.equal(agentIdFrom("  --My_Agent!! "), "my-agent");
+  assert.equal(agentIdFrom("Ünïcode Ünit"), "unicode-unit");
+  assert.equal(agentIdFrom("Research 2"), "research-2");
+  assert.equal(agentIdFrom("IDENTITY.md"), "identity-md");
+  for (const n of ["", "   ", "日本", "!!!", "Persona", "Teams", "agents", "Groups", "Duties", "skills", "Routines", "Plan", "Explorer", "general purpose", "Default"]) {
+    assert.equal(agentIdFrom(n), null, n);
+  }
+  assert.ok((agentIdFrom("a".repeat(100)) ?? "").length <= 64);
+  // the runtime's lists, and its id rule, hold for every id it gives
+  assert.deepEqual([...RESERVED_IDS].sort(), [...AR.RESERVED_IDS].sort());
+  assert.deepEqual([...BUILT_IN_NAMES].sort(), [...AX.RESERVED.claude, ...AX.RESERVED.codex].sort());
+  for (const n of ["Penny", "Penny Lane", "My_Agent", "a.b.c", "x-", "-x", "Ünïcode", "Research 2", "a".repeat(100), "IDENTITY.md", "playbook md"]) {
+    const id = agentIdFrom(n);
+    assert.ok(id, n);
+    assert.equal(ST.codexName(id), id, `${n}: lowercase letters, digits and hyphens`);
+    assert.doesNotThrow(() => AR.checkId(id), n);
+    assert.equal(AR.RESERVED_IDS.includes(id), false, n);
+    assert.doesNotThrow(() => newAgentArgs(id, "Agent"), n);
+  }
+});
+
+test("attachCommand: agent.js attach in the vault this tab shows, never the terminal's own aos config", () => {
+  assert.equal(attachCommand("assistant", "/v/two", "/opt/node"), "AOS_VAULT='/v/two' '/opt/node' '/v/two/brain/scripts/agent.js' 'attach' 'assistant'");
+  assert.equal(attachCommand("persona", "/v/it's", "/opt/node"), "AOS_VAULT='/v/it'\\''s' '/opt/node' '/v/it'\\''s/brain/scripts/agent.js' 'attach' 'persona'");
+  assert.throws(() => attachCommand("-x", "/v", "/opt/node"));
+});
+
+test("the runner drives the real agent.js: list --json reads into the list's live state", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "aos-agent-writer-"));
+  const vault = path.join(base, "vault");
+  fs.cpSync(FIXTURE, vault, { recursive: true });
+  const configDir = path.join(base, "config");
+  // a queued input behind no lock: the control folder outside the vault (agent-threads.js approvalDir)
+  const ctl = path.join(configDir, "agenticos-agents", "assistant");
+  fs.mkdirSync(ctl, { recursive: true });
+  fs.writeFileSync(path.join(ctl, "state.json"), JSON.stringify({ schema: 1, sessions: { direct: { host: "claude", id: "s_a1" } }, queue: [{ kind: "user", from: "user", row: "r_a9" }], held: null }));
+  fs.writeFileSync(path.join(ctl, "agent.json"), JSON.stringify({ schema: 1, workdirs: ["notes"] }));
+  // Its last 7 days of turns come from runs.jsonl, beside agent.json (Task 13 F3): one end row today, one long ago.
+  fs.writeFileSync(path.join(ctl, "runs.jsonl"), [
+    JSON.stringify({ schema: 1, ts: new Date().toISOString(), run: "run_1", agent: "assistant", host: "claude", usd: 0.3, status: "ok" }),
+    JSON.stringify({ schema: 1, ts: "2020-01-01T00:00:00.000Z", run: "run_0", agent: "assistant", host: "claude", usd: 5, status: "ok" }),
+  ].join("\n") + "\n");
+  const runner = agentRunner({ node: process.execPath, vault, configDir, cli: path.join(REPO, AGENT_CLI), env: { CLAUDE_CONFIG_DIR: path.join(base, "claude"), CODEX_HOME: path.join(base, "codex") } });
+  const r = await runner.json<unknown>(LIST_ARGS);
+  assert.equal(r.code, 0, r.stderr);
+  const live = parseLive(r.json);
+  assert.deepEqual([...live.keys()], ["assistant", "dev-lead", "gone", "persona", "researcher"]);
+  assert.deepEqual(live.get("assistant"), {
+    id: "assistant", running: false, run: null, held: false, queued: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
+    weekUsd: 0.3, weekRuns: 1,
+  });
+  assert.deepEqual(live.get("dev-lead")?.last, { id: "r_d1", kind: "team", ts: "2026-11-27T14:30:00.000Z" });
+  assert.equal(live.get("gone")?.sessionHost, null);
+});

@@ -1,0 +1,4 @@
+{"schema":1,"id":"r_g1","ts":"2026-11-20T09:00:00.000Z","kind":"user","from":"user","text":"Sort the reading list"}
+{"schema":1,"id":"r_g2","ts":"2026-11-20T09:00:01.000Z","kind":"run","from":"gone","phase":"start","run":"run_g1","host":"claude","model":"claude-sonnet-5","session":"s_g1","input":"r_g1"}
+{"schema":1,"id":"r_g3","ts":"2026-11-20T09:00:40.000Z","kind":"text","from":"gone","text":"Sorted: twelve to read, four to drop."}
+{"schema":1,"id":"r_g4","ts":"2026-11-20T09:00:41.000Z","kind":"run","from":"gone","phase":"end","run":"run_g1","host":"claude","model":"claude-sonnet-5","session":"s_g1","usd":0.01,"status":"ok","error":null,"ms":40000}

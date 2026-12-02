@@ -537,3 +537,31 @@ test('a channel post appends a team row to its lead\'s thread, no turn; never th
   assert.equal(viaCli.code, 0);
   assert.match(viaCli.err, /seat-lead's chat did not get the post's row/);
 });
+
+// Task 13 ruling 2: a post the user makes from the lead's own side panel names --no-lead-row (toLead: false), so it lands in
+// the channel and never also as a row in that lead's chat beside it; without the flag the row is written as before.
+test('aos team post --no-lead-row posts to the channel and adds no row to the lead\'s chat; the usage names the flag', async () => {
+  const AT = require('../lib/agent-threads.js');
+  const w = world();
+  put(w, base());
+  const leadRows = () => AT.readRows(AT.threadDir(w.vault, 'seat-lead')).rows;
+  const post = async (...args) => {
+    const out = [];
+    const err = [];
+    const code = await main(['post', 'dev', ...args], { stdout: (s) => out.push(s), stderr: (s) => err.push(s), vault: w.vault, cfg: w.cfg, env: w.env });
+    return { code, out: out.join(''), err: err.join('') };
+  };
+  const quiet = await post('--from', 'user', '--kind', 'note', '--no-lead-row', '@lead keep site-02 under $40');
+  assert.equal(quiet.code, 0, quiet.err);
+  assert.match(quiet.out, /posted note as user/);
+  assert.equal(T.tail(w.t()).pop().text, '@lead keep site-02 under $40');
+  assert.deepEqual(leadRows(), [], 'no row in the lead\'s chat');
+  // The same post without the flag is a row there, as every channel post is (D22).
+  assert.equal((await post('--from', 'user', '--kind', 'note', '@lead and the copy')).code, 0);
+  assert.deepEqual(leadRows().map((r) => [r.kind, r.text]), [['team', 'user: @lead and the copy']]);
+  // The flag takes no value: what follows it is the post's text.
+  assert.equal((await post('--from', 'planner', '--no-lead-row', 'quiet', 'one')).code, 0);
+  assert.equal(T.tail(w.t()).pop().text, 'quiet one');
+  assert.equal(leadRows().length, 1);
+  assert.match(require('../team.js').USAGE, /aos team post <team> --from <id> \[--item <id>\] \[--kind <kind>\] \[--no-lead-row\] <text\.\.\.>/);
+});

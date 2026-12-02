@@ -21,7 +21,7 @@ const STALE_MS = 15e3;
 const SPEND_SHOW_RATIO = 0.5;       // D6: a family appears once it has spent half its daily cap
 const MAX_UNREAD_READS = 200;       // the Workbench badge's bound on unread files read for their level
 const LEDGER_CHUNK = 256 * 1024;
-const FAMILY_OF = [                // cli/aos.js's feature families; every other row is a background hook call
+const FAMILY_OF = [                // cli/aos.js's feature families (and Pulse's, hud/src/views/pulse/model.ts FAMILIES); every other row is a background hook call
   [/^duty:/, 'duties'], [/^reason:/, 'reasoner'], [/^routine:/, 'routines'], [/^graph:/, 'graph'],
   [/^cross-review:/, 'crossReview'], [/^agent:/, 'agents'], [/^team:/, 'teams'], [/^session:/, 'sessions'],
 ];
@@ -268,6 +268,6 @@ function refresh(vault, opts = {}) {
 }
 
 module.exports = {
-  SCHEMA, STALE_MS, SPEND_SHOW_RATIO, modelPath, pidAlive, readTeams, openFlags, countFlags, familyOf, spendToday, capsOf, spendOf,
+  SCHEMA, STALE_MS, SPEND_SHOW_RATIO, FAMILY_OF, modelPath, pidAlive, readTeams, openFlags, countFlags, familyOf, spendToday, capsOf, spendOf,
   gatesOf, runsOf, alertsOf, healthOf, ledgerToday, normalize, build, read, write, isStale, refresh,
 };

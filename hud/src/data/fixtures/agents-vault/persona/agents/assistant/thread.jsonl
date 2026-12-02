@@ -1,0 +1,4 @@
+{"schema":1,"id":"r_a1","ts":"2026-11-27T07:59:00.000Z","kind":"user","from":"user","text":"Archive last week's newsletters"}
+{"schema":1,"id":"r_a2","ts":"2026-11-27T07:59:01.000Z","kind":"run","from":"assistant","phase":"start","run":"run_a1","host":"claude","model":"claude-sonnet-5","session":"s_a1","input":"r_a1"}
+{"schema":1,"id":"r_a3","ts":"2026-11-27T07:59:30.000Z","kind":"step","from":"assistant","tool":"mcp__mail__search","toolKind":"mcp","summary":"newsletters from the last week","filePath":null}
+{"schema":1,"id":"c_mi3k0a1b2c","ts":"2026-11-27T08:00:00.000Z","kind":"card","from":"assistant","type":"approval","card":"c_mi3k0a1b2c","run":"run_a1","title":"assistant wants to use mcp__mail__archive","body":"mcp__mail__archive {\"ids\":[12,13]}","detail":"Archive the two newsletters","tool":"mcp__mail__archive","rule":"mcp__mail__archive","actions":["allow","always","deny"],"expiresAt":"2026-11-28T08:00:00.000Z"}

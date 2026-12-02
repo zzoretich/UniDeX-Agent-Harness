@@ -53,6 +53,18 @@ test("remove-sessions D13: the next release's entry says Sessions is gone and sh
   assert.deepEqual(WHATS_NEW.releases.find((r) => r.version === "2.0.0")!.entries.find((e) => e.id === "sessions-history")!.steps, ["code.history"]);
 });
 
+test("agents-chat: 2.11.0's entry says Agent Workspace is now Agents and shows the agents chapter; no ref names an agent-workspace step", () => {
+  const all = WHATS_NEW.releases.flatMap((r) => r.entries.flatMap((e) => e.steps));
+  assert.ok(!all.some((ref) => ref === "agent-workspace" || ref.startsWith("agent-workspace.")), all.join(" "));
+  const release = WHATS_NEW.releases.find((r) => r.version === "2.11.0");
+  assert.ok(release);
+  assert.deepEqual(release.entries.map((e) => e.id), ["agents-chat"]);
+  assert.deepEqual(release.entries[0].steps, ["agents.list", "agents.hero", "agents.chat", "agents.cards", "agents.panel", "agents.new"]);
+  assert.match(release.entries[0].body, /Agent Workspace is now Agents/);
+  // 2.8.0's note (Agent Workspace) keeps a Show me: the list and the panel that took its place.
+  assert.deepEqual(WHATS_NEW.releases.find((r) => r.version === "2.8.0")!.entries.find((e) => e.id === "agent-workspace")!.steps, ["agents.list", "agents.panel"]);
+});
+
 test("the launch card: an install from before the tour always gets it, with the full tour; later, only what is new (C10)", () => {
   const shipped = WHATS_NEW.releases;
   const first = launchWhatsNew(shipped, null, "2.0.0");

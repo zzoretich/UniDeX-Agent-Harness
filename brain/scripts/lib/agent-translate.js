@@ -231,17 +231,19 @@ function tomlString(s, { multiline = false } = {}) {
 
 // ── reading each host's agent ────────────────────────────────────────────────
 
-/** The top-level keys of a YAML frontmatter block, `tools` as a list and `model` as text. Comments are skipped. */
+/** The top-level keys of a YAML frontmatter block, `tools` as a list, `model` and `color` as text. Comments are skipped. */
 function frontKeys(raw) {
   const lines = String(raw || '').split(/\r?\n/);
   const keys = [];
   let tools = null;
   let model = null;
+  let color = null;
   for (let j = 0; j < lines.length; j++) {
     const kv = lines[j].match(/^([A-Za-z_][\w-]*)[ \t]*:[ \t]*(.*)$/);
     if (!kv) continue;
     keys.push(kv[1]);
     if (kv[1] === 'model') model = kv[2].trim().replace(/^["']|["']$/g, '') || null;
+    if (kv[1] === 'color') color = kv[2].trim().replace(/^["']|["']$/g, '') || null;
     if (kv[1] !== 'tools') continue;
     const inline = kv[2].trim();
     const items = [];
@@ -249,14 +251,14 @@ function frontKeys(raw) {
     else for (let k = j + 1; k < lines.length && /^[ \t]+-/.test(lines[k]); k++) items.push(lines[k].replace(/^[ \t]+-[ \t]*/, ''));
     tools = items.map((t) => t.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
   }
-  return { keys, tools, model };
+  return { keys, tools, model, color };
 }
 
 function readClaude(text) {
   const p = ST.parse(text);
   if (!p.has) return { ok: false, reason: 'no YAML frontmatter (an agent needs a name and a description)' };
-  const { keys, tools, model } = frontKeys(p.raw);
-  return { ok: true, name: p.fm.name || '', description: p.fm.description || '', tools, model, keys, body: p.body };
+  const { keys, tools, model, color } = frontKeys(p.raw);
+  return { ok: true, name: p.fm.name || '', description: p.fm.description || '', tools, model, color, keys, body: p.body };
 }
 
 function readCodex(text) {
@@ -264,7 +266,7 @@ function readCodex(text) {
   try { t = parseToml(text); } catch (e) { return { ok: false, reason: `not valid TOML (${e.message})` }; }
   const str = (k) => (typeof t.top[k] === 'string' ? t.top[k] : '');
   const keys = [...new Set([...Object.keys(t.top), ...t.dotted, ...t.tables].map((k) => k.split('.')[0]))];
-  return { ok: true, name: str('name'), description: str('description'), instructions: str('developer_instructions'), sandbox: str('sandbox_mode'), model: str('model'), keys };
+  return { ok: true, name: str('name'), description: str('description'), instructions: str('developer_instructions'), sandbox: str('sandbox_mode'), model: str('model'), color: str('color'), keys };
 }
 
 /** A Claude Code tool list that cannot write: no Write, Edit, MultiEdit, NotebookEdit or Bash (Bash can write). */

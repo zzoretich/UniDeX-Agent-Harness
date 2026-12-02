@@ -13,16 +13,19 @@ import { ProposalsTab } from "./ProposalsTab";
 import { TodoTab } from "./TodoTab";
 import { SettingsTab } from "./SettingsTab";
 import { NotificationsTab } from "./NotificationsTab";
-import { AgentWorkspaceTab } from "./AgentWorkspaceTab";
+import { AgentsTab } from "./AgentsTab";
 import { PROPOSALS_DIR } from "../data/proposals";
 import { gatherPulseInputs, pulseFacts } from "../data/pulseFacts";
 import { touchesPulse } from "./pulse/meta";
 import { NOTIFICATIONS_DIR, STATE_PATH, notificationId, parseNotification, parseState, unreadBadge, Level } from "../data/notifications";
-import { badgeText, needsYouBadge, proposalBadge, todoBadge, touchesBadges } from "../data/badges";
+import { agentsBadge, badgeText, needsYouBadge, proposalBadge, todoBadge, touchesBadges } from "../data/badges";
 import { statusInput } from "../data/termGroups";
 import { listen } from "../data/listen";
 import { TODO_PATH, localDay } from "../data/todos";
-import { readTeams, diskAdapter, gateBadge } from "../data/teams";
+import { readTeams, diskAdapter, type Team } from "../data/teams";
+import { touchesThreads } from "../data/agentThreads";
+import { ChatTails } from "../data/agentChats";
+import { fs as hostFs } from "../host";
 import { TRAIL_PATH } from "../data/promoteTrail";
 import { pendingReview, readTrailRows, touchesBrain, trailSince, type BrainMode, type ReviewQueue } from "../data/brainModel";
 import { readAgenticosJson, sessionHosts } from "../data/aosConfig";
@@ -50,10 +53,10 @@ const RAIL_SECTIONS: RailTab[][] = [
     { id: "notifications", icon: "bell", label: "Notifications" },
     { id: "pulse", icon: "activity", label: "Pulse" },
     { id: "term", icon: "terminal", label: "Code" },
-    // One tab for agents and their teams (spec 2026-11-12-agent-workspace D2, D3): Agents' icon, right after Code (where
-    // Sessions was, remove-sessions D1), with the gate badge; the id stays "agent-teams" and "agents" is an alias
-    // (TAB_ALIASES).
-    { id: "agent-teams", icon: "bot", label: "Agent Workspace" },
+    // Agents, a chat panel for your agents with the Chief of Staff on top (spec 2026-11-29-agents-chat D2): the bot icon,
+    // right after Code (where Sessions was, remove-sessions D1), its badge gates plus open cards (D17); the id stays
+    // "agent-teams" and "agents" is an alias (TAB_ALIASES).
+    { id: "agent-teams", icon: "bot", label: "Agents" },
   ],
   [
     { id: "todo", icon: "square-check", label: "To-Do" },
@@ -77,8 +80,8 @@ const SETTINGS_TAB: RailTab = { id: "settings", icon: "settings", label: "Settin
 
 /** The Line UDX mark (UniDeX D10): one stroke weight with round ends, drawn in the text colour. */
 const MARK_PATH = "M6 6V26a14 14 0 0 0 28 0V6 M48 6V40H60a17 17 0 0 0 0-34H48Z M92 6L124 40 M124 6L92 40";
-/** A retired tab id and the tab that now shows its content (agent-workspace D3): links from older runtimes'
- *  statuslines, Settings' agents.exclude button (editIn "agents") and the palette's Agents command keep landing.
+/** A retired tab id and the tab that now shows its content (agent-workspace D3, agents-chat D2): links from older
+ *  runtimes' statuslines, Settings' agents.exclude button (editIn "agents") and the palette's Agents command land on Agents.
  *  Sessions' "chat" lands on Code (remove-sessions D4): `pane: "history"` opens Code ▸ History, a thread is ignored.
  *  Resolved first in setTab and open. */
 export const TAB_ALIASES: Record<string, string> = { agents: "agent-teams", chat: "term" };
@@ -96,16 +99,18 @@ export interface WorkbenchTarget {
   /** A workspace name: Spaces selects it; Code scopes its list to it. */
   workspace?: string | null;
   /** Spaces: the pane to show for the workspace (statusline.ts SPACES_PANES); Code: "history" shows Code ▸ History
-   *  (remove-sessions D3; the tour routes there); Agent Workspace: a pane by kind, Needs you, a team's or an agent's
-   *  profile (workspace.ts WORKSPACE_PANES; the tour routes there, agent-workspace D18). */
-  pane?: SpacesPane | WorkspacePane | null;
+   *  (remove-sessions D3; the tour routes there); Agents: a pane by kind (workspace.ts WORKSPACE_PANES, and "chief"):
+   *  "needs" shows the Needs you chip, "team" the first team's lead, "agent" the first agent, "chief" the Chief of Staff
+   *  (home, D7; the tour's chat, cards and panel steps). */
+  pane?: SpacesPane | WorkspacePane | "chief" | null;
   /** A thread id: Spaces shows it in the workspace's history (Code ignores it, remove-sessions D4). */
   thread?: string | null;
   /** Brain only (brain-hub D15): the mode to show, Review's queue, a memory path to show in Library. */
   mode?: BrainMode | null;
   queue?: ReviewQueue | null;
   memory?: string | null;
-  /** Agent Workspace only (agent-workspace D5): the tree node to show, "team:<id>", "agent:<id>" or "needs". */
+  /** Agents only: the row to show, "agent:<id>", "team:<id>" (its lead, whose chat holds its work, agents-chat D16) or
+   *  "needs" (the Needs you chip, D17). */
   node?: string;
 }
 /** What a tab's reveal() is handed: the target without its tab, only the fields that were set. */
@@ -121,7 +126,7 @@ interface WorkbenchTab {
 }
 
 /**
- * A tab's public reveal(target: RevealTarget), when it has one (Spaces, Code, Agent Workspace): what open() hands the rest of
+ * A tab's public reveal(target: RevealTarget), when it has one (Spaces, Code, Agents): what open() hands the rest of
  * its target to, after setTab() has mounted the tab (spaces-redesign D12). Read by name so each tab owns its signature.
  */
 function revealOf(tab: unknown): ((target: RevealTarget) => void) | null {
@@ -139,8 +144,18 @@ export class WorkbenchView extends ItemView {
   private railTabsEl: HTMLElement | null = null;
   private badgeEls: Record<string, HTMLElement> = {};
   private badgeTimer: number | null = null;
-  private teamsReads = 0;
-  private teamsShown = 0;
+  private agentsBadgeTimer: number | null = null;
+  private agentsReads = 0;
+  private agentsShown = 0;
+  /** The teams' boards as the Agents badge last read them: a chat's write recounts with these (they did not change). */
+  private agentsTeams: { root: string; teams: Team[] } | null = null;
+  /** The chat files vault events named since the Agents badge last counted. */
+  private agentsPaths = new Set<string>();
+  /**
+   * Every chat's tail (agents-chat D17), read once per chat write and shared: the Agents badge counts its open cards
+   * whichever tab is shown, and the Agents tab draws from the same rows and only listens (a hidden tab draws nothing).
+   */
+  readonly agentChats = new ChatTails(hostFs, () => this.plugin.vaultRoot());
   private tabs: Partial<Record<string, WorkbenchTab>> = {};
   private activeTab = "pulse";
   private unwatchTheme: (() => void) | null = null;
@@ -224,21 +239,28 @@ export class WorkbenchView extends ItemView {
     // rail badges (spec 2026-09-22-todo-and-proposals-tabs D7): recomputed on any vault event under a watched
     // path, whichever tab is active — tabs are built lazily, so they cannot own this.
     const onPath = (f: TAbstractFile, oldPath?: string) => {
-      const hit = (p: string) => touchesBadges(p) || touchesPulse(p) || touchesBrain(p);
+      // A chat's row (a turn streams them) can change Agents' badge alone: it recounts that one (agents-chat D17).
+      const hit = (p: string) => (touchesBadges(p) && !touchesThreads(p)) || touchesPulse(p) || touchesBrain(p);
       if (touchesBrain(f.path) || (oldPath !== undefined && touchesBrain(oldPath))) {
         this.brainPending.delete(f.path);
         if (oldPath !== undefined) this.brainPending.delete(oldPath);
         this.brainEpoch++;
       }
       if (hit(f.path) || (oldPath !== undefined && hit(oldPath))) this.scheduleBadges();
+      else if (touchesThreads(f.path) || (oldPath !== undefined && touchesThreads(oldPath))) {
+        this.agentsPaths.add(f.path);
+        if (oldPath !== undefined) this.agentsPaths.add(oldPath);
+        this.scheduleAgentsBadge();
+      }
     };
     this.registerEvent(this.app.vault.on("create", (f) => onPath(f)));
     this.registerEvent(this.app.vault.on("modify", (f) => onPath(f)));
     this.registerEvent(this.app.vault.on("delete", (f) => onPath(f)));
     this.registerEvent(this.app.vault.on("rename", (f, oldPath) => onPath(f, oldPath)));
-    // A vault root outside Obsidian sends no vault events, so the gate badge is also recounted once a minute.
-    // Connectors' badge goes once its check is a day old (D5), which no vault event marks: recounted on the same clock.
-    this.registerInterval(window.setInterval(() => { void this.refreshTeamsBadge(); void this.refreshConnectorsBadge(); }, 60_000));
+    // A vault root outside Obsidian sends no vault events, so Agents' badge is also recounted once a minute (a card also
+    // expires on its own, D28). Connectors' badge goes once its check is a day old (D5), which no vault event marks:
+    // recounted on the same clock.
+    this.registerInterval(window.setInterval(() => { void this.refreshAgentsBadge(); void this.refreshConnectorsBadge(); }, 60_000));
     // The Computer's asks badge Code, and a notification's click opens the pane on its ask (agent-computer D27): main
     // tells the one store, whichever tab is shown.
     const store = computerStore();
@@ -319,6 +341,17 @@ export class WorkbenchView extends ItemView {
     this.badgeTimer = window.setTimeout(() => { this.badgeTimer = null; void this.refreshBadges(); }, 250);
   }
 
+  /** A chat's write: the chats it named are read once (ChatTails, which tells the Agents tab) and the badge recounted. */
+  private scheduleAgentsBadge(): void {
+    if (this.agentsBadgeTimer !== null) window.clearTimeout(this.agentsBadgeTimer);
+    this.agentsBadgeTimer = window.setTimeout(() => {
+      this.agentsBadgeTimer = null;
+      const paths = [...this.agentsPaths];
+      this.agentsPaths.clear();
+      void this.refreshAgentsBadge(paths);
+    }, 250);
+  }
+
   async refreshBadges(): Promise<void> {
     let files: string[] = [];
     try { files = (await this.app.vault.adapter.list(PROPOSALS_DIR)).files; } catch { /* no persona/ yet */ }
@@ -328,7 +361,7 @@ export class WorkbenchView extends ItemView {
     this.setBadge("todo", todoBadge(todo, localDay(new Date())));
     const n = await this.notificationBadge();
     this.setBadge("notifications", n.count, n.breaking);
-    await this.refreshTeamsBadge();
+    await this.refreshAgentsBadge();
     await this.refreshPulseBadge();
     await this.refreshBrainBadge();
     await this.refreshConnectorsBadge();
@@ -429,19 +462,36 @@ export class WorkbenchView extends ItemView {
     } catch { /* unreadable: no badge */ }
   }
 
-  /** Gates waiting on the user across every team (spec 2026-09-28-agent-teams-design D12), read from boards only, in the
-   *  vault `aos team` writes: the plugin's vault root, which need not be the open Obsidian vault. */
-  private async refreshTeamsBadge(): Promise<void> {
-    const seq = this.nextTeamsRead();
-    try { this.setTeamsBadge(gateBadge(await readTeams(diskAdapter(this.plugin.vaultRoot()), { boardOnly: true })), seq); } catch { /* unreadable: no badge */ }
+  /** What waits on the user in Agents (spec 2026-11-29-agents-chat D17): the pending gates across every team (agent-teams
+   *  D12, read from boards only) plus the cards open in every chat (each thread's tail, agentChats), in the vault
+   *  `aos team` and `aos agent` write: the plugin's vault root, which need not be the open Obsidian vault. With `paths`
+   *  (a chat's write), only those chats are read and the boards are kept as last read; with none, everything. */
+  private async refreshAgentsBadge(paths?: string[]): Promise<void> {
+    const seq = this.nextAgentsRead();
+    try {
+      const root = this.plugin.vaultRoot();
+      if (!paths || this.agentsTeams?.root !== root) this.agentsTeams = { root, teams: await readTeams(diskAdapter(root), { boardOnly: true }) };
+      this.agentChats.read(paths ?? null);
+      this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.all().values()), seq);
+    } catch { /* unreadable: no badge */ }
   }
 
-  /** Team reads (this view's and the tab's) overlap: each takes a number when it starts, and a count from a read that
+  /** The Agents tab wrote through `aos agent`: the chats are read (one stat each for those unchanged) and the badge
+   *  recounted, without waiting for a vault event that may lag, or never come for a vault outside the open one. */
+  readAgentChats(): void {
+    const seq = this.nextAgentsRead();
+    try {
+      this.agentChats.read();
+      if (this.agentsTeams?.root === this.plugin.vaultRoot()) this.setAgentsBadge(agentsBadge(this.agentsTeams.teams, this.agentChats.all().values()), seq);
+    } catch { /* unreadable: no badge */ }
+  }
+
+  /** Agents reads (this view's and the tab's) overlap: each takes a number when it starts, and a count from a read that
    *  started before the one already shown is dropped, so the badge never goes back to an older count. */
-  nextTeamsRead(): number { return ++this.teamsReads; }
-  setTeamsBadge(n: number, seq: number): void {
-    if (seq < this.teamsShown) return;
-    this.teamsShown = seq;
+  nextAgentsRead(): number { return ++this.agentsReads; }
+  setAgentsBadge(n: number, seq: number): void {
+    if (seq < this.agentsShown) return;
+    this.agentsShown = seq;
     this.setBadge("agent-teams", n);
   }
 
@@ -469,7 +519,7 @@ export class WorkbenchView extends ItemView {
     } catch { return { count: 0, breaking: false }; }   // no brain/notifications yet
   }
 
-  /** Runs `command` in a new Term session in the vault and shows it (Skills, Proposals, Notifications, Agent Workspace,
+  /** Runs `command` in a new Term session in the vault and shows it (Skills, Proposals, Notifications, Agents,
    *  Settings). `host` is the agent the command starts, for its dot in the list; `origin` is the row's subtitle.
    *  False when no session could start (the Term tab then shows its install hint), so a caller whose command must not
    *  be lost can say so. An agent's command is typed as `exec <agent>` (R40): the terminal ends with the agent, never
@@ -560,7 +610,7 @@ export class WorkbenchView extends ItemView {
    * The one way into a tab from another tab or a link (spaces-redesign D12): shows `target.tab` (left as it is when it
    * is already shown), then hands the rest to that tab's reveal(): Spaces selects the workspace, its pane and thread;
    * Code scopes its list to the workspace's group, or shows History (pane "history"), else shows its terminals;
-   * Agent Workspace shows the node, or with none Needs you while a gate is pending. A retired id (TAB_ALIASES) opens the
+   * Agents shows the row, or with none the agent that has waited longest on you. A retired id (TAB_ALIASES) opens the
    * tab that took its place (Sessions' "chat" opens Code, remove-sessions D4). Select only: it never resumes, opens a
    * terminal, drafts or runs a verb. False when the tab is not a tab id.
    */
@@ -576,8 +626,8 @@ export class WorkbenchView extends ItemView {
     if (target.queue) reveal.queue = target.queue;
     if (target.memory) reveal.memory = target.memory;
     if (target.node) reveal.node = target.node;
-    // Agent Workspace hears every link, a bare one too: with a gate pending, a link that names no node shows Needs you
-    // where a rail click shows the saved node (agent-workspace D5). Code does too: a link to Code shows its terminals,
+    // Agents hears every link, a bare one too: a link that names no row shows the agent that has waited longest on you
+    // (a gate in the status bar), where a rail click keeps the row shown. Code does too: a link to Code shows its terminals,
     // so History over the stage gives way (remove-sessions D3), as a rail click does (it mounts Code afresh).
     if (Object.keys(reveal).length || tab === "agent-teams" || tab === "term") revealOf(this.tabs[tab])?.(reveal);
     return true;
@@ -599,7 +649,7 @@ export class WorkbenchView extends ItemView {
     if (id === "routines") return new RoutinesTab(this.plugin, this);
     if (id === "skills") return new SkillsTab(this.plugin, this);
     if (id === "connectors") return new ConnectorsTab(this.plugin, this);
-    if (id === "agent-teams") return new AgentWorkspaceTab(this.plugin, this);
+    if (id === "agent-teams") return new AgentsTab(this.plugin, this);
     if (id === "term") return new TermTab(this.plugin, this);
     if (id === "settings") return new SettingsTab(this.plugin, this);
     return null;
@@ -630,6 +680,7 @@ export class WorkbenchView extends ItemView {
     this.unwatchTheme?.();
     this.unwatchTheme = null;
     if (this.badgeTimer !== null) window.clearTimeout(this.badgeTimer);
+    if (this.agentsBadgeTimer !== null) window.clearTimeout(this.agentsBadgeTimer);
     for (const tab of Object.values(this.tabs)) tab?.unmount();
     this.tabs = {};
   }

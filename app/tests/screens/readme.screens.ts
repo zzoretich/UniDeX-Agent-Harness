@@ -66,13 +66,47 @@ test.describe("the Workbench", () => {
   test.afterAll(async () => { await h?.close(); });
 
   // Each tab as it first draws, after its reads settle.
-  for (const tab of ["pulse", "todo", "proposals", "routines", "skills", "agent-teams", "settings"]) {
+  for (const tab of ["pulse", "todo", "proposals", "routines", "skills", "settings"]) {
     test(tab, async () => {
       await openTab(h.win, tab);
       await h.win.waitForTimeout(1500);
-      await shot(h.win, tab === "agent-teams" ? "agent-workspace" : tab);  // the tab id stays agent-teams; the picture is Agent Workspace
+      await shot(h.win, tab);
     });
   }
+
+  test("agents, the Chief of Staff's chat with the team gates waiting in it", async () => {
+    // One agent of yours in AGENTS (its file, listed by the vault's own `aos agents sync`), and a short exchange in the
+    // Chief of Staff's chat as the runtime writes one (spec 2026-11-29-agents-chat §4.1): its turn, its Claude Code
+    // session (state.json) and its run log (runs.jsonl) in the control folder outside the vault, so every line on the
+    // page is true. The fixture's teams' two pending gates are drawn after it. The tab's id stays agent-teams.
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+    const jsonl = (rows: object[]) => rows.map((r) => `${JSON.stringify({ schema: 1, ...r })}\n`).join("");
+    write(path.join(FX.claude, "agents", "assistant.md"),
+      "---\nname: assistant\ndescription: Keeps the reading list and drafts the weekly digest.\ntools: Read, Grep, Glob\ncolor: green\n---\n\nYou are assistant. Keep the reading list in notes/.\n");
+    execFileSync("/bin/sh", [FX.v("brain/scripts/bin/aos"), "agents", "sync"], { env: appEnv({ AOS_HEADLESS: undefined }), stdio: "ignore" });
+    write(FX.v("persona/agents/assistant/thread.jsonl"), jsonl([
+      { id: "r_a1", ts: at(180), kind: "user", from: "user", text: "Add the tide almanac to the reading list." },
+      { id: "r_a2", ts: at(179), kind: "text", from: "assistant", text: "Added: the tide almanac, first on the list." },
+    ]));
+    const session = "0199c0de-0000-4000-8000-00000000d3a0";
+    write(FX.v("persona/agents/persona/thread.jsonl"), jsonl([
+      { id: "r_s1", ts: at(42), kind: "user", from: "user", text: "What needs me today?" },
+      { id: "r_s2", ts: at(42), kind: "run", from: "persona", phase: "start", run: "run_s1", host: "claude", model: "claude-sonnet-5", session, input: "r_s1" },
+      { id: "r_s3", ts: at(41), kind: "text", from: "persona", text: "Two gates wait on you: the tide table parser's discuss gate on Example, and the survey sites' plan gate. The tile cache is with the builder, and the offline sync is blocked on a guard for an empty cache." },
+      { id: "r_s4", ts: at(41), kind: "run", from: "persona", phase: "end", run: "run_s1", host: "claude", model: "claude-sonnet-5", session, usd: 0.04, status: "ok", error: null, ms: 38_000 },
+    ]));
+    const ctl = path.join(FX.claude, "agenticos-agents", "persona");
+    write(path.join(ctl, "state.json"), `${JSON.stringify({ schema: 1, sessions: { direct: { host: "claude", id: session } }, queue: [], held: null }, null, 2)}\n`);
+    write(path.join(ctl, "runs.jsonl"), jsonl([{ ts: at(41), run: "run_s1", host: "claude", model: "claude-sonnet-5", session, usd: 0.04, status: "ok", ms: 38_000 }]));
+    await openTab(h.win, "agent-teams");
+    await content(h.win).locator(".aos-ag-hero").click();
+    await expect(content(h.win).locator(".aos-ag-list .aos-ag-row[data-key='assistant'] .aos-ag-name")).toHaveText("assistant");
+    await expect(content(h.win).locator(".aos-ag-main .aos-ag-gate")).toHaveCount(2);
+    await expect(content(h.win).locator(".aos-ag-panel .aos-ag-convo")).toHaveText(/^Its conversation is a Claude Code session/);
+    await h.win.waitForTimeout(1500);
+    await shot(h.win, "agents");
+  });
 
   test("spaces, on a workspace with a thread to pick up, a history and linked work", async () => {
     // Selected by name, not left to the list's first row: the picture does not move with the fixture's sort order.

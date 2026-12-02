@@ -85,7 +85,12 @@ function appendRow(dir, row) {
   return stamped;
 }
 
-/** The thread's rows (the last `last` complete lines when given) and how many lines did not parse. */
+const parseLine = (l) => {
+  try { const r = JSON.parse(l); return r && typeof r === 'object' ? r : null; } catch { return null; }
+};
+
+/** The thread's rows (the last `last` parsable rows when given; torn lines are skipped, not counted) and how many
+ *  lines did not parse. */
 function readRows(dir, { last } = {}) {
   const file = path.join(dir, THREAD);
   let fd;
@@ -96,33 +101,36 @@ function readRows(dir, { last } = {}) {
     if (!last) {
       lines = fs.readFileSync(fd, 'utf8').split('\n');
     } else {
-      // read blocks backwards until there are more than `last` newlines (the first piece may be partial)
+      // read blocks backwards until there are more than `last` parsable lines (the first piece may be partial)
       let pos = size;
-      let chunks = [];
+      const chunks = [];
       let newlines = 0;
-      while (pos > 0 && newlines <= last) {
+      while (pos > 0) {
         const len = Math.min(BLOCK, pos);
         pos -= len;
         const buf = Buffer.alloc(len);
         fs.readSync(fd, buf, 0, len, pos);
         for (let i = 0; i < len; i++) if (buf[i] === 0x0a) newlines++;
         chunks.unshift(buf);
+        if (newlines <= last) continue;
+        // enough lines to look at: stop once `last` of the complete ones parse
+        const complete = Buffer.concat(chunks).toString('utf8').split('\n').slice(1).filter((l) => l.trim());
+        let good = 0;
+        for (let i = complete.length - 1; i >= 0 && good < last; i--) if (parseLine(complete[i])) good++;
+        if (good >= last) break;
       }
-      const text = Buffer.concat(chunks).toString('utf8');
-      lines = text.split('\n');
+      lines = Buffer.concat(chunks).toString('utf8').split('\n');
       if (pos > 0) lines.shift(); // starts mid-line
     }
   } finally { fs.closeSync(fd); }
   lines = lines.filter((l) => l.trim());
-  if (last) lines = lines.slice(-last);
-  const rows = [];
+  let rows = [];
   let torn = 0;
   for (const l of lines) {
-    try {
-      const r = JSON.parse(l);
-      if (r && typeof r === 'object') rows.push(r); else torn++;
-    } catch { torn++; }
+    const r = parseLine(l);
+    if (r) rows.push(r); else torn++;
   }
+  if (last) rows = rows.slice(-last);
   return { rows, torn };
 }
 

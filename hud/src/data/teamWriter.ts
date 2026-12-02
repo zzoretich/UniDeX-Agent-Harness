@@ -58,14 +58,16 @@ export function newTeamArgs(id: string, name: string, lead: string, parent?: str
 
 /**
  * A note from the user to the lead: `@<lead>` leads the text, so the lead sees it addressed to them and team.js never
- * reads the text as a flag. Null for an empty message. The text goes as one argv entry, never through a shell.
+ * reads the text as a flag. Null for an empty message. The text goes as one argv entry, never through a shell. Sent from
+ * the lead's own side panel (`leadRow: false`, agents-chat Task 13), it names `--no-lead-row`: the post is not also a row in
+ * that lead's chat beside it (D22's channel row), which would show it twice.
  */
-export function postArgs(team: string, lead: string, text: string): string[] | null {
+export function postArgs(team: string, lead: string, text: string, o: { leadRow?: boolean } = {}): string[] | null {
   const body = text.trim();
   if (!body) return null;
   const to = `@${lead}`;
   const addressed = body === to || body.startsWith(`${to} `) ? body : `${to} ${body}`;
-  return ["post", team, "--from", "user", "--kind", "note", addressed];
+  return ["post", team, "--from", "user", "--kind", "note", ...(o.leadRow === false ? ["--no-lead-row"] : []), addressed];
 }
 
 // ── what the CLI says back ──

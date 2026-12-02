@@ -30,8 +30,11 @@ const HOSTS = ['claude', 'codex'];
 const EXT = { claude: '.md', codex: '.toml' };
 const KIND = { claude: 'md', codex: 'toml' };
 const SKIP_FILES = new Set(['README.md', 'CLAUDE.md', 'AGENTS.md']);
+/** An agent file's `color` as a row carries it (the Agents tab's avatar, agents-chat D5): one word, lowercased. */
+const COLOR_RE = /^[a-z][a-z0-9-]{0,23}$/;
 
 function readText(p) { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } }
+function colorOf(v) { const c = typeof v === 'string' ? v.trim().toLowerCase() : ''; return COLOR_RE.test(c) ? c : null; }
 function readJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } }
 function isFile(p) { try { return fs.statSync(p).isFile(); } catch { return false; } }
 function listFiles(dir, ext) {
@@ -78,6 +81,7 @@ function readAgent(file, host) {
     name: (parsed.ok && parsed.name) || base,
     description: ST.clip(description, DISPLAY_MAX),
     readOnly: parsed.ok ? (host === 'claude' ? A.isReadOnlyTools(parsed.tools) : parsed.sandbox === 'read-only') : false,
+    color: parsed.ok ? colorOf(parsed.color) : null,
   };
 }
 
@@ -123,14 +127,14 @@ function discover(r) {
   for (const { plugin, root } of claudePlugins(r)) {
     for (const f of listFiles(path.join(root, 'agents'), '.md')) {
       const a = readAgent(path.join(root, 'agents', f), 'claude');
-      if (a) found.listed.push({ host: 'claude', scope: 'plugin', plugin, name: a.name, description: a.description, path: a.file, readOnly: a.readOnly });
+      if (a) found.listed.push({ host: 'claude', scope: 'plugin', plugin, name: a.name, description: a.description, path: a.file, readOnly: a.readOnly, color: a.color });
     }
   }
   const cfg = codexConfigRoles(readText(r.codexConfig));
   found.codexOff = cfg.off;
   for (const role of cfg.roles) {
     found.codexRoles.add(ST.codexName(role.name) || role.name);
-    found.listed.push({ host: 'codex', scope: 'config', plugin: null, name: role.name, description: ST.clip(role.description, DISPLAY_MAX), path: r.codexConfig, readOnly: false });
+    found.listed.push({ host: 'codex', scope: 'config', plugin: null, name: role.name, description: ST.clip(role.description, DISPLAY_MAX), path: r.codexConfig, readOnly: false, color: null });
   }
   return found;
 }
@@ -163,7 +167,8 @@ function translate(src, from, r) {
 }
 
 /**
- * Rows (D7) and actions. `on` is what each host will have once the actions ran: side() or null.
+ * Rows (D7) and actions. `on` is what each host will have once the actions ran: side() or null. `color` is the agent
+ * file's (the source's; an edited orphan copy's own), or null.
  * opts: { roots, config: agentsConfig(), hosts: enabled hosts }.
  */
 function plan(found, { roots: r, config, hosts }) {
@@ -196,6 +201,7 @@ function plan(found, { roots: r, config, hosts }) {
       readOnly: src ? src.readOnly : false,
       status: 'universal',
       note: null,
+      color: src ? src.color : null,
     };
 
     if (!src) {
@@ -204,7 +210,7 @@ function plan(found, { roots: r, config, hosts }) {
         const m = e.mirror[h];
         if (!m) continue;
         if (isEdited(m)) {
-          Object.assign(row, { name: m.name, description: m.description, readOnly: m.readOnly, status: 'edited' });
+          Object.assign(row, { name: m.name, description: m.description, readOnly: m.readOnly, status: 'edited', color: m.color });
           row.origin = { host: h, scope: 'mirror', plugin: null, path: m.file };
           row.on[h] = mirrorSide(m);
           row.note = `the source was removed and this copy was edited: delete ${m.file} or keep it as your own`;
@@ -276,6 +282,7 @@ function plan(found, { roots: r, config, hosts }) {
       readOnly: l.readOnly,
       status: 'listed',
       note: l.scope === 'plugin' ? `from the ${l.plugin} plugin` : `declared in config.toml; move it to agents/${l.name}.toml in the Codex home to share it`,
+      color: l.color || null,
     };
   }).sort((a, b) => (a.origin.plugin || '~').localeCompare(b.origin.plugin || '~') || a.name.localeCompare(b.name));
 

@@ -161,7 +161,8 @@ async function main(argv, {
         return 0;
       }
       case 'list': {
-        // { id, running, run, held, queued, workdirs, sessionHost, last }: the HUD reads this, never the config home
+        // { id, running, run, held, queued, workdirs, sessionHost, last, weekUsd, weekRuns }: the HUD reads this, never the
+        // config home (weekUsd / weekRuns: its last 7 days of runs.jsonl, agent-run.js weekSpend)
         const rows = AR.listThreads(v, { env });
         if (flags.json) { out(`${JSON.stringify({ schema: 1, agents: rows }, null, 2)}\n`); return 0; }
         if (!rows.length) { say('No agent chats yet. `aos agent send <id> -- <text>` starts one.'); return 0; }

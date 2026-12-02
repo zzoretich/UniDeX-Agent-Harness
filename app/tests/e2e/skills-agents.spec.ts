@@ -2,7 +2,7 @@
 // pills, source pills and chips, the filter, and the run / copy / open actions (the stale-cache sync is checked by its
 // notice, which the HUD raises whether the spawn is allowed or refused). On a machine with both hosts and the sharing
 // surface off, unshare is refused. share / unshare themselves, and sync now, are in sharing-writes.spec.ts. Agents live
-// in Agent Workspace now (agent-workspace.spec.ts, with its stale-cache sync and a refused unshare).
+// in the Agents tab now (agents.spec.ts, with its stale-cache sync and a refused unshare in an agent's side panel).
 
 import { expect, test, type Locator } from "@playwright/test";
 import * as fs from "node:fs";

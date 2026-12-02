@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "scannedAt": "2026-11-27T09:00:00.000Z",
+  "hosts": { "claude": true, "codex": true },
+  "codexAgents": { "on": true, "reason": null },
+  "sync": { "on": true, "reason": null, "at": "2026-11-27T09:00:00.000Z", "written": [], "removed": [], "errors": [] },
+  "agents": [
+    {
+      "id": "assistant", "name": "assistant", "description": "Keeps the to-do list and the mail in order",
+      "origin": { "host": "claude", "scope": "user", "plugin": null, "path": "/c/agents/assistant.md" },
+      "on": {
+        "claude": { "path": "/c/agents/assistant.md", "via": "native", "invoke": "@agent-assistant", "run": "claude --agent assistant" },
+        "codex": { "path": "/x/agents/assistant.toml", "via": "mirror", "invoke": "assistant", "run": "codex 'Use the assistant agent.'" }
+      },
+      "readOnly": false, "status": "universal", "note": null, "color": "green"
+    },
+    {
+      "id": "dev-builder", "name": "dev-builder", "description": "Builds what the dev team plans",
+      "origin": { "host": "claude", "scope": "user", "plugin": null, "path": "/c/agents/dev-builder.md" },
+      "on": { "claude": { "path": "/c/agents/dev-builder.md", "via": "native", "invoke": "@agent-dev-builder", "run": "claude --agent dev-builder" }, "codex": null },
+      "readOnly": false, "status": "pending", "note": null, "color": null
+    },
+    {
+      "id": "dev-lead", "name": "dev-lead", "description": "Leads the dev team",
+      "origin": { "host": "claude", "scope": "user", "plugin": null, "path": "/c/agents/dev-lead.md" },
+      "on": { "claude": { "path": "/c/agents/dev-lead.md", "via": "native", "invoke": "@agent-dev-lead", "run": "claude --agent dev-lead" }, "codex": null },
+      "readOnly": false, "status": "pending", "note": null, "color": "purple"
+    },
+    {
+      "id": "researcher", "name": "researcher", "description": "Reads the web and writes short briefs",
+      "origin": { "host": "codex", "scope": "user", "plugin": null, "path": "/x/agents/researcher.toml" },
+      "on": { "claude": null, "codex": { "path": "/x/agents/researcher.toml", "via": "native", "invoke": "researcher", "run": "codex 'Use the researcher agent.'" } },
+      "readOnly": true, "status": "pending", "note": null, "color": null
+    },
+    {
+      "id": "kit:planner", "name": "planner", "description": "Plans",
+      "origin": { "host": "claude", "scope": "plugin", "plugin": "kit", "path": "/p/agents/planner.md" },
+      "on": { "claude": { "path": "/p/agents/planner.md", "via": "plugin", "invoke": "@agent-kit:planner", "run": "claude --agent kit:planner" }, "codex": null },
+      "readOnly": true, "status": "listed", "note": "from the kit plugin", "color": "cyan"
+    },
+    {
+      "id": "docs_researcher", "name": "docs_researcher", "description": "Checks APIs",
+      "origin": { "host": "codex", "scope": "config", "plugin": null, "path": "/x/config.toml" },
+      "on": { "claude": null, "codex": { "path": "/x/config.toml", "via": "config", "invoke": "docs_researcher", "run": "codex 'Use the docs_researcher agent.'" } },
+      "readOnly": false, "status": "listed", "note": "declared in config.toml", "color": null
+    }
+  ]
+}

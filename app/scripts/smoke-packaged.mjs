@@ -39,6 +39,9 @@ const KEEP = argv.includes("--keep");
 const EXE = path.join(APP, "Contents", "MacOS", path.basename(APP, ".app"));
 const VERSION = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8")).version;
 const TABS = ["pulse", "files", "todo", "proposals", "notifications", "spaces", "memory", "runs", "routines", "skills", "agent-teams", "term", "settings"];
+/** The rail's label for a tab whose id is older than its name: Agents keeps the id agent-teams (agents-chat D2), Code
+ *  keeps term. */
+const LABELS = { "agent-teams": "Agents", term: "Code" };
 
 if (!fs.existsSync(EXE)) { console.error(`no packaged app at ${APP}: run \`npm run dist:test\``); process.exit(2); }
 
@@ -208,7 +211,10 @@ for (const id of TABS) {
   const drawn = await until(async () => (await btn.getAttribute("class"))?.includes("is-active")
     && (await page.evaluate(() => document.querySelector(".aos-wb-content")?.textContent?.trim().length ?? 0)) > 0, 10_000);
   await sleep(600);
-  check(`tab ${id}`, drawn && errors.length === before, errors.slice(before).join(" | ").slice(0, 300));
+  const label = LABELS[id] ?? null;
+  const named = !label || (await btn.getAttribute("aria-label")) === label;
+  check(`tab ${id}${label ? ` (${label})` : ""}`, drawn && named && errors.length === before,
+    named ? errors.slice(before).join(" | ").slice(0, 300) : `the rail calls it ${await btn.getAttribute("aria-label")}, not ${label}`);
 }
 
 // ── the terminal ─────────────────────────────────────────────────────

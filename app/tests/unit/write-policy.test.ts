@@ -13,6 +13,8 @@ import { copyArgs } from "../../../hud/src/data/mcpServers";
 import { addArgs, hostArgs, type AddSpec } from "../../../hud/src/data/mcpManage";
 import { importArgs, IMPORT_KINDS, migrateImportArgs } from "../../../hud/src/data/importModel";
 import { migrateArgs } from "../../../hud/src/data/goLocal";
+import { LIST_ARGS, PERSONA_ON_ARGS, agentIdFrom, attachArgs, decideArgs, newAgentArgs, sendArgs, setWorkdirsArgs, stopArgs } from "../../../hud/src/data/agentWriter";
+import { postArgs } from "../../../hud/src/data/teamWriter";
 
 const VAULT = "/vaults/demo";
 const v = (rel: string) => `${VAULT}/${rel}`;
@@ -192,11 +194,20 @@ const COMMANDS: Record<string, { ok: Array<[string, string[]]>; no: Array<[strin
       [NODE, [`${S}/team.js`, "gate", "approve", "example", "harbor-01", "--expect", expect, "--usd", "5"]],
       [NODE, [`${S}/team.js`, "budget", "example", "harbor-01", "12", "--expect", expect]], [NODE, [`${S}/team.js`, "pause", "example"]],
       [NODE, [`${S}/team.js`, "resume", "example", "dev-woz"]], [NODE, [`${S}/team.js`, "set", "example", "dev-woz", "model", "claude-opus-5-5[1m]"]],
-      [NODE, [`${S}/team.js`, "member", "remove", "example", "dev-woz"]], [NODE, [`${S}/team.js`, "post", "example", "--from", "user", "--kind", "note", "@lead ship it"]]],
+      [NODE, [`${S}/team.js`, "member", "remove", "example", "dev-woz"]], [NODE, [`${S}/team.js`, "post", "example", "--from", "user", "--kind", "note", "@lead ship it"]],
+      // From the lead's own side panel (agents-chat Task 13): the post adds no row to that lead's chat.
+      [NODE, [`${S}/team.js`, "post", "example", "--from", "user", "--kind", "note", "--no-lead-row", "@lead ship it"]]],
     no: [[NODE, [`${S}/team.js`, "gate", "approve", "example", "harbor-01"]], [NODE, [`${S}/team.js`, "budget", "example", "harbor-01", "12"]],
       // A message that merely contains the flag is not the flag.
       [NODE, [`${S}/team.js`, "gate", "approve", "example", "harbor-01", `note --expect ${expect}`]],
       [NODE, [`${S}/team.js`, "post", "example", "--from", "lead", "--kind", "note", "hi"]], [NODE, [`${S}/team.js`, "gate", "redirect", "example", "harbor-01", "--expect", expect]],
+      // --no-lead-row only in its one place, as the user, before the text; never as the text, twice, or for another sender.
+      [NODE, [`${S}/team.js`, "post", "example", "--no-lead-row", "--from", "user", "--kind", "note", "@lead hi"]],
+      [NODE, [`${S}/team.js`, "post", "example", "--from", "user", "--kind", "note", "@lead hi", "--no-lead-row"]],
+      [NODE, [`${S}/team.js`, "post", "example", "--from", "user", "--kind", "note", "--no-lead-row"]],
+      [NODE, [`${S}/team.js`, "post", "example", "--from", "user", "--kind", "note", "--no-lead-row", "--no-lead-row"]],
+      [NODE, [`${S}/team.js`, "post", "example", "--from", "lead", "--kind", "note", "--no-lead-row", "hi"]],
+      [NODE, [`${S}/team.js`, "post", "example", "--from", "user", "--kind", "question", "--no-lead-row", "@lead hi"]],
       [NODE, [`${S}/team.js`, "disband", "example"]]],
   },
   "team-create": {
@@ -1084,8 +1095,46 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["stop", "assistant", "--now"], ["attach", "assistant", "--resume", "x"], ["list"], ["list", "--json", "--all"], ["--worker", "assistant"], ["group", "new", "g"],
   ];
   for (const a of no) assert.equal(all.canSpawn(NODE, agent(a)), false, `never: ${JSON.stringify(a)}`);
+  // The hero's Turn on (D19, §4.8): `aos persona on` alone, which removes persona/DISABLED; never off, the interview, a
+  // rename or a flag. Set up… types `aos persona` into a Code terminal, which spawns nothing through the page.
+  const aos = (a: readonly string[]): string[] => [`${S}/cli/aos.js`, ...a];
+  assert.equal(p.canSpawn(NODE, aos(["persona", "on"])), true);
+  assert.equal(others.canSpawn(NODE, aos(["persona", "on"])), false, "only with the Agents chat on");
+  for (const a of [["persona"], ["persona", "off"], ["persona", "on", "--yes"], ["persona", "rename", "x"], ["persona", "--persona-json", "x"], ["persona", "On"]]) {
+    assert.equal(all.canSpawn(NODE, aos(a)), false, `never: ${JSON.stringify(a)}`);
+  }
   assert.equal(p.canWrite(v("persona/agents/assistant/thread.jsonl")), false, "the runtime writes the threads; the page never does");
   const s = SURFACES.find((x) => x.id === "agent-chat");
   assert.equal(s?.verified, false, "off by default until its live check on each host");
   assert.equal(parseSurfaces(undefined).ids.includes("agent-chat"), false);
+});
+
+test("every argv the Agents tab builds (hud/src/data/agentWriter.ts) is one the agent-chat surface admits (agents-chat §4.7)", () => {
+  const p = new WritePolicy(VAULT, ["agent-chat"]);
+  const none = new WritePolicy(VAULT, []);
+  const agent = (a: readonly string[]): string[] => [`${S}/agent.js`, ...a];
+  const LF = String.fromCharCode(10);
+  const built: string[][] = [
+    sendArgs("assistant", `Two lines:${LF}- one${LF}- two`), sendArgs("persona", "--not a flag"), sendArgs("assistant", ` ${"x".repeat(8000)} `),
+    decideArgs("assistant", "c_mi3k0a1b2c", "allow"), decideArgs("persona", "c_mi3k0a1b2c", "deny"),
+    decideArgs("assistant", "c_mi3k0a1b2c", "always", { rule: "Bash(git status --short)" }), decideArgs("assistant", "c_mi3k0a1b2c", "always", { rule: "mcp__mail__search" }),
+    decideArgs("assistant", "c_mi3k0a1b2c", "allow", { expect: "0f".repeat(32) }),
+    setWorkdirsArgs("assistant", ["persona/assistant"]), setWorkdirsArgs("assistant", [" notes/reading list ", "persona/assistant/drafts/"]), setWorkdirsArgs("assistant", []),
+    stopArgs("assistant"), attachArgs("assistant"),
+    newAgentArgs(agentIdFrom("Penny Lane") ?? "", "Penny Lane"), newAgentArgs(agentIdFrom("Penny") ?? "", "  Penny ", "codex"), newAgentArgs("penny", "Penny", "claude"),
+  ];
+  for (const a of built) assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
+  assert.equal(none.canSpawn(NODE, agent(LIST_ARGS)), true, "the list is a background read");
+  // Turn on runs through the aos CLI (aosRun runAos), as the page builds it.
+  assert.equal(p.canSpawn(NODE, [`${S}/cli/aos.js`, ...PERSONA_ON_ARGS]), true);
+});
+
+test("a channel post from the lead's side panel (teamWriter postArgs, leadRow off) is one the teams surface admits; from elsewhere too", () => {
+  const p = new WritePolicy(VAULT, ["teams"]);
+  const team = (a: readonly string[]): string[] => [`${S}/team.js`, ...a];
+  const LF = String.fromCharCode(10);
+  for (const a of [postArgs("example", "lead", `ship it${LF}today`, { leadRow: false }), postArgs("example", "lead", "--detach costs $20", { leadRow: false }), postArgs("example", "lead", "ship it")]) {
+    assert.ok(a);
+    assert.equal(p.canSpawn(NODE, team(a)), true, JSON.stringify(a));
+  }
 });

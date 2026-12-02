@@ -1,0 +1,6 @@
+{"schema":1,"id":"r_p1","ts":"2026-11-27T10:00:00.000Z","kind":"user","from":"user","text":"What is on today?"}
+{"schema":1,"id":"r_p2","ts":"2026-11-27T10:00:01.000Z","kind":"run","from":"persona","phase":"start","run":"run_p1","host":"claude","model":"claude-sonnet-5","session":"s_p1","input":"r_p1"}
+{"schema":1,"id":"r_p3","ts":"2026-11-27T10:00:05.000Z","kind":"ask","from":"persona","to":"researcher","task":"A short brief on this week's releases","ref":"h_p1","via":"turn"}
+{"schema":1,"id":"r_p4","ts":"2026-11-27T10:01:30.000Z","kind":"answer","from":"agent:researcher","ref":"h_p1","text":"Three releases this week; the brief is in notes.","status":"ok","via":"turn"}
+{"schema":1,"id":"r_p5","ts":"2026-11-27T10:01:40.000Z","kind":"text","from":"persona","text":"Two things: the dev team's discuss gate,\nand the weekly brief, which the researcher wrote."}
+{"schema":1,"id":"r_p6","ts":"2026-11-27T10:01:41.000Z","kind":"run","from":"persona","phase":"end","run":"run_p1","host":"claude","model":"claude-sonnet-5","session":"s_p1","usd":0.04,"status":"ok","error":null,"ms":100000}

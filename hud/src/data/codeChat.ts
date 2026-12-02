@@ -13,17 +13,19 @@ const MAX_READ = 4 * 1024 * 1024;
  * The complete new lines of a cache file, from a byte offset. A partial last line waits for its newline (the split is
  * on the last newline byte, before decoding, so a multi-byte character is never cut); a malformed line is skipped; a
  * missing file reads as nothing. A file that shrank restarts at 0 and sets `truncated` for that read, so the caller
- * clears what it accumulated; `reset()` rewinds by hand (main answered `follow` with `fresh: true`).
+ * clears what it accumulated; `reset()` rewinds by hand (main answered `follow` with `fresh: true`). `start` begins at a
+ * byte offset other than 0: the end of the last complete line a caller has already read another way (the Agents tab's
+ * chats, whose tail is read backwards first).
  */
 export class CacheTail {
-  private offset = 0;
+  private offset: number;
   truncated = false;
   /** Lines dropped for being longer than the read window. */
   skippedLines = 0;
   /** Inside such a line: its bytes are dropped up to the next newline. */
   private skipping = false;
 
-  constructor(private readonly fs: HostFs, private readonly path: string) {}
+  constructor(private readonly fs: HostFs, private readonly path: string, start = 0) { this.offset = Math.max(0, Math.floor(start)); }
 
   reset(): void { this.offset = 0; this.truncated = false; this.skipping = false; }
 

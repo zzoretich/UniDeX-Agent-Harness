@@ -44,6 +44,9 @@ test("argument builders: --expect is the rendered row's ts, a note is addressed 
   assert.deepEqual(postArgs("lab", "lead", "@lead already addressed")?.slice(-1), ["@lead already addressed"]);
   assert.deepEqual(postArgs("lab", "lead", "@leader is not the lead")?.slice(-1), ["@lead @leader is not the lead"]);
   assert.equal(postArgs("lab", "lead", "   "), null);
+  // From the lead's own side panel (Task 13 ruling 2): no row in its chat, so the post does not show twice side by side.
+  assert.deepEqual(postArgs("lab", "lead", " ship it ", { leadRow: false }), ["post", "lab", "--from", "user", "--kind", "note", "--no-lead-row", "@lead ship it"]);
+  assert.equal(postArgs("lab", "lead", "  ", { leadRow: false }), null);
   assert.equal(TEAM_CLI, "brain/scripts/team.js");
 });
 
@@ -214,6 +217,16 @@ test("a note to the lead lands in the channel as the user's, dollar signs intact
   ok(await w.runner.run(postArgs("lab", "lead", "can we keep site-02 under $40?")!));
   const last = (await w.team("lab")).channel.pop();
   assert.deepEqual([last?.from, last?.kind, last?.text], ["user", "note", "@lead can we keep site-02 under $40?"]);
+});
+
+test("a note from the lead's panel lands in the channel and never in the lead's chat; one from elsewhere does both", async () => {
+  const w = world();
+  const leadChat = path.join(w.vault, "persona/agents/team-lead/thread.jsonl");
+  ok(await w.runner.run(postArgs("lab", "lead", "keep site-02 under $40", { leadRow: false })!));
+  assert.equal((await w.team("lab")).channel.pop()?.text, "@lead keep site-02 under $40");
+  assert.equal(fs.existsSync(leadChat), false, "no row in the lead's chat");
+  ok(await w.runner.run(postArgs("lab", "lead", "and the copy")!));
+  assert.match(fs.readFileSync(leadChat, "utf8"), /"text":"user: @lead and the copy"/);
 });
 
 test("a team id comes from its name, or none", () => {

@@ -93,7 +93,7 @@ export class TourController {
     return v instanceof WorkbenchView ? v : null;
   }
 
-  /** A step's route: the Workbench in front, then its tab (and Brain mode, or Spaces' or Agent Workspace's pane) through
+  /** A step's route: the Workbench in front, then its tab (and Brain mode, or Spaces' or Agents' pane) through
    *  open(). */
   private async route(step: TourStep): Promise<boolean> {
     const v = await this.view();

@@ -180,9 +180,11 @@ export function spendDays(text: string | null, now: Date, days = 7): { day: stri
   return out.map((d) => ({ day: d.day, usd: Math.round(d.usd * 100) / 100 }));
 }
 
-const FAMILIES: [RegExp, string][] = [
+/** The ledger's feature families by name, as the runtime's statusline counts them (lib/statusline-model.js FAMILY_OF):
+ *  an agent chat turn is `agent:<id>` (agents-chat §4.2; a routine's turn stays `routine:<slug>`). */
+export const FAMILIES: readonly (readonly [RegExp, string])[] = [
   [/^duty:/, "Chief of Staff duties"], [/^reason:/, "Reasoner"], [/^routine:/, "Routines"], [/^graph:/, "Graph"],
-  [/^cross-review:/, "Cross-review"], [/^team:/, "Agent teams"], [/^session:/, "Sessions"],
+  [/^cross-review:/, "Cross-review"], [/^agent:/, "Agent chats"], [/^team:/, "Agent teams"], [/^session:/, "Sessions"],
 ];
 
 /** Today's spend by family (lib/statusline-model.js familyOf; every other row is a background hook call), largest first. */

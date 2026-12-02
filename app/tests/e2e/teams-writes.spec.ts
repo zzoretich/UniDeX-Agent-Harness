@@ -1,6 +1,7 @@
-// Agent Teams with its write surface on (AOS_APP_WRITE=teams), the rows of app-smoke: Agent Workspace (Needs you, a
-// team's Items, Channel and Settings, an agent's profile), and + New team with New agent teams
-// (team-create) off and, in an app of its own, on (agent-workspace D14). Every change is one `aos team` call (the vault's
+// Agent Teams with its write surface on (AOS_APP_WRITE=teams), the rows of app-smoke: Agents (the pending gates in the
+// Chief of Staff's chat, a lead's side panel with its team's Items, Channel and Pause / Add a member, an agent's panel
+// with its seats), and + New team with New agent teams (team-create) off and, in an app of its own, on
+// (agent-workspace D14; agents-chat D16). Every change is one `aos team` call (the vault's
 // brain/scripts/team.js); the tab never writes persona/teams/ itself. The tests read what team.js leaves: board.jsonl
 // and channel.jsonl (append-only), TEAM.md (rewritten line by line) and the DISABLED switch. A gate approval and a budget
 // raise on a paused item open the lead in the Term, which in the fixture is a stub `claude` that only echoes: no seat is
@@ -10,7 +11,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { FX, HUD_SETTINGS, appEnv, badge, content, guardWrites, openTab, rail, terminalText, useApp } from "./harness";
+import { FX, appEnv, badge, content, guardWrites, openTab, rail, terminalText, useApp } from "./harness";
 
 type Row = Record<string, unknown>;
 const file = (rel: string) => FX.v(`persona/teams/example/${rel}`);
@@ -34,37 +35,38 @@ function withMember(text: string, member: string, key: string, value: string): s
 }
 
 const C = (win: Page) => content(win);
-// Needs you, a node of the Agent Workspace tree (agent-workspace D5): every pending gate card, as the old NEEDS YOU strip.
-const gate = (win: Page, item: string) => C(win).locator(".aos-aw-pane[data-node='needs'] .aos-at-gate", { has: win.locator(".aos-at-itemid", { hasText: item }) });
+// The pending gates, drawn in the Chief of Staff's chat (agents-chat D16): every gate card, as the old Needs you pane.
+const gate = (win: Page, item: string) => C(win).locator(".aos-ag-main[data-key='persona'] .aos-ag-gate .aos-at-gate", { has: win.locator(".aos-at-itemid", { hasText: item }) });
 async function needsYou(win: Page): Promise<void> {
-  await C(win).locator(".aos-aw-tree .aos-aw-row[data-key='needs']").click();
-  await expect(C(win).locator(".aos-aw-pane")).toHaveAttribute("data-node", "needs");
+  await C(win).locator(".aos-ag-hero").click();
+  await expect(C(win).locator(".aos-ag-main")).toHaveAttribute("data-key", "persona");
 }
 const modal = (win: Page) => win.locator(".modal");
-/** A team node of the Agent Workspace tree, on one of its views (agent-workspace D6). */
-async function teamView(win: Page, team: string, v: "items" | "channel" | "settings"): Promise<void> {
-  await C(win).locator(`.aos-aw-tree .aos-aw-row[data-key='team:${team}']`).click();
-  await expect(C(win).locator(".aos-aw-pane")).toHaveAttribute("data-node", `team:${team}`);
-  await C(win).locator(`.aos-aw-pane .aos-aw-view[data-view='${v}']`).click();
-  await expect(viewPane(win, v)).toBeVisible();
+/** WorkbenchView.open with a node, as a link does: `team:<id>` shows the team's lead, `agent:<id>` that agent, each with
+ *  the folds above it open. */
+const reveal = (win: Page, node: string) => win.evaluate((n) => (window as unknown as { aosHost: { app: { workspace: { getLeavesOfType(v: string): Array<{ view: { open(t: object): boolean } }> } } } })
+  .aosHost.app.workspace.getLeavesOfType("agentic-os-workbench")[0].view.open({ tab: "agent-teams", node: n }), node);
+/** The team's sections of its lead's side panel (agents-chat D16): Team · <name> (its line, Pause, Add a member),
+ *  Team · Items and Team · Channel. */
+const SECTION = { settings: "team", items: "items", channel: "channel" } as const;
+async function teamView(win: Page, team: string, v: keyof typeof SECTION): Promise<void> {
+  await reveal(win, `team:${team}`);
+  await expect(viewPane(win, v, team)).toBeVisible();
 }
-const viewPane = (win: Page, v: string) => C(win).locator(`.aos-aw-pane .aos-aw-viewpane[data-view='${v}']`);
+const viewPane = (win: Page, v: keyof typeof SECTION, team = "example") => C(win).locator(`.aos-ag-panel .aos-ag-psec[data-sec='${SECTION[v]}'][data-team='${team}']`);
 /** Redraws the tab as its clock or a sweep's re-read does. */
 const redraw = (win: Page) => win.evaluate(() => (window as unknown as { aosHost: { app: { workspace: { getLeavesOfType(t: string): Array<{ view: { getTab(id: string): { render(): void } } }> } } } })
   .aosHost.app.workspace.getLeavesOfType("agentic-os-workbench")[0].view.getTab("agent-teams").render());
-/** An agent's profile in the Agent Workspace (agent-workspace D11): its tree row (the first, when it sits in two teams). */
+/** An agent's side panel (agents-chat D15: today's profile): its row's chat and panel. */
 async function profile(win: Page, agent: string): Promise<void> {
-  await C(win).locator(`.aos-aw-tree .aos-aw-row[data-key='agent:${agent}']`).first().click();
-  await expect(C(win).locator(".aos-aw-pane")).toHaveAttribute("data-node", `agent:${agent}`);
+  await reveal(win, `agent:${agent}`);
+  await expect(C(win).locator(".aos-ag-main")).toHaveAttribute("data-key", agent);
 }
-/** + New team's dialog (agent-workspace D14). */
+/** + New team's dialog (agent-workspace D14) and its button at the list's foot. */
 const newTeam = (win: Page) => win.locator(".modal.mod-aw-newteam");
-/** The node the HUD saved (settings.agentWorkspace.node), null when none is. */
-function savedNode(): string | null {
-  try { return (JSON.parse(fs.readFileSync(HUD_SETTINGS, "utf8")) as { agentWorkspace?: { node?: string | null } }).agentWorkspace?.node ?? null; } catch { return null; }
-}
-/** The profile's SEAT block for one team. */
-const seat = (win: Page, team: string) => C(win).locator(`.aos-aw-pane .aos-aw-seat[data-team='${team}']`);
+const newTeamButton = (win: Page) => C(win).locator(".aos-ag-listacts button", { hasText: "+ New team" });
+/** The panel's SEAT block for one team. */
+const seat = (win: Page, team: string) => C(win).locator(`.aos-ag-panel .aos-aw-seat[data-team='${team}']`);
 
 /**
  * Runs a test's body, then puts the fixture back even when the body failed; a restore that fails after a failed body is
@@ -133,7 +135,7 @@ test.describe("with the Agent Teams surface on", () => {
     await expect(mode).toHaveAttribute("title", /^Agent Teams: team\.js\n/);
   });
 
-  test("an approve drawn before the lead changed the item is refused by --expect: nothing is recorded, and the card catches up (AW7)", async () => {
+  test("an approve drawn before the lead changed the item is refused by --expect: nothing is recorded, and the card catches up (AG3)", async () => {
     const { win } = app();
     await needsYou(win);
     await expect(gate(win, "harbor-01").locator(".aos-at-itemtitle")).toHaveText("Tide table parser");
@@ -154,7 +156,7 @@ test.describe("with the Agent Teams surface on", () => {
     }
   });
 
-  test("Approve records the decision on the board and in the channel, and opens the lead in Code (AW7)", async () => {
+  test("Approve in the Chief of Staff's chat records the decision on the board and in the channel, and opens the lead in Code (AG3)", async () => {
     const { win } = app();
     await needsYou(win);
     await expect(badge(win, "agent-teams")).toHaveText("2");
@@ -175,7 +177,7 @@ test.describe("with the Agent Teams surface on", () => {
     await expect(badge(win, "agent-teams")).toHaveText("1");
   });
 
-  test("an item's budget: Set to $X records the new total; on a paused item work resumes and the lead opens (AW10)", async () => {
+  test("an item's budget: Set to $X records the new total; on a paused item work resumes and the lead opens (AG4)", async () => {
     const { win } = app();
     await teamView(win, "example", "items");
     await viewPane(win, "items").locator(".aos-aw-item", { hasText: "harbor-04" }).click();
@@ -193,7 +195,7 @@ test.describe("with the Agent Teams surface on", () => {
     await expect.poll(() => terminalText(win), { timeout: 10_000 }).toContain("[fixture claude stub] --agent team-lead");
   });
 
-  test("channel: mentions, item filter, Enter posts to the lead, the draft survives a switch (AW11)", async () => {
+  test("channel: mentions, item filter, Enter posts to the lead, the draft survives a switch (AG4)", async () => {
     const { win } = app();
     await teamView(win, "example", "channel");
     const ch = viewPane(win, "channel");
@@ -214,8 +216,9 @@ test.describe("with the Agent Teams surface on", () => {
     await box.pressSequentially("line two");
     await expect(box).toHaveValue("line one\nline two");
     expect(read("channel.jsonl")).toBe(posts);
-    await C(win).locator(".aos-aw-pane .aos-aw-view[data-view='items']").click();
-    await C(win).locator(".aos-aw-pane .aos-aw-view[data-view='channel']").click();
+    // Another agent's chat and back: the draft stays with its team.
+    await needsYou(win);
+    await teamView(win, "example", "channel");
     await expect(C(win).locator("textarea.aos-at-msg")).toHaveValue("line one\nline two");
     // A redraw while typing (the tab's clock, a post landing) keeps the box's focus and caret.
     await C(win).locator("textarea.aos-at-msg").focus();
@@ -225,40 +228,40 @@ test.describe("with the Agent Teams surface on", () => {
     await expect.poll(() => lastPost().text).toBe("@lead line one\nline two");
   });
 
-  test("settings: Pause writes DISABLED and Resume removes it; Add a member puts an agent on the team", async () => {
+  test("a lead's team: Pause writes DISABLED and Resume removes it; Add a member puts an agent on the team (AG4)", async () => {
     const { win } = app();
     await teamView(win, "example", "settings");
     const s = viewPane(win, "settings");
     await restoring(async () => {
-      await s.locator("button.aos-aw-pause", { hasText: "Pause" }).click();
+      await s.locator("button.aos-ag-pauseteam", { hasText: "Pause" }).click();
       await expect.poll(() => fs.existsSync(file("DISABLED")) ? read("DISABLED") : null).toBe("Paused from aos team pause. Delete this file, or run aos team resume, to resume.\n");
-      await expect(C(win).locator(".aos-aw-paused")).toContainText("This team is paused: no seat can be dispatched until it resumes.");
-      await expect(s.locator(".aos-aw-runstate")).toHaveText("Paused: no seat can be dispatched until it resumes");
-      await s.locator("button.aos-aw-pause", { hasText: "Resume" }).click();
+      await expect(s.locator(".aos-ag-runstate")).toHaveClass(/is-paused/);
+      await expect(s.locator(".aos-ag-runstatetext")).toHaveText("Paused: no seat can be dispatched until it resumes");
+      await s.locator("button.aos-ag-pauseteam", { hasText: "Resume" }).click();
       await expect.poll(() => fs.existsSync(file("DISABLED"))).toBe(false);
-      await expect(s.locator("button.aos-aw-pause")).toHaveText("Pause");
-      await expect(C(win).locator(".aos-aw-paused")).toHaveCount(0);
+      await expect(s.locator("button.aos-ag-pauseteam")).toHaveText("Pause");
+      await expect(s.locator(".aos-ag-runstate")).not.toHaveClass(/is-paused/);
 
-      const pick = s.locator(".aos-aw-add select");
+      const pick = s.locator(".aos-ag-addmember select");
       await pick.selectOption("field-researcher");
       // A redraw before the click (the tab's clock, a sweep's re-read) keeps the pick.
       await redraw(win);
       await expect(pick).toHaveValue("field-researcher");
-      await s.locator(".aos-aw-add button", { hasText: "Add" }).click();
+      await s.locator(".aos-ag-addmember button", { hasText: "Add" }).click();
       await expect(win.locator(".notice-container")).toContainText("added field-researcher (agent field-researcher) to example");
       await expect.poll(() => read("TEAM.md")).toContain("  - id: field-researcher\n    name: Field-researcher\n    role: Member\n    agent: field-researcher\n");
       // On the team now: the picker no longer offers it, and the team's header counts it.
-      await expect(s.locator(".aos-aw-add select option", { hasText: /^field-researcher/ })).toHaveCount(0);
-      await expect(C(win).locator(".aos-aw-teamline")).toContainText("4 members");
+      await expect(s.locator(".aos-ag-addmember select option", { hasText: /^field-researcher/ })).toHaveCount(0);
+      await expect(s.locator(".aos-ag-teamline")).toContainText("4 members");
       // Its seat leaves as it came, through team.js (Remove is the agent profile's), and TEAM.md is the fixture's again.
       teamCli("member", "remove", "example", "field-researcher");
       await expect.poll(() => read("TEAM.md")).toBe(pristine("TEAM.md"));
     }, restoreExample);
   });
 
-  // ── an agent's profile (agent-workspace D11): a seat's pickers, pause seat, Remove from <team>, Seat in… ──
+  // ── an agent's side panel (agents-chat D15, today's profile): a seat's pickers, pause seat, Remove from <team>, Seat in… ──
 
-  test.describe("an agent's profile in Agent Workspace", () => {
+  test.describe("an agent's side panel in Agents", () => {
     test("an effort pick rewrites its TEAM.md line and back", async () => {
       const { win } = app();
       await profile(win, "team-reviewer");
@@ -285,7 +288,6 @@ test.describe("with the Agent Teams surface on", () => {
         await expect.poll(() => read("TEAM.md")).toBe(withMember(pristine("TEAM.md"), "builder", "paused", "true"));
         await expect(s).toHaveClass(/is-paused/);
         await expect(s.locator(".aos-aw-seatstate")).toHaveText("paused");
-        await expect(C(win).locator(".aos-aw-tree .aos-aw-row[data-key='agent:team-builder'] .aos-aw-dot")).toHaveClass(/is-off/);
         await s.locator("button.aos-aw-pauseseat", { hasText: "Resume seat" }).click();
         await expect.poll(() => read("TEAM.md")).toBe(pristine("TEAM.md"));
         await expect(s).not.toHaveClass(/is-paused/);
@@ -327,7 +329,7 @@ test.describe("with the Agent Teams surface on", () => {
     test("Seat in… lists only teams it is not on and adds it", async () => {
       const { win } = app();
       await profile(win, "field-researcher");
-      const seatIn = C(win).locator(".aos-aw-pane .aos-aw-seatin");
+      const seatIn = C(win).locator(".aos-ag-panel .aos-aw-seatin");
       await restoring(async () => {
         // On Survey already, and the broken team cannot be read: Example is the one team offered.
         await expect(seatIn.locator("select option")).toHaveText(["pick a team", "Example"]);
@@ -340,7 +342,7 @@ test.describe("with the Agent Teams surface on", () => {
         await expect(win.locator(".notice-container")).toContainText("added field-researcher (agent field-researcher) to example");
         await expect.poll(() => read("TEAM.md")).toContain("  - id: field-researcher\n    name: Field-researcher\n    role: Member\n    agent: field-researcher\n");
         // A SEAT block per team now, and no team left to offer.
-        await expect(C(win).locator(".aos-aw-pane .aos-aw-seat .aos-aw-seatteam")).toHaveText(["Example", "Survey"]);
+        await expect(C(win).locator(".aos-ag-panel .aos-aw-seat .aos-aw-seatteam")).toHaveText(["Example", "Survey"]);
         await expect(seat(win, "example").locator(".aos-aw-seatrole")).toHaveText("Member");
         await expect(seatIn).toContainText("it sits in every team");
       }, restoreExample);
@@ -351,7 +353,7 @@ test.describe("with the Agent Teams surface on", () => {
     const h = app();
     const { win } = h;
     const news = async () => (await h.guard()).filter((e) => e.kind === "spawn" && / new /.test(e.what)).map((e) => e.what);
-    await C(win).locator("button.aos-aw-new").click();
+    await newTeamButton(win).click();
     const dlg = newTeam(win);
     await dlg.locator("input.aos-aw-newname").fill("Harbor Crew");
     await dlg.locator("select.aos-aw-newlead").selectOption("field-researcher");
@@ -387,12 +389,12 @@ test.describe("with New agent teams (team-create) on", () => {
   const app = useApp({ env: { AOS_APP_WRITE: "teams,team-create" } });
   const crew = FX.v("persona/teams/harbor-crew");
 
-  test("+ New team: the id follows the name; an emoji-only name or a taken id disables Create with the reason; Create writes TEAM.md with the lead and selects the new team", async () => {
+  test("+ New team: the id follows the name; an emoji-only name or a taken id disables Create with the reason; Create writes TEAM.md with the lead and shows the new team under its parent, its lead selected", async () => {
     const h = app();
     const { win } = h;
     await openTab(win, "agent-teams");
     await restoring(async () => {
-      await C(win).locator("button.aos-aw-new").click();
+      await newTeamButton(win).click();
       const dlg = newTeam(win);
       const name = dlg.locator("input.aos-aw-newname");
       const id = dlg.locator(".aos-aw-newid");
@@ -434,13 +436,14 @@ test.describe("with New agent teams (team-create) on", () => {
       expect(md).toMatch(/^parent: example$/m);
       expect(md).toContain("  - id: field-researcher\n");
       expect(md).toContain("    agent: field-researcher\n");
-      // The new team is selected, drawn under its parent, and remembered as the user's pick (D5).
-      const row = C(win).locator(".aos-aw-tree .aos-aw-row[data-key='team:harbor-crew']");
-      await expect(row).toHaveAttribute("aria-selected", "true");
-      await expect(row).toHaveAttribute("aria-level", "3");
-      await expect(C(win).locator(".aos-aw-pane")).toHaveAttribute("data-node", "team:harbor-crew");
-      await expect(C(win).locator(".aos-aw-pane .aos-aw-panetitle")).toHaveText("Harbor Crew");
-      await expect.poll(savedNode).toBe("team:harbor-crew");
+      // The new team is shown open under its parent, and its lead's chat and panel are selected (D16: a team's work is
+      // its lead's).
+      const fold = C(win).locator(".aos-ag-list .aos-ag-fold[data-key='team:harbor-crew']");
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(fold).toHaveAttribute("aria-level", "2");
+      await expect(C(win).locator(".aos-ag-list .aos-ag-fold[data-key='team:example']")).toHaveAttribute("aria-expanded", "true");
+      await expect(C(win).locator(".aos-ag-main")).toHaveAttribute("data-key", "field-researcher");
+      await expect(C(win).locator(".aos-ag-panel .aos-ag-psec[data-sec='team'][data-team='harbor-crew'] .aos-ag-pshead")).toHaveText("Team · Harbor Crew");
       // Written by team.js alone: the tab wrote nothing and no spawn was refused.
       expect(await guardWrites(h)).toEqual([]);
       expect((await h.guard()).filter((e) => e.kind === "spawn")).toEqual([]);

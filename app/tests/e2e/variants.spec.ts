@@ -74,30 +74,24 @@ test.describe("an empty vault: no persona, to-dos, notifications or teams", () =
     await expect(content(win).locator(".aos-rt-actions button")).toHaveCount(0);
   });
 
-  test("no teams: Bench lists every agent, the tree offers Seed the example team and + New team under TEAMS", async () => {
+  test("Agents with no persona and no teams: the hero says the Chief of Staff is off with Set up… alone; AGENTS lists every agent of yours; + New agent and + New team", async () => {
     const { win } = app();
     await openTab(win, "agent-teams");
-    // Agent Workspace's empty state (agent-workspace D15): TEAMS reads No teams yet with its two buttons and the /team hint.
-    const tree = content(win).locator(".aos-aw-tree");
-    await expect(tree.locator(".aos-aw-row[data-key='section:teams'] .aos-aw-count")).toHaveText("0");
-    const note = tree.locator(".aos-aw-row[data-key='teams:none']");
-    await expect(note).toHaveText("No teams yet");
-    await expect(note).toHaveAttribute("aria-disabled", "true");
-    const box = tree.locator(".aos-aw-notebox");
-    await expect(box).toHaveAttribute("aria-label", "No teams yet");
-    await expect(box.locator("button")).toHaveText(["Seed the example team", "+ New team"]);
-    await expect(box.locator(".aos-aw-notehint")).toHaveText("It lands in persona/teams/example/. In a session: /team.");
-    // BENCH: every agent of yours, none gone because no team exists (the fixture's are all yours).
+    const list = content(win).locator(".aos-ag-list");
+    // Never set up (agents-chat D19): nothing to turn on, so Set up… alone; its chat takes no message.
+    await expect(list.locator(".aos-ag-hero .aos-ag-about")).toHaveText("Chief of Staff is off");
+    await expect(list.locator(".aos-ag-heroacts button")).toHaveText(["Set up…"]);
+    await expect(content(win).locator(".aos-ag-main")).toHaveAttribute("data-key", "persona");
+    await expect(content(win).locator(".aos-ag-main .aos-ag-composewhy")).toHaveText("The Chief of Staff is off: turn it on to chat with it here; your other agents still chat");
+    // AGENTS: every agent of yours, none seated because no team exists (the fixture's are all yours), and no team fold.
     const yours = (JSON.parse(fs.readFileSync(FX.v("brain/_index/agents.json"), "utf8")) as { agents: { id: string; origin: { scope: string } }[] }).agents
-      .filter((a) => a.origin.scope === "user" || a.origin.scope === "mirror").map((a) => `agent:${a.id}`);
+      .filter((a) => a.origin.scope === "user" || a.origin.scope === "mirror").map((a) => a.id);
     expect(yours.length).toBeGreaterThan(0);
-    await expect(tree.locator(".aos-aw-row[data-key='section:bench'] .aos-aw-count")).toHaveText(String(yours.length));
-    expect(await tree.locator(".aos-aw-row.is-agent").evaluateAll((rs) => rs.map((r) => (r as HTMLElement).dataset.key))).toEqual(yours);
-    await expect(content(win).locator(".aos-aw-counts")).toHaveText(`${yours.length} agents · 0 teams · 0 running · 0 gates`);
-    // The pane shows what it shows today with no team: the first agent of yours.
-    await expect(content(win).locator(".aos-aw-pane")).toHaveAttribute("data-node", yours[0]);
-    // + New team from the empty state opens the dialog.
-    await box.locator("button", { hasText: "+ New team" }).click();
+    expect(await list.locator(".aos-ag-row").evaluateAll((rs) => rs.map((r) => (r as HTMLElement).dataset.key))).toEqual(yours);
+    await expect(list.locator(".aos-ag-fold")).toHaveCount(0);
+    await expect(list.locator(".aos-ag-listacts button")).toHaveText(["+ New agent", "+ New team"]);
+    // + New team from the foot opens the dialog.
+    await list.locator(".aos-ag-listacts button", { hasText: "+ New team" }).click();
     await expect(win.locator(".modal.mod-aw-newteam h3")).toHaveText("New team");
     await win.keyboard.press("Escape");
     await expect(win.locator(".modal")).toHaveCount(0);
@@ -152,7 +146,7 @@ test.describe("a provider on record, Claude Code signed in", () => {
   });
   const app = useApp({ prepare: () => { state("claude", true)(); } });
 
-  test("Pulse is Home with a host signed in too; Agent Workspace closes the first section, after Code (no Sessions, remove-sessions D1); the mark returns to Pulse", async () => {
+  test("Pulse is Home with a host signed in too; Agents closes the first section, after Code (no Sessions, remove-sessions D1); the mark returns to Pulse", async () => {
     const { win } = app();
     const ids = await win.locator(".aos-wb-railtabs .aos-wb-railbtn").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.tab));
     expect(ids.slice(0, 4)).toEqual(["notifications", "pulse", "term", "agent-teams"]);
@@ -213,11 +207,11 @@ test.describe("a Codex-only machine", () => {
     await expect(content(win).locator(".aos-nt-actions button", { hasText: "Deep dive" })).toHaveAttribute("title", "Opens a Codex session in the vault running: codex '$agenticos:ask-brain tide tables'");
   });
 
-  test("Agent Workspace: Needs you's Redirect runs the lead through codex", async () => {
+  test("Agents: a gate's Redirect in the Chief of Staff's chat runs the lead through codex", async () => {
     const { win } = app();
     await openTab(win, "agent-teams");
-    await content(win).locator(".aos-aw-tree .aos-aw-row[data-key='needs']").click();
-    const redirect = content(win).locator(".aos-aw-pane[data-node='needs'] .aos-at-gate", { hasText: "harbor-01" }).locator("button", { hasText: "Redirect" });
+    await content(win).locator(".aos-ag-hero").click();
+    const redirect = content(win).locator(".aos-ag-main[data-key='persona'] .aos-ag-gate .aos-at-gate", { hasText: "harbor-01" }).locator("button", { hasText: "Redirect" });
     await expect(redirect).toHaveText("Redirect ❯_");
     await expect(redirect).toHaveAttribute("title", /in Codex/);
     // It runs: the lead's session starts in Code through codex (the fixture's codex is a stub that echoes).
@@ -226,7 +220,7 @@ test.describe("a Codex-only machine", () => {
     await expect.poll(() => terminalText(win), { timeout: 10_000 }).toContain("[fixture codex stub] The user is redirecting the Discuss gate on harbor-01");
   });
 
-  test("Agent Workspace: + New team's lead picker offers only your agents with a Codex file; Create is refused in this read-only app, its aos team new argv logged", async () => {
+  test("Agents: + New team's lead picker offers only your agents with a Codex file; Create is refused in this read-only app, its aos team new argv logged", async () => {
     const h = app();
     const { win } = h;
     // One agent of yours on Codex, as `aos agents sync` lists a <name>.toml in Codex's agents folder; the fixture's own
@@ -245,8 +239,8 @@ test.describe("a Codex-only machine", () => {
         });
       });
       await openTab(win, "agent-teams");
-      await expect(content(win).locator(".aos-aw-tree .aos-aw-row[data-key='agent:harbor-pilot']")).toHaveCount(1);
-      await content(win).locator("button.aos-aw-new").click();
+      await expect(content(win).locator(".aos-ag-list .aos-ag-row[data-key='harbor-pilot']")).toHaveCount(1);
+      await content(win).locator(".aos-ag-listacts button", { hasText: "+ New team" }).click();
       const dlg = win.locator(".modal.mod-aw-newteam");
       await expect(dlg.locator("input.aos-aw-newname")).toBeFocused();
       const lead = dlg.locator("select.aos-aw-newlead");
@@ -268,11 +262,13 @@ test.describe("a Codex-only machine", () => {
     }
   });
 
-  test("Agent Workspace: an agent's profile offers ❯_ codex alone, off with why while the agent has no Codex file", async () => {
+  test("Agents: an agent's panel offers ❯_ codex alone, off with why while the agent has no Codex file", async () => {
     const { win } = app();
     await openTab(win, "agent-teams");
-    await content(win).locator(".aos-aw-tree .aos-aw-row[data-key='agent:team-builder']").first().click();
-    const pane = content(win).locator(".aos-aw-pane[data-node='agent:team-builder']");
+    await win.evaluate(() => (window as unknown as { aosHost: { app: { workspace: { getLeavesOfType(v: string): Array<{ view: { open(t: object): boolean } }> } } } })
+      .aosHost.app.workspace.getLeavesOfType("agentic-os-workbench")[0].view.open({ tab: "agent-teams", node: "agent:team-builder" }));
+    await expect(content(win).locator(".aos-ag-main")).toHaveAttribute("data-key", "team-builder");
+    const pane = content(win).locator(".aos-ag-panel");
     // The fixture's agents are Claude Code's, and sharing needs both hosts: nothing has copied this one into Codex.
     const run = pane.locator("button.aos-aw-run");
     await expect(run).toHaveText(["❯_ codex"]);
@@ -662,11 +658,11 @@ test.describe("both hosts", () => {
     await expect(content(win).locator(".aos-nt-actions").first().locator("button", { hasText: "Deep dive" })).toHaveText(["Deep dive ❯_ claude", "Deep dive ❯_ codex"]);
   });
 
-  test("Agent Workspace: a gate in Needs you has one Redirect button per host", async () => {
+  test("Agents: a gate in the Chief of Staff's chat has one Redirect button per host", async () => {
     const { win } = app();
     await openTab(win, "agent-teams");
-    await content(win).locator(".aos-aw-tree .aos-aw-row[data-key='needs']").click();
-    const gate = content(win).locator(".aos-aw-pane[data-node='needs'] .aos-at-gate", { hasText: "harbor-01" });
+    await content(win).locator(".aos-ag-hero").click();
+    const gate = content(win).locator(".aos-ag-main[data-key='persona'] .aos-ag-gate .aos-at-gate", { hasText: "harbor-01" });
     await expect(gate.locator("button", { hasText: "Redirect" })).toHaveText(["Redirect ❯_ claude", "Redirect ❯_ codex"]);
   });
 
@@ -848,24 +844,49 @@ test.describe("a runtime that predates aos config (before 0.17)", () => {
   });
 });
 
-test.describe("no teams yet, with the Agent Teams surface on", () => {
-  const app = useApp({ env: { AOS_APP_WRITE: "teams" }, prepare: () => fs.rmSync(FX.v("persona/teams"), { recursive: true, force: true }) });
+test.describe("a Codex-only machine, with the Agents chat surface on", () => {
+  // agents-chat §5 (Codex only): a Codex agent's message runs `codex exec … --approve-for-me` through the stand-in codex,
+  // and its conversation opens in Code as a Codex terminal.
+  const app = useApp({
+    env: { AOS_APP_WRITE: "agent-chat", AOS_NO_CLAUDE: undefined, AOS_NO_CODEX: undefined, AOS_CODEX_BIN: CODEX_STUB },
+    prepare: () => {
+      editJson(agenticos, (j) => { j.hosts.claude.enabled = false; j.hosts.codex.enabled = true; });
+      installChatStubs();
+      const toml = path.join(FX.home, ".codex", "agents", "assistant.toml");
+      fs.mkdirSync(path.dirname(toml), { recursive: true });
+      fs.writeFileSync(toml, 'name = "assistant"\ndescription = "Keeps the reading list"\ndeveloper_instructions = "You are assistant. Keep the reading list in notes/."\n');
+      aos("agents", "sync");
+    },
+  });
 
-  test("Seed the example team runs aos team init, which writes the example team and selects it (AW4)", async () => {
-    const { win } = app();
+  test("Agents: the composer runs a turn through codex and its reply lands in the chat; Open in Code opens it as a Codex terminal", async () => {
+    const h = app();
+    const { win } = h;
     await openTab(win, "agent-teams");
-    const tree = content(win).locator(".aos-aw-tree");
-    await expect(tree.locator(".aos-aw-row[data-key='teams:none']")).toHaveText("No teams yet");
-    await tree.locator(".aos-aw-notebox button", { hasText: "Seed the example team" }).click();
-    await expect(win.locator(".notice-container")).toContainText("seeded persona/teams/example/ from the example team");
-    await expect.poll(() => fs.existsSync(FX.v("persona/teams/example/TEAM.md"))).toBe(true);
-    // The note gives way to the team, which is selected and shown; the header counts it.
-    await expect(tree.locator(".aos-aw-row[data-key='teams:none']")).toHaveCount(0);
-    await expect(tree.locator(".aos-aw-row[data-key='team:example']")).toHaveAttribute("aria-selected", "true");
-    await expect(content(win).locator(".aos-aw-pane")).toHaveAttribute("data-node", "team:example");
-    await expect(content(win).locator(".aos-aw-pane .aos-aw-teamline")).toContainText("3 members");
-    await expect(content(win).locator(".aos-aw-counts")).toContainText("· 1 team ·");
-    expect((await app().guard()).map((e) => `${e.kind} ${e.what}`)).toEqual([]);
+    await content(win).locator(".aos-ag-list .aos-ag-row[data-key='assistant']").click();
+    const main = content(win).locator(".aos-ag-main");
+    await expect(main).toHaveAttribute("data-key", "assistant");
+    const box = main.locator("textarea.aos-ag-msgbox");
+    await expect(main.locator(".aos-ag-composewhy")).toHaveCount(0);
+    await box.fill("Which comes first?");
+    await box.press("Enter");
+    await expect(main.locator(".aos-ag-msg.is-agent").last()).toContainText("Codex says: the harbour chart is", { timeout: 30_000 });
+    const call = codexCalls().find((c) => c.argv.includes("exec") && c.argv.includes("--approve-for-me"));
+    expect(call).toBeTruthy();
+    expect(call!.stdin).toContain("Which comes first?");
+    expect(claudeCalls()).toEqual([]);
+    // Its session is Codex's: Open in Code types this vault's agent.js attach into a terminal Code lists as Codex's.
+    const open = main.locator("button.aos-ag-opencode");
+    await expect(open).toBeEnabled({ timeout: 15_000 });
+    await open.click();
+    await expect(rail(win, "term")).toHaveClass(/is-active/);
+    await expect.poll(async () => (await terminalText(win)).replace(/\s+/g, " "), { timeout: 10_000 }).toContain("'attach' 'assistant'");
+    const row = content(win).locator(".aos-tl-row.is-active");
+    await expect(row).toHaveAttribute("data-host", "codex");
+    await expect(row.locator(".aos-tl-sub")).toHaveText(/^Codex · /);
+    await expect(row.locator(".aos-tl-origin")).toHaveText("from Agents");
+    expect(await guardWrites(h)).toEqual([]);
+    expect((await h.guard()).filter((e) => e.kind === "spawn")).toEqual([]);
   });
 });
 

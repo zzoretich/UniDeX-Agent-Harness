@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "routines": {
+    "inbox-sweep": { "lastRunAt": "2026-11-27T08:00:02.000Z", "lastExit": 0, "lastCostUsd": 0.12, "lastDurationMs": 41000, "failStreak": 0, "lastTrigger": "schedule", "lastError": null },
+    "sitrep": { "lastRunAt": "2026-11-27T09:00:00.000Z", "lastExit": 0, "lastCostUsd": 0.31, "lastDurationMs": 90000, "failStreak": 0, "lastTrigger": "schedule", "lastError": null }
+  },
+  "synced": {},
+  "syncedAt": null
+}

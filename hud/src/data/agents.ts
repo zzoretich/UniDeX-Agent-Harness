@@ -20,6 +20,8 @@ export interface AgentRow {
   on: Record<AgentHost, AgentSide | null>;
   readOnly: boolean;
   status: string; note: string | null;
+  /** The agent file's `color` (the Agents tab's avatar, agents-chat D5): one lowercase word; absent when it has none. */
+  color?: string;
 }
 export interface AgentsCache {
   scannedAt: string | null;
@@ -32,6 +34,8 @@ export interface AgentsCache {
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
 const SCOPES: AgentScope[] = ["user", "mirror", "plugin", "config"];
+/** lib/agents.js COLOR_RE: what a row's color may be. */
+const COLOR_RE = /^[a-z][a-z0-9-]{0,23}$/;
 const RUN_FOR: Record<AgentHost, string> = { claude: "claude ", codex: "codex " };
 
 function sideFrom(v: unknown, host: AgentHost): AgentSide | null {
@@ -51,12 +55,14 @@ function rowFrom(v: unknown): AgentRow | null {
   const on = obj(o.on) ?? {};
   const host = origin.host === "codex" ? "codex" : "claude";
   const scope = SCOPES.includes(origin.scope as AgentScope) ? origin.scope as AgentScope : "user";
+  const color = str(o.color)?.trim().toLowerCase() ?? null;
   return {
     id, name: str(o.name) ?? id, description: str(o.description) ?? "",
     origin: { host, scope, plugin: str(origin.plugin), path: str(origin.path) ?? "" },
     on: { claude: sideFrom(on.claude, "claude"), codex: sideFrom(on.codex, "codex") },
     readOnly: o.readOnly === true,
     status: str(o.status) ?? "listed", note: str(o.note),
+    ...(color && COLOR_RE.test(color) ? { color } : {}),
   };
 }
 

@@ -2,7 +2,8 @@
 // and Agents, on a machine with both session hosts (sharing on). unshare and share run `aos skills|agents exclude|include
 // <id>`: the runtime rewrites brain/config.json's exclude list, then syncs, which removes the item's mirror in the other
 // host's folder or writes it again. The tests read the config, the mirror and the runtime's cache after each click. An
-// agent is shared or unshared from its profile in Agent Workspace (agent-workspace D11), whose header has sync now (D13).
+// agent is shared or unshared from its side panel's HOSTS block in the Agents tab (agents-chat D15); the old header's
+// sync now went with the Agent Workspace console (D16), and the tab still syncs a stale agents list on its own.
 
 import { expect, test, type Page } from "@playwright/test";
 import * as fs from "node:fs";
@@ -119,14 +120,16 @@ test("Skills: unshare records the exclusion and removes the Codex copy; share wr
   expect(others()).toEqual(othersBefore);
 });
 
-test.describe("an agent's profile in Agent Workspace", () => {
-  // AW16: unshare removes the Codex agent file; share writes it back byte for byte.
+test.describe("an agent's side panel in Agents", () => {
+  // AG8: unshare removes the Codex agent file; share writes it back byte for byte.
   test("unshare / share", async () => {
     const { win } = app();
     await openTab(win, "agent-teams");
-    await expect(C(win).locator(".aos-aw-sharing")).toHaveText(/^sharing on · as of \d+[sm] ago$/);
-    await C(win).locator(".aos-aw-tree .aos-aw-row[data-key='agent:team-reviewer']").first().click();
-    const pane = C(win).locator(".aos-aw-pane[data-node='agent:team-reviewer']");
+    // team-reviewer sits in the Example team, folded: an agent: link opens its fold and shows its chat and panel.
+    await win.evaluate(() => (window as unknown as { aosHost: { app: { workspace: { getLeavesOfType(v: string): Array<{ view: { open(t: object): boolean } }> } } } })
+      .aosHost.app.workspace.getLeavesOfType("agentic-os-workbench")[0].view.open({ tab: "agent-teams", node: "agent:team-reviewer" }));
+    await expect(C(win).locator(".aos-ag-main")).toHaveAttribute("data-key", "team-reviewer");
+    const pane = C(win).locator(".aos-ag-panel");
     const hosts = pane.locator(".aos-aw-sec[data-sec='hosts']");
     const shareButton = (label: "share" | "unshare") => hosts.locator("button.aos-aw-share", { hasText: new RegExp(`^${label}$`) });
     const file = agentMirror("team-reviewer");
@@ -159,7 +162,7 @@ test.describe("an agent's profile in Agent Workspace", () => {
   });
 });
 
-test("sync now runs the runtime's sync and the list re-renders from its cache (SK2, AW3)", async () => {
+test("sync now runs the runtime's sync and the list re-renders from its cache (SK2)", async () => {
   const { win } = app();
   // Skills: its tab's own sync now.
   await openTab(win, "skills");
@@ -168,13 +171,6 @@ test("sync now runs the runtime's sync and the list re-renders from its cache (S
   await expect(win.locator(".notice-container")).toContainText("▶ aos.js skills sync");
   await expect.poll(() => cache("skills").sync.at, { timeout: 30_000 }).not.toBe(skillsAt);
   await expect(C(win).locator(".aos-rt-note").first()).toHaveText(/ · as of \d+s ago$/);
-  // Agents: the Agent Workspace header's sync now (agent-workspace D13), and its sharing state's age.
-  await openTab(win, "agent-teams");
-  const agentsAt = cache("agents").sync.at;
-  await C(win).locator("button.aos-aw-sync").click();
-  await expect(win.locator(".notice-container")).toContainText("▶ aos.js agents sync");
-  await expect.poll(() => cache("agents").sync.at, { timeout: 30_000 }).not.toBe(agentsAt);
-  await expect(C(win).locator(".aos-aw-sharing")).toHaveText(/^sharing on · as of \d+s ago$/);
 });
 
 test("with only Skills & Agents on, other surfaces stay refused: a To-Do tick cannot write TODO.md", async () => {

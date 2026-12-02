@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { createRequire } from "module";
 import {
   parseAgents, readAgents, agentsStale, groupAgents, filterAgents, agentCounts, sourceLabel, statusChip, runCommand, asOf, addable, addableOn, AGENTS_PATH,
 } from "./agents";
@@ -115,4 +116,23 @@ test("addableOn: only the given hosts' files count, each named as the agent (a n
   // pr-explorer: its Codex file is pr_explorer.toml, so only its Claude Code copy (pr-explorer.md) is found by that name.
   assert.deepEqual([addableOn(prExplorer, ["codex"]), addableOn(prExplorer, ["claude"]), addable(prExplorer)], [false, true, true]);
   assert.equal(addableOn(reviewer, []), false, "no host on: nothing can lead");
+});
+
+test("parseAgents: a row's color is the agent file's, one lowercase word (agents-chat D5); the runtime's sync writes it", () => {
+  const c = parseAgents(JSON.stringify({ schema: 1, agents: [{ id: "a", color: "Green" }, { id: "b", color: null }, { id: "c", color: "<b>red</b>" }, { id: "d" }] }));
+  assert.deepEqual(c.agents.map((r) => r.color), ["green", undefined, undefined, undefined]);
+  assert.equal("color" in c.agents[1], false, "no color: no key, as a cache from before it");
+  // lib/agents.js's own rows (a dry run in a temp world: nothing written) read the same
+  const S = createRequire(__filename)(path.resolve(__dirname, "../../../brain/scripts/lib/agents.js"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "aos-agents-hud-color-"));
+  const r = {
+    claudeAgents: path.join(base, "claude", "agents"), claudePlugins: path.join(base, "claude", "plugins", "installed_plugins.json"),
+    claudeSettings: path.join(base, "claude", "settings.json"), codexAgents: path.join(base, "codex", "agents"), codexConfig: path.join(base, "codex", "config.toml"),
+  };
+  fs.mkdirSync(r.claudeAgents, { recursive: true });
+  fs.writeFileSync(path.join(r.claudeAgents, "assistant.md"), "---\nname: assistant\ndescription: Helps\ncolor: purple\n---\n\nHelp.\n");
+  fs.writeFileSync(path.join(r.claudeAgents, "researcher.md"), "---\nname: researcher\ndescription: Reads\n---\n\nRead.\n");
+  const { cache } = S.sync({ userCfg: { hosts: { claude: { enabled: true }, codex: { enabled: true } } }, roots: r, dryRun: true });
+  const rows = parseAgents(JSON.stringify(cache)).agents;
+  assert.deepEqual(rows.map((x) => [x.id, x.color]), [["assistant", "purple"], ["researcher", undefined]]);
 });

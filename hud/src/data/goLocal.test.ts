@@ -45,6 +45,12 @@ test("the Chief of Staff's models are the chief role's (config.default.json), wo
   assert.match(staysHosted([])[0], /Claude Code or Codex, once you add one/);
 });
 
+test("an agent chat turn (agent:<id>) stays on its host: never counted as work that moves local, and the card says so", () => {
+  const ledger = [row(day(15), "agent:assistant", 0.4), row(day(15), "agent:persona", 0.6), row(day(15), "summary", 0.02)].join("\n");
+  assert.deepEqual(backgroundSpend(ledger, NOW), { usd: 0.02, calls: 1 });
+  assert.match(staysHosted(["claude"])[0], /your agents' chats/);
+});
+
 test("migrateArgs: exactly the argv the migrate surface admits", () => {
   assert.deepEqual(migrateArgs("apply", true), ["migrate", "local-first", "--apply", "--chief", "--json"]);
   assert.deepEqual(migrateArgs("apply"), ["migrate", "local-first", "--apply", "--json"]);

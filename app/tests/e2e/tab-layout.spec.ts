@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { RAIL_ORDER, content, emulateViewport, openTab, resizeHud, useApp } from "./harness";
+import { RAIL_ORDER, content, drawer, emulateViewport, openTab, resizeHud, useApp } from "./harness";
 
 // Every tab draws into one content area. A tab must never leave its own layout on it for the next one: in 1.4.0 the Term
 // deck's classes (aos-term, aos-term-deck: a row) stayed after a visit to Term, and every tab after it was laid out in a
@@ -7,13 +7,26 @@ import { RAIL_ORDER, content, emulateViewport, openTab, resizeHud, useApp } from
 
 const app = useApp();
 const C = () => content(app().win);
-const box = async (win: Page, selector: string) => {
-  const b = await content(win).locator(selector).first().boundingBox();
-  if (!b) throw new Error(`${selector} has no box`);
-  return b;
+interface Box { x: number; y: number; width: number; height: number }
+/** The first match's box in the content area, read in the page in one step and polled until it has one. A tab redraws
+ *  whole as its reads land (Agents does when the agents sync or `aos agent list` answers, later on a slower machine), and
+ *  a box read in two steps (find the element, then measure it) from an element a redraw replaced in between is null: so
+ *  was the panel's on CI. */
+const box = async (win: Page, selector: string): Promise<Box> => {
+  const read = { box: null as Box | null };
+  await expect.poll(async () => {
+    read.box = await content(win).evaluate((root, s) => {
+      const el = root.querySelector(s);
+      if (!el || !el.getClientRects().length) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    }, selector);
+    return read.box;
+  }, { message: `${selector} has no box` }).not.toBeNull();
+  return read.box as Box;
 };
 
-test("after Code and Agent Workspace, the content area carries none of their classes", async () => {
+test("after Code and Agents, the content area carries none of their classes", async () => {
   const { win } = app();
   await openTab(win, "agent-teams");
   await openTab(win, "term");
@@ -21,7 +34,7 @@ test("after Code and Agent Workspace, the content area carries none of their cla
     await openTab(win, t);
     const cls = ((await C().getAttribute("class")) ?? "").split(/\s+/);
     expect(cls, t).toContain("aos-wb-content");
-    expect(cls.filter((c) => c.startsWith("aos-term") || c === "aos-at" || c.startsWith("aos-aw")), t).toEqual([]);
+    expect(cls.filter((c) => c.startsWith("aos-term") || c === "aos-at" || c.startsWith("aos-aw") || c.startsWith("aos-ag")), t).toEqual([]);
   }
 });
 
@@ -53,14 +66,17 @@ test("after a visit to Code, the tabs keep their layout: lists beside their read
   expect(xs.length).toBeGreaterThan(2);
   expect(new Set(xs).size).toBe(1);
 
-  // Agent Workspace (agent-workspace D4): the header above, the tree on the left, the selected node's pane beside it.
+  // Agents (agents-chat D3): the list on the left, the chat beside it, the side panel on the right, all on one row with
+  // no header above.
   await openTab(win, "agent-teams");
-  const head = await box(win, ".aos-aw-head");
-  const tree = await box(win, ".aos-aw-side");
-  const node = await box(win, ".aos-aw-pane");
-  expect(head.y + head.height).toBeLessThanOrEqual(tree.y + 1);
-  expect(tree.x + tree.width).toBeLessThanOrEqual(node.x + 1);
-  expect(Math.abs(tree.y - node.y)).toBeLessThan(2);
+  const list = await box(win, ".aos-ag-list");
+  const chat = await box(win, ".aos-ag-main");
+  const aside = await box(win, ".aos-ag-panel");
+  expect(list.x + list.width).toBeLessThanOrEqual(chat.x + 1);
+  expect(chat.x + chat.width).toBeLessThanOrEqual(aside.x + 1);
+  expect(Math.abs(list.y - chat.y)).toBeLessThan(2);
+  expect(Math.abs(chat.y - aside.y)).toBeLessThan(2);
+  expect(await C().locator(".aos-aw-head").count()).toBe(0);
 });
 
 test("after a visit to Code, Spaces keeps its three panes side by side, and below 1100 px folds the right pane under the dossier (spaces-redesign D3)", async () => {
@@ -115,5 +131,41 @@ test("after a visit to Code, Spaces keeps its three panes side by side, and belo
     await expect.poll(async () => (await box(win, ".aos-spc-right")).y - (await box(win, ".aos-spc-centre")).y).toBeLessThan(2);
   } finally {
     await undo();
+  }
+});
+
+test("Agents in a narrow tab (the window at its narrowest, a drawer open beside it): the chat keeps its width, and the panel goes under the list and the chat (agents-chat D3)", async () => {
+  const h = app();
+  const { win } = h;
+  await openTab(win, "agent-teams");
+  try {
+    // 960 px (the window's minWidth) less the rail and What's new's 320 px drawer leaves the tab about 550 px. Three panes
+    // in a row left the chat none: on CI's 1024 px screen with Getting started open, the composer had no width at all.
+    await resizeHud(h.app, { width: 960, height: 700 });
+    await win.locator('.aos-wb-railfoot [data-action="help"]').click();
+    await win.locator('.aos-tour-menu [data-key="whats-new"]').click();
+    await expect(drawer(win).locator(".aos-tour-whatsnew")).toBeVisible();
+    await expect.poll(async () => {
+      const c = await box(win, ".aos-ag-main");
+      return (await box(win, ".aos-ag-panel")).y >= c.y + c.height - 1;
+    }).toBe(true);
+    const list = await box(win, ".aos-ag-list");
+    const chat = await box(win, ".aos-ag-main");
+    const form = await box(win, ".aos-ag-compose");
+    const aside = await box(win, ".aos-ag-panel");
+    // The list and the chat side by side, the chat wide enough to read its cards and type in.
+    expect(list.x + list.width).toBeLessThanOrEqual(chat.x + 1);
+    expect(Math.abs(list.y - chat.y)).toBeLessThan(2);
+    expect(chat.width).toBeGreaterThanOrEqual(240);
+    expect(form.width).toBeGreaterThanOrEqual(180);
+    expect(form.x + form.width).toBeLessThanOrEqual(chat.x + chat.width + 1);
+    // The panel under both, across the tab, which scrolls to it; nothing runs out sideways.
+    expect(Math.abs(aside.x - list.x)).toBeLessThan(2);
+    expect(aside.x + aside.width).toBeLessThanOrEqual(chat.x + chat.width + 1);
+    expect(await C().locator(".aos-ag-body").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  } finally {
+    const close = drawer(win).locator(".aos-wb-draweractions a", { hasText: "✕" });
+    if (await close.count()) await close.click();
+    await resizeHud(h.app, { width: 1480, height: 920 });
   }
 });

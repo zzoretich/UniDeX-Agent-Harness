@@ -2,6 +2,17 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2.11.0",
+      "entries": [
+        {
+          "id": "agents-chat",
+          "title": "Agents: a chat with each of your agents",
+          "body": "Agent Workspace is now Agents: a chat with each of your agents, your Chief of Staff on top. A message runs in the background, even with the app closed, and the reply comes into the chat. Anything outside an agent's own folders asks first on a card, team gates show in the Chief of Staff's chat, and each agent has a side panel with its settings, folders, routines, memory and work. **+ New agent** makes one that asks for its job.",
+          "steps": ["agents.list", "agents.hero", "agents.chat", "agents.cards", "agents.panel", "agents.new"]
+        }
+      ]
+    },
+    {
       "version": "2.10.0",
       "entries": [
         {
@@ -34,7 +45,7 @@
           "id": "agent-workspace",
           "title": "Agents and teams in one tab",
           "body": "Agents and Agent Teams are now one tab, Agent Workspace. On the left, a tree of your teams with their members, the bench of agents on no team, and plugin agents. On the right, what you pick: every gate waiting on you, a team's Activity, its Items as a list or the board, its Channel and Settings, or an agent's profile with its seats, hosts and recent runs. + New team makes a team with a lead you pick.",
-          "steps": ["agent-workspace.tree", "agent-workspace.needs", "agent-workspace.activity", "agent-workspace.items", "agent-workspace.agent", "agent-workspace.sync"]
+          "steps": ["agents.list", "agents.panel"]
         }
       ]
     },
