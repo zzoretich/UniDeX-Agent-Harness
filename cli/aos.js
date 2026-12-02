@@ -1553,6 +1553,10 @@ async function uninstall(flags) {
   const link = path.join(os.homedir(), '.local', 'bin', 'aos');
   try { if (fs.readlinkSync(link).endsWith('/brain/scripts/bin/aos')) { fs.unlinkSync(link); out.log(`removed ${link}`); } } catch { /* absent */ }
   try { fs.unlinkSync(configPath()); out.log(`removed ${configPath()}`); } catch { /* absent */ }
+  // Each agent's control folder (allow.json's Always rules, its cards and queue: agents-chat D21) goes with the config,
+  // so a reinstall never inherits an old agent's rules (final review F8). A link there is removed, never followed.
+  const agentsDir = path.join(path.dirname(configPath()), 'agenticos-agents');
+  try { fs.lstatSync(agentsDir); fs.rmSync(agentsDir, { recursive: true, force: true }); out.log(`removed ${agentsDir}`); } catch { /* absent */ }
   if (!cfg || !cfg.vault) { out.log('no vault recorded; done'); return 0; }
   if (flags.keepVault) { out.log(`kept vault ${cfg.vault}`); return 0; }
   // --yes means "accept defaults, no prompts", and the default here is to keep the vault: it never prompts and it

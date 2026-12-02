@@ -255,3 +255,22 @@ test('the local engine down at resolve, or failing mid-call: the heuristic summa
   assert.deepEqual([out.status, report.provider, report.counts.localDown], ['ok', 'none', 1]);
   assert.match(fs.readFileSync(PATHS.SESSION_MD, 'utf8'), /- Asked: please fix the scanner/);
 });
+
+// Final review F4: Open in Code runs an agent's session (the Chief of Staff's chat session too) as an interactive session
+// with AOS_AGENT_ID set (agent-manage.js attachAgent). Its Stop hook never writes its summary into the user's BRAIN.md
+// Last Session, SESSION.md or daily note: that conversation is the agent's, not the user's working memory.
+test('a session with AOS_AGENT_ID set (Open in Code) writes no summary: skipped / agent-session, no provider call (F4)', async () => {
+  fs.writeFileSync(PATHS.SESSION_MD, TEMPLATE);
+  fs.writeFileSync(PATHS.BRAIN_MD, '# BRAIN\n\n## Last Session\n- **Date**: 2026-01-01\n- **Auto-summary**: old\n');
+  const CLAUDE = { name: 'claude', reason: 'forced', capabilities: { chat: true }, chat: async () => { throw new Error('must not be called'); } };
+  const transcript = [U('you are assistant: sort the reading list'), A('sorted')];
+  for (const [provider, id] of [[CLAUDE, 'assistant'], [NONE, 'persona']]) {
+    const report = fakeReport();
+    const out = await summaryCycle({ transcript, transcriptText: jsonl(...transcript), provider, report, env: { AOS_AGENT_ID: id } });
+    assert.deepEqual([out.status, report.status, report.reason], ['skipped', 'skipped', 'agent-session'], id);
+  }
+  assert.equal(fs.readFileSync(PATHS.SESSION_MD, 'utf8'), TEMPLATE);
+  assert.match(fs.readFileSync(PATHS.BRAIN_MD, 'utf8'), /Auto-summary\*\*: old/);
+  const { agentSession } = require('../lib/hook-entry.js');
+  assert.deepEqual([agentSession({ AOS_AGENT_ID: 'assistant' }), agentSession({ AOS_AGENT_ID: '' }), agentSession({})], [true, false, false]);
+});

@@ -12,7 +12,7 @@
  */
 
 const { PATHS, dailyNotePath } = require('./lib/hook-entry.js').hookEntry();
-const { finishStop } = require('./lib/hook-entry.js');
+const { finishStop, agentSession } = require('./lib/hook-entry.js');
 const { parseEntries } = require('./lib/transcript.js');
 const fs = require('fs');
 const path = require('path');
@@ -93,9 +93,12 @@ async function runDetachedSummary() {
  *   ollama/claude → summarizeSession through provider.chat; skipped/no-summary or
  *                   skipped/junk-summary when there is nothing worth writing. The local engine failing mid-call
  *                   (a connection-class error) goes heuristic too.
+ * An agent's session opened in Code (AOS_AGENT_ID in `env`, hook-entry agentSession) is skipped / agent-session before
+ * anything: its conversation never becomes the user's Last Session or working memory (final review F4).
  */
 async function summaryCycle({ transcript, transcriptText = '', provider, chatFn, report, date = today,
-  now = new Date().toLocaleString('en-US', { hour12: false }) }) {
+  now = new Date().toLocaleString('en-US', { hour12: false }), env = process.env }) {
+  if (agentSession(env)) { report.skip('agent-session'); return { status: 'skipped' }; }
   const p = provider || await getProvider('session-summary');
   report.provider = p.name;
 
@@ -166,7 +169,7 @@ function readStdinAndRun() {
 
       const marker = markerPath(summaryMarkerName(input));
       const nowMs = Date.now();
-      if (shouldSummarize({ prompts: parsed.prompts, last: readSummaryMarker(marker), now: nowMs, ...summaryPolicy() })) {
+      if (!agentSession() && shouldSummarize({ prompts: parsed.prompts, last: readSummaryMarker(marker), now: nowMs, ...summaryPolicy() })) {
         writeSummaryMarker(marker, { prompts: parsed.prompts, at: nowMs }); // mark now so we don't spawn twice
         const child = spawn(process.execPath, [__filename], {
           detached: true,

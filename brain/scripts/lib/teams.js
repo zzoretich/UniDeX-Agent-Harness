@@ -504,7 +504,7 @@ function memberIdFor(teamId, agent) {
   return agent.toLowerCase().replace(new RegExp(`^${teamId}-`), '').replace(/[^a-z0-9-]/g, '-').replace(/^[^a-z]+/, '').slice(0, 40);
 }
 
-function addMember(t, { agent, env = process.env, claudeDir, codexDir }) {
+function addMember(t, { agent, name, env = process.env, claudeDir, codexDir }) {
   assertInteractive(env, 'Adding a member');
   if (!AGENT_RE.test(agent || '')) throw new UsageError(`bad agent name: ${agent || '(none)'}`);
   const where = agentFiles(agent, { claudeDir, codexDir });
@@ -513,7 +513,8 @@ function addMember(t, { agent, env = process.env, claudeDir, codexDir }) {
   if (!ID_RE.test(id)) throw new UsageError(`cannot derive a member id from ${agent}`);
   if (member(t, id)) throw new Refusal(`${t.id} already has a member ${id}`);
   const fields = {
-    id, name: titleCase(id), role: 'Member', agent, provider: where.claude ? 'claude' : 'codex',
+    // the seat goes by the name it was given (`aos agent new --name`), else its id's
+    id, name: typeof name === 'string' && name.trim() ? name.trim() : titleCase(id), role: 'Member', agent, provider: where.claude ? 'claude' : 'codex',
     model: 'inherit', effort: 'inherit', stage: ['all'], skills: [], voice: '', paused: false,
   };
   rewriteTeamMd(t, (text) => addMemberBlock(text, fields), env);

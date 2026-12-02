@@ -171,6 +171,7 @@ async function main(argv, {
         if (flags.name === undefined) throw new T.UsageError('new needs --name <text>');
         const r = AM.newAgent(v, id, { name: flags.name, host: flags.host, env, deps, ...(cfg ? { cfg } : {}) });
         say(`made ${id} on ${r.host === 'claude' ? 'Claude Code' : 'Codex'} (${r.file}); ${r.member ? `it joined the ${r.team} team` : `not seated: ${r.seat}`}`);
+        if (!r.indexed) err(`agent: brain/_index/agents.json does not list ${id} yet (${r.indexNote}); aos agents sync refreshes it\n`);
         return 0;
       }
       case 'set': {
@@ -223,7 +224,7 @@ async function main(argv, {
         const groups = require('./lib/agent-groups.js').listGroups(v, { env });
         if (flags.json) { out(`${JSON.stringify({ schema: 1, agents: rows, groups }, null, 2)}\n`); return 0; }
         if (!rows.length && !groups.length) { say('No agent chats yet. `aos agent send <id> -- <text>` starts one.'); return 0; }
-        const lines = rows.map((r) => `${r.id}  ${r.running ? 'working' : 'idle'}${r.queued ? ` · ${r.queued} queued` : ''}${r.held ? ' · open in Code' : ''}${r.last ? ` · last ${r.last.kind} ${r.last.ts}` : ''}`);
+        const lines = rows.map((r) => `${r.id}  ${r.running ? 'working' : 'idle'}${r.queued ? ` · ${r.queued} queued${r.stalled ? ' (no worker: send a message to run them, or stop)' : ''}` : ''}${r.held ? ' · open in Code' : ''}${r.last ? ` · last ${r.last.kind} ${r.last.ts}` : ''}`);
         for (const g of groups) lines.push(`group ${g.id}  ${g.members.length} member${g.members.length === 1 ? '' : 's'} · ${g.running.length ? `working: ${g.running.join(', ')}` : 'idle'}${g.last ? ` · last ${g.last.kind} ${g.last.ts}` : ''}`);
         say(lines.join('\n'));
         return 0;

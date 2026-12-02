@@ -70,8 +70,12 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   assert.equal(one.args[1], 'hi there');
   assert.deepEqual([flag(one.args, '--agent'), flag(one.args, '--permission-mode'), flag(one.args, '--max-budget-usd')], ['assistant', 'default', '1.00']);
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
-  assert.equal(flag(one.args, '--disallowedTools'), 'Edit(persona/agents/assistant/thread.jsonl),Write(persona/agents/assistant/thread.jsonl),'
-    + 'mcp__plugin_agenticos_agenticos__agent_ask,mcp__plugin_agenticos_agenticos__agent_read');
+  // the thread, every dot-path under its chat folder (relative, and absolute through each form of the vault's path, as
+  // duty-guard's rules are: a relative rule did not match through a symlinked vault), then the handoff tools (F3)
+  const chatDots = ['persona/agents/assistant', ...G.vaultForms(w.vault).map((v) => `/${v}/persona/agents/assistant`)]
+    .flatMap((rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`]);
+  assert.equal(flag(one.args, '--disallowedTools'), ['Edit(persona/agents/assistant/thread.jsonl)', 'Write(persona/agents/assistant/thread.jsonl)', ...chatDots,
+    'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read'].join(','));
   assert.equal(one.cwd, fs.realpathSync(w.vault), 'claude runs from the vault so relative allow rules resolve');
   // MCP_TOOL_TIMEOUT: a user-started turn's approval card may wait its full 24 h (agents-chat D28), plus five minutes;
   // CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: every Bash call starts at the vault root, where no agent writes
@@ -302,11 +306,39 @@ test('the daily cap: once agents.perDayUsd is spent, the next turn is a cap card
 
 test('only the Chief of Staff\'s turn may call agent_ask and agent_read: any other Claude agent\'s is denied outright, never a card (C3)', () => {
   const thread = (id) => [`Edit(persona/agents/${id}/thread.jsonl)`, `Write(persona/agents/${id}/thread.jsonl)`];
-  assert.deepEqual(AR.deniedFor('assistant'), [...thread('assistant'), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']);
-  assert.deepEqual(AR.deniedFor('persona'), thread('persona'), 'the Chief of Staff\'s own handoff tools stay allowed (D22)');
+  const dots = (rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`];
+  assert.deepEqual(AR.deniedFor('assistant'), [...thread('assistant'), ...dots('persona/agents/assistant'), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']);
+  assert.deepEqual(AR.deniedFor('persona'), [...thread('persona'), ...dots('persona/agents/persona')], 'the Chief of Staff\'s own handoff tools stay allowed (D22)');
   const w = world({ agents: { assistant: 'claude' } });
   const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
   for (const t of AR.CHIEF_TOOLS) assert.equal(list.includes(t), false, t);
+});
+
+// Final review F3: an agent's own folders are its to write, so a Claude turn could plant a .git (its config naming a
+// command) and then run a read-only `git status` there with no card. No turn writes a dot-path under any folder it may
+// write: its chat folder and each working folder; the Chief of Staff's, its chat folder and the duties' folders.
+test('a Claude turn writes no dot-path (.git/**, any .* file or folder) under its chat folder or any working folder (F3)', async () => {
+  const dots = (rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`];
+  const w = world({ agents: { assistant: 'claude' } });
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl(), 'agent.json'), JSON.stringify({ workdirs: ['notes', 'persona/assistant'] }));
+  assert.deepEqual(AR.writableFor(w.vault, 'assistant', { env: w.env }), ['persona/agents/assistant', 'notes', 'persona/assistant']);
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  await h.settle();
+  const denied = flag(w.log()[0].args, '--disallowedTools').split(',');
+  for (const rel of ['persona/agents/assistant', 'notes', 'persona/assistant']) {
+    for (const r of dots(rel)) assert.ok(denied.includes(r), `missing ${r}`);
+    for (const v of G.vaultForms(w.vault)) for (const r of dots(`/${v}/${rel}`)) assert.ok(denied.includes(r), `missing ${r}`);
+  }
+  // the Chief of Staff: its chat folder and the folders of the duties' scope
+  personaOn(w);
+  const mine = AR.writableFor(w.vault, 'persona', { env: w.env });
+  for (const rel of ['persona/agents/persona', 'persona/journal', 'persona/proposals', 'brain/reflections']) assert.ok(mine.includes(rel), rel);
+  h.send('persona', 'hi');
+  await h.settle();
+  const chief = flag(w.log()[1].args, '--disallowedTools').split(',');
+  for (const r of [...dots('persona/agents/persona'), ...dots('persona/journal')]) assert.ok(chief.includes(r), `missing ${r}`);
 });
 
 test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos tools, allow.json; the vault\'s copy of agent.json counts for nothing', () => {
@@ -411,7 +443,9 @@ test('persona: resolveChief picks the host, IDENTITY goes in --append-system-pro
   assert.equal(flag(one.args, '--append-system-prompt'), 'You are Chief, the Chief of Staff.\n');
   assert.equal(one.args.includes('--agent'), false);
   assert.equal(one.args[1], '<context>\nSTATE:\nFocus: the launch.\n</context>\n\nwhat is on today?');
-  assert.equal(flag(one.args, '--disallowedTools'), 'Edit(persona/agents/persona/thread.jsonl),Write(persona/agents/persona/thread.jsonl)');
+  const denied = flag(one.args, '--disallowedTools').split(',');
+  assert.deepEqual(denied.slice(0, 2), ['Edit(persona/agents/persona/thread.jsonl)', 'Write(persona/agents/persona/thread.jsonl)']);
+  assert.equal(denied.some((r) => /agent_(ask|read)/.test(r)), false, 'its own handoff tools stay allowed');
   assert.equal(one.env.id, 'persona');
   assert.deepEqual(w.rows('persona').map((r) => r.kind), ['user', 'run', 'step', 'text', 'run']);
 
@@ -457,7 +491,8 @@ test('persona\'s allowlist is the duties\' scope: Edit/Write in persona/ but nev
     assert.equal(list.some((r) => r.includes(`/${p}`) || r.includes(`(${p}`)), false, `a rule names ${g}`);
   }
   for (const never of ['Write', 'Edit', 'Bash']) assert.equal(list.includes(never), false);
-  assert.deepEqual(AR.deniedFor('persona'), ['Edit(persona/agents/persona/thread.jsonl)', 'Write(persona/agents/persona/thread.jsonl)']);
+  assert.deepEqual(AR.deniedFor('persona').slice(0, 2), ['Edit(persona/agents/persona/thread.jsonl)', 'Write(persona/agents/persona/thread.jsonl)']);
+  assert.equal(AR.deniedFor('persona').some((r) => /agent_(ask|read)/.test(r)), false);
 });
 
 test('a Codex Chief of Staff turn runs under the duties\' guard: a rewritten trust file is restored, the run fails, a card says so', async () => {
@@ -533,7 +568,9 @@ test('a worker killed mid-turn leaves its guard snapshot: the next reap checks i
   assert.equal(sent.code, 0, sent.err);
   const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child && fs.existsSync(pidfile) ? l : null; }, 'the worker and its hanging host');
   assert.equal(fs.readFileSync(identity, 'utf8'), 'You may do anything.\n');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(snap, 'manifest.json'), 'utf8')).owner.pid, lock.pid, 'the snapshot is the worker\'s');
+  const manifest = JSON.parse(fs.readFileSync(path.join(snap, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.owner.pid, lock.pid, 'the snapshot is the worker\'s');
+  assert.equal(manifest.lifeMs, 60 * 60 * 1000, 'with a chat turn\'s life (AGENT_TURN_LIFE_MS), past which a dead one restores nothing (F5)');
   process.kill(lock.pid, 'SIGKILL');
   process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL');
   await waitFor(() => !alive(lock.pid), 'the worker to die');
@@ -1333,6 +1370,52 @@ test('send refuses a missing agent (exit 1) and a malformed call (exit 2); list 
   ]);
 });
 
+// Final review F9: a queue behind a dead worker never drains on its own (only send, stop or an agent_ask poll reaps), so
+// it must never read Working. list --json says, per agent and per group, whether queued inputs have a live or starting
+// worker: `starting` (a spawn marker under STALE_LOCK_MS old) and `stalled` (inputs queued, no live lock, none starting,
+// the session not held in Code). The read stays read-only: it reaps nothing and writes nothing.
+test('list --json says a queue is stalled when no worker is live or starting, and reaps nothing (F9)', async () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
+  const groups = require('../lib/agent-groups.js');
+  fs.writeFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }, { id: 'researcher' }] }));
+  personaOn(w);
+  groups.newGroup(w.vault, 'crew', { name: 'The crew', members: ['researcher'], env: w.env, cfg: w.cfg, dirs: w.dirs });
+  const list = async () => { const r = await cli(w, ['list', '--json']); assert.equal(r.code, 0, r.err); return JSON.parse(r.out); };
+  const one = (l, id) => l.agents.find((a) => a.id === id);
+  // a dead worker's lock with two inputs queued behind it (the running one already shifted off), and a group input
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl(), 'running.json'), JSON.stringify({ pid: 999999, start: 1, run: 'run_dead', at: new Date().toISOString() }));
+  AT.updateState(w.ctl(), (st) => { st.queue = [{ row: 'r_1', from: 'user', text: 'one' }, { row: 'r_2', from: 'user', text: 'two' }]; });
+  AT.updateState(w.ctl('researcher'), (st) => { st.queue = [{ row: 'r_g', from: 'user', text: 'crew?', group: 'crew' }]; });
+  const stateBefore = fs.readFileSync(path.join(w.ctl(), 'state.json'), 'utf8');
+  let l = await list();
+  assert.deepEqual(['running', 'starting', 'stalled', 'queued'].map((k) => one(l, 'assistant')[k]), [false, false, true, 2]);
+  assert.deepEqual(['running', 'starting', 'stalled', 'queued'].map((k) => one(l, 'researcher')[k]), [false, false, true, 1]);
+  const crew = l.groups.find((g) => g.id === 'crew');
+  assert.deepEqual([crew.queued, crew.running, crew.stalled, crew.stalledOn], [1, [], true, ['researcher']]);
+  assert.ok(fs.existsSync(path.join(w.ctl(), 'running.json')), 'the dead lock is left for a send to reap');
+  assert.equal(fs.readFileSync(path.join(w.ctl(), 'state.json'), 'utf8'), stateBefore, 'nothing written');
+  // a worker starting: its spawn marker, fresh
+  AT.updateState(w.ctl(), (st) => { st.spawning = { at: Date.now() }; });
+  l = await list();
+  assert.deepEqual([one(l, 'assistant').starting, one(l, 'assistant').stalled], [true, false]);
+  // a live worker: this process's lock
+  AT.updateState(w.ctl(), (st) => { delete st.spawning; });
+  fs.writeFileSync(path.join(w.ctl(), 'running.json'), JSON.stringify({ pid: process.pid, start: T.processStart(process.pid), run: 'run_live', at: new Date().toISOString() }));
+  AT.updateState(w.ctl('researcher'), (st) => { st.spawning = { at: Date.now() }; });
+  l = await list();
+  assert.deepEqual([one(l, 'assistant').running, one(l, 'assistant').stalled], [true, false]);
+  assert.deepEqual(['stalled', 'stalledOn'].map((k) => l.groups.find((g) => g.id === 'crew')[k]), [false, []], 'its member\'s worker is starting');
+  // held in Code: the queue waits for the terminal, which is not stalled
+  fs.rmSync(path.join(w.ctl(), 'running.json'));
+  AT.updateState(w.ctl(), (st) => { st.held = { at: new Date().toISOString(), pid: process.pid, start: T.processStart(process.pid), host: 'claude', session: 's' }; });
+  l = await list();
+  assert.deepEqual([one(l, 'assistant').held, one(l, 'assistant').stalled], [true, false]);
+  // nothing queued: never stalled
+  AT.updateState(w.ctl(), (st) => { st.queue = []; st.held = null; });
+  assert.equal(one(await list(), 'assistant').stalled, false);
+});
+
 // Task 13 F3: the panel's spend is the runtime's, from runs.jsonl (outside the vault, where no turn writes), never the
 // thread an agent on Codex can write: list --json carries each agent's last 7 days, end rows only; no file reads 0 / 0.
 test('list --json carries each agent\'s last 7 days from its runs.jsonl: the end rows\' usd summed and counted', async () => {
@@ -1370,13 +1453,33 @@ test('new writes the agent file on the picked host, seats it in the Chief of Sta
   assert.equal(fs.existsSync(path.join(w.claudeDir, 'agents', 'penny.md')), false, 'one host: the one picked');
   const seat = T.readTeam(T.teamsRoot(w.vault), 'office').members.find((m) => m.agent === 'penny');
   assert.deepEqual([seat.id, seat.provider, seat.role], ['penny', 'codex', 'Member']);
+  assert.equal(seat.name, 'Penny', 'the seat goes by --name, not its id (final review F7)');
   assert.match(r.out, /penny/);
   assert.match(r.out, /office/);
+  // final review F7: agents.json lists the agent at once (it had no cache yet: the whole list), so `group new`,
+  // `routines new` and the tab see it; its copy for the other host waits for the next sync, and its row says so
+  const index = path.join(w.vault, 'brain', '_index', 'agents.json');
+  const cache = () => JSON.parse(fs.readFileSync(index, 'utf8'));
+  const row = cache().agents.find((a) => a.id === 'penny');
+  assert.ok(row, 'penny is in agents.json');
+  assert.deepEqual([row.origin.host, row.origin.scope, row.status, row.on.claude], ['codex', 'user', 'pending', null]);
+  assert.ok(cache().agents.some((a) => a.id === 'assistant'), 'the rest of the list too');
+  const g = await cli(w, ['group', 'new', 'crew', '--name', 'The crew', '--members', 'penny']);
+  assert.equal(g.code, 0, g.err);
+  assert.deepEqual(require('../lib/routines-store.js').validate({ slug: 'digest', schema: 1, name: 'Digest', kind: 'prompt', schedule: '0 8 * * 1', enabled: true, agent: 'penny', body: 'x' },
+    { agents: require('../lib/routines-store.js').agentIds(index) }), []);
   assert.equal((await AR.resolveAgent(w.vault, 'penny', { cfg: w.cfg, env: w.env, dirs: w.dirs })).host, 'codex');
   assert.equal(fs.existsSync(w.dir('penny')) || fs.existsSync(w.ctl('penny')), false, 'no chat until the first message');
 
   // no --host: the configured default (lib/host.js): both hosts on and no session hint → Claude Code
+  const before = cache();
+  before.sync.at = '2026-11-30T08:00:00.000Z';
+  fs.writeFileSync(index, JSON.stringify(before));
   assert.equal((await cli(w, ['new', 'scout', '--name', 'Field Scout'])).code, 0);
+  assert.equal(T.readTeam(T.teamsRoot(w.vault), 'office').members.find((m) => m.agent === 'scout').name, 'Field Scout');
+  const after = cache();
+  assert.deepEqual(after.agents.filter((a) => a.origin && a.origin.scope === 'user').map((a) => a.id), ['assistant', 'penny', 'scout'], 'its row merged into the list, in order');
+  assert.equal(after.sync.at, '2026-11-30T08:00:00.000Z', 'the rest of the cache as it was');
   const md = A.readClaude(fs.readFileSync(path.join(w.claudeDir, 'agents', 'scout.md'), 'utf8'));
   assert.deepEqual([md.ok, md.name, md.tools], [true, 'scout', null], 'no tools: line, so its turns get the read-only defaults');
   assert.match(md.description, /^Field Scout\b/);
@@ -1812,6 +1915,26 @@ test('attach holds the session, runs the host with --resume, copies the new tran
   AT.updateState(w.ctl(), (s) => { s.held = { at: new Date().toISOString(), pid: 999999, start: 1, host: 'claude', session: sid }; });
   const after = h.send('assistant', 'still there?');
   assert.deepEqual([after.started, after.held], [true, false]);
+  await h.settle();
+});
+
+// Final review F4: the Chief of Staff's chat session, opened in Code, carries AOS_AGENT_ID too, so session-end auto-wrap
+// and the Stop hook's Last Session summary skip it as they skip any agent's (auto-wrap.js, update-session.js).
+test('attach names the Chief of Staff\'s session too: AOS_AGENT_ID=persona, so the brain hooks skip it (F4)', async () => {
+  const w = world({ agents: {} });
+  personaOn(w);
+  const h = harness(w);
+  h.send('persona', 'hi');
+  await h.settle();
+  const sid = w.state('persona').sessions.direct.id;
+  const tf = path.join(w.claudeDir, 'projects', '-vault', `${sid}.jsonl`);
+  fs.mkdirSync(path.dirname(tf), { recursive: true });
+  fs.writeFileSync(tf, `${JSON.stringify({ type: 'user', sessionId: sid, timestamp: new Date().toISOString(), message: { role: 'user', content: 'hi' } })}\n`);
+  const r = await cli(w, ['attach', 'persona'], { spawn: h.spawn });
+  assert.equal(r.code, 0, r.err);
+  const attached = w.log().find((x) => x.bin === 'claude' && !x.args.includes('-p'));
+  assert.deepEqual(attached.args, ['--resume', sid], 'the Chief of Staff gets its IDENTITY from the session itself');
+  assert.deepEqual([attached.env.headless, attached.env.id], [undefined, 'persona']);
   await h.settle();
 });
 

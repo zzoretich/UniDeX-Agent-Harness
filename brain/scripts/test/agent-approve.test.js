@@ -260,12 +260,74 @@ test('always takes --rule, which must be the rule the request holds: a different
   }
   assert.equal(fs.existsSync(path.join(w.ctl(), 'allow.json')), false);
   assert.equal((await cli(w, ['decide', 'assistant', a.card, 'allow', '--rule', 'Bash(git status --short)'])).code, 2, '--rule goes with always only');
-  assert.equal((await cli(w, ['decide', 'assistant', a.card, 'allow', '--expect', 'a'.repeat(64)])).code, 2, '--expect goes with an instructions card only (fix round 1, R2)');
+  assert.equal((await cli(w, ['decide', 'assistant', a.card, 'always', '--rule', 'Bash(git status --short)', '--expect', 'a'.repeat(64)])).code, 2, '--expect goes with allow only');
+  assert.equal((await cli(w, ['decide', 'assistant', a.card, 'allow', '--expect', 'a'.repeat(64)])).code, 1, 'an approval card\'s allow checks --expect too (final review F1)');
   assert.equal(a.state.settled, false);
   const r = await cli(w, ['decide', 'assistant', a.card, 'always', '--rule', 'Bash(git status --short)']);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /Bash\(git status --short\) is in assistant's allow list/);
   assert.equal((await a.p).behavior, 'allow');
+});
+
+// Final review F1: Allow once is tied to the card shown. The request keeps the body the card shows, and an approval
+// card's allow takes --expect with its SHA-256, as an instructions card's does: a row rewritten to show a harmless call
+// (a Codex Chief of Staff can write any thread) gets a mismatch refused and the card left open. A plain allow (a user at
+// a terminal) still works.
+test('an approval card\'s allow --expect must be the SHA-256 of the body the request keeps: a mismatch is refused and the card stays open (F1)', async () => {
+  const w = world();
+  const hash = (t) => require('crypto').createHash('sha256').update(t, 'utf8').digest('hex');
+  const a = await ask(w, 'Bash', { command: 'git status --short' });
+  const reqFile = path.join(w.cards(), `${a.card}.request.json`);
+  assert.equal(JSON.parse(fs.readFileSync(reqFile, 'utf8')).body, a.row.body, 'the request keeps the body the card shows');
+  for (const shown of ['ls', a.row.body.toUpperCase(), `${a.row.body} `]) {
+    const r = await cli(w, ['decide', 'assistant', a.card, 'allow', '--expect', hash(shown)]);
+    assert.deepEqual([r.code, /the call shown is not the call requested/.test(r.err)], [1, true], shown);
+    assert.equal(a.state.settled, false, 'the card stays open');
+  }
+  assert.equal(fs.existsSync(path.join(w.cards(), `${a.card}.json`)), false, 'no answer was written');
+  for (const argv of [['deny', '--expect', hash(a.row.body)], ['always', '--rule', a.row.rule, '--expect', hash(a.row.body)]]) {
+    assert.equal((await cli(w, ['decide', 'assistant', a.card, ...argv])).code, 2, `--expect goes with allow only: ${argv.join(' ')}`);
+  }
+  const ok = await cli(w, ['decide', 'assistant', a.card, 'allow', '--expect', hash(a.row.body)]);
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal((await a.p).behavior, 'allow');
+  // a plain allow, as a user at a terminal answers: still the one-time allow
+  const b = await ask(w, 'Write', { file_path: path.join(w.vault, 'notes', 'today.md'), content: 'x' });
+  assert.equal((await cli(w, ['decide', 'assistant', b.card, 'allow'])).code, 0);
+  assert.equal((await b.p).behavior, 'allow');
+  // a request written before it kept its body: the body is built again from its call
+  const c = await ask(w, 'Bash', { command: 'ls -la' });
+  const cFile = path.join(w.cards(), `${c.card}.request.json`);
+  const old = JSON.parse(fs.readFileSync(cFile, 'utf8'));
+  delete old.body;
+  fs.writeFileSync(cFile, JSON.stringify(old), { mode: 0o600 });
+  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', hash('rm -rf notes')])).code, 1);
+  assert.equal((await cli(w, ['decide', 'assistant', c.card, 'allow', '--expect', hash(c.row.body)])).code, 0);
+  assert.equal((await c.p).behavior, 'allow');
+});
+
+// Final review F2: Always never keeps a rule on a file that feeds every session (the session bootstrap and the runtime's
+// caches, agents.json's commands among them; the memories; a nested CLAUDE.md, AGENTS.md, AGENTICOS.md or MEMORY.md),
+// as Ruling F2 refused them as working folders; such a card offers no Always, and a hand-edited allow.json drops them.
+test('Always never keeps a rule on brain/_index, brain/memory, or a CLAUDE.md, AGENTS.md, AGENTICOS.md or MEMORY.md at any depth (F2)', async () => {
+  const w = world();
+  const refused = (rule) => AA.ruleRefusal(rule, { vault: w.vault, id: 'assistant', env: w.env });
+  const feeds = ['Write(brain/_index/agents.json)', 'Write(brain/_index/BRAIN.md)', 'Edit(brain/memory/user/me.md)', 'Write(notes/CLAUDE.md)', 'Write(notes/AGENTS.md)',
+    'Write(notes/deep/AGENTICOS.md)', 'Edit(notes/MEMORY.md)', 'Write(Brain/_Index/Agents.json)', 'Write(notes/claude.md)', 'Write(brain/_index)', 'Write(brain/memory/projects/x.md)',
+    'Edit(persona/agents/assistant/notes/CLAUDE.md)', `Write(/${path.join(w.vault, 'brain', '_index', 'SESSION.md')})`];
+  for (const rule of feeds) assert.match(refused(rule) || '', /feeds every session/, rule);
+  for (const rule of ['Write(notes/today.md)', 'Write(brain/reflections/week.md)', 'Edit(persona/agents/assistant/notes.md)']) assert.equal(refused(rule), null, rule);
+  // the card for such a write offers no Always, and decide always is refused
+  const a = await ask(w, 'Write', { file_path: path.join(w.vault, 'brain', '_index', 'agents.json'), content: '{}' });
+  assert.deepEqual([a.row.rule, a.row.actions], [null, ['allow', 'deny']]);
+  assert.equal((await cli(w, ['decide', 'assistant', a.card, 'always', '--rule', 'Write(brain/_index/agents.json)'])).code, 1);
+  assert.equal(a.state.settled, false);
+  AA.decide(w.vault, 'assistant', a.card, 'deny', { env: w.env });
+  // a hand-edited allow.json keeps none of them
+  fs.writeFileSync(path.join(w.ctl(), 'allow.json'), JSON.stringify([...feeds, 'Write(notes/today.md)']));
+  const allowed = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
+  assert.deepEqual(feeds.filter((r) => allowed.includes(r)), []);
+  assert.ok(allowed.includes('Write(notes/today.md)'));
 });
 
 test('approve never approves a call to itself', async () => {

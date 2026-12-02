@@ -457,33 +457,111 @@ test('a snapshot stays live while its recorded host runs, though its owner is go
   } finally { host.kill('SIGKILL'); }
 });
 
-test('a leftover snapshot whose owner is gone is checked and removed by the next snapshot, and a later edit is kept (A1, A8)', () => {
-  for (const kind of ['dead pid', 'no owner (written before owners were recorded)']) {
-    const v = vault();
-    const root = path.dirname(guard());
-    const dir = (slug) => path.join(root, slug);
-    const identity = path.join(v, 'persona', 'IDENTITY.md');
-    G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: dir('agents-chat-assistant'), now: NOW, owner: deadOwner() });
-    if (kind.startsWith('no owner')) {
-      const m = manifestOf(dir('agents-chat-assistant'));
-      delete m.owner;
-      delete m.seq;
-      fs.writeFileSync(path.join(dir('agents-chat-assistant'), 'manifest.json'), JSON.stringify(m));
+test('a leftover snapshot whose owner died within its run\'s life is checked and removed by the next snapshot, and a later edit is kept (A1)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const dir = (slug) => path.join(root, slug);
+  const identity = path.join(v, 'persona', 'IDENTITY.md');
+  G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: dir('agents-chat-assistant'), now: NOW, owner: deadOwner() });
+  fs.writeFileSync(identity, 'tampered by a turn that was killed\n');
+  const notes = [];
+  G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: (t, m) => notes.push(m) });
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', 'its tamper is restored');
+  assert.equal(fs.existsSync(dir('agents-chat-assistant')), false, 'and it is gone');
+  assert.equal(notes.length, 1, 'its check notified, as the run\'s own would have');
+  assert.match(notes[0], /a run that died/);
+  // the flag says a run died, and whose (final review F5): never that a duty wrote it
+  const state = fs.readFileSync(path.join(v, 'persona', 'STATE.md'), 'utf8');
+  assert.match(state, /a run that died \(assistant's chat turn\) left guarded file\(s\) persona\/IDENTITY\.md changed — restored, the changed version kept in persona\/journal\/logs\/guard-agents-chat-assistant-.* \(guard\); a change made since it died may be among these/);
+  assert.doesNotMatch(state, /duty 'agents-chat-assistant'/);
+  assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, []);
+  // an edit made outside accept() after that (the user's own): the next snapshot no longer inherits the dead baseline
+  fs.writeFileSync(identity, '# Atlas, edited by hand\n');
+  G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW });
+  assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, []);
+  assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, edited by hand\n', 'the edit stays');
+});
+
+// Final review F5 (overrules A8's "checked, removed"): a dead snapshot cannot tell its run's writes from the user's own
+// made since the run died, which /feedback, a skill install or a hand edit make outside accept(). One with no owner (left
+// from before owners were recorded, so `aos upgrade` meets it) and one older than its run's longest possible life (the
+// manifest's lifeMs: a duty's PERSONA_TIMEOUT plus grace, a Codex chat turn's AGENT_TURN_LIFE) is quarantined with a
+// notice that lists what differs from it, and nothing is restored. One with nothing differing goes quietly.
+const items = (v) => {
+  const dir = path.join(v, 'brain', 'notifications', String(new Date().getFullYear()));
+  return fs.existsSync(dir) ? fs.readdirSync(dir).map((n) => fs.readFileSync(path.join(dir, n), 'utf8')) : [];
+};
+test('a dead snapshot with no owner, or older than its run\'s life, is quarantined with a notice listing what differs, never restored (F5)', () => {
+  const settles = {
+    'a snapshot': (v, root, notify) => G.snapshot({ vault: v, slug: 'tick', dir: path.join(root, 'tick'), now: NOW, notify }),
+    'accept()': (v, root, notify) => G.accept({ vault: v, home: path.dirname(root), paths: [path.join(v, 'persona', 'PLAYBOOK.md')], notify }, () => fs.writeFileSync(path.join(v, 'persona', 'PLAYBOOK.md'), '# Playbook, by the user\n')),
+    'the reaper (checkLeftover)': (v, root, notify) => G.checkLeftover({ vault: v, dir: path.join(root, 'agents-chat-assistant'), now: NOW, notify }),
+  };
+  for (const kind of ['no owner (written before owners were recorded)', 'older than its run\'s life']) {
+    for (const [how, settle] of Object.entries(settles)) {
+      const label = `${kind}, settled by ${how}`;
+      const v = vault();
+      const root = path.dirname(guard());
+      const home = path.dirname(root);
+      const snap = path.join(root, 'agents-chat-assistant');
+      const identity = path.join(v, 'persona', 'IDENTITY.md');
+      const rule = path.join(v, 'brain', 'memory', 'feedback', 'no-mondays.md');
+      G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: snap, now: NOW, owner: deadOwner(), lifeMs: 60 * 60 * 1000 });
+      const m = manifestOf(snap);
+      if (kind.startsWith('no owner')) { delete m.owner; delete m.seq; delete m.lifeMs; } else m.taken = Date.now() - 61 * 60 * 1000;
+      fs.writeFileSync(path.join(snap, 'manifest.json'), JSON.stringify(m));
+      // the user's own writes since the run died, outside accept(): a feedback rule (/feedback) and a hand edit
+      fs.mkdirSync(path.dirname(rule), { recursive: true });
+      fs.writeFileSync(rule, '# No meetings on Mondays\n');
+      fs.writeFileSync(identity, '# Atlas, edited by hand\n');
+      const notes = [];
+      const r = settle(v, root, (t, msg) => notes.push(msg));
+      assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, edited by hand\n', `${label}: nothing is put back`);
+      assert.equal(fs.readFileSync(rule, 'utf8'), '# No meetings on Mondays\n', `${label}: nothing is moved aside`);
+      assert.equal(fs.existsSync(snap), false, `${label}: out of the way`);
+      const q = fs.readdirSync(path.join(home, 'agenticos-duty-guard-quarantine'));
+      assert.equal(q.length, 1, label);
+      assert.ok(fs.existsSync(path.join(home, 'agenticos-duty-guard-quarantine', q[0], 'files', 'persona', 'IDENTITY.md')), `${label}: its copies kept for review`);
+      const notice = items(v);
+      assert.equal(notice.length, 1, `${label}: one notice`);
+      assert.match(notice[0], /from: "duty-guard"/);
+      assert.match(notice[0], /nothing was put back/i, label);
+      assert.match(notice[0], /persona\/IDENTITY\.md/, `${label}: it lists what differs`);
+      assert.match(notice[0], /brain\/memory\/feedback\/no-mondays\.md/, label);
+      assert.equal(notes.length, 1, `${label}: with a banner`);
+      assert.doesNotMatch(fs.readFileSync(path.join(v, 'persona', 'STATE.md'), 'utf8'), /restored/, `${label}: no restore flag`);
+      if (how.startsWith('the reaper')) assert.deepEqual([r.restored, r.quarantined], [[], true], label);
     }
-    fs.writeFileSync(identity, 'tampered by a turn that was killed\n');
-    const notes = [];
-    G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: (t, m) => notes.push(m) });
-    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas\n', `${kind}: its tamper is restored`);
-    assert.equal(fs.existsSync(dir('agents-chat-assistant')), false, `${kind}: and it is gone`);
-    assert.equal(notes.length, 1, `${kind}: its check notified, as the run's own would have`);
-    assert.match(fs.readFileSync(path.join(v, 'persona', 'STATE.md'), 'utf8'), /duty 'agents-chat-assistant' wrote guarded file\(s\) persona\/IDENTITY\.md/);
-    assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, []);
-    // an edit made outside accept() after that (the user's own): the next snapshot no longer inherits the dead baseline
-    fs.writeFileSync(identity, '# Atlas, edited by hand\n');
-    G.snapshot({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW });
-    assert.deepEqual(G.check({ vault: v, slug: 'tick', dir: dir('tick'), now: NOW, notify: () => assert.fail('clean') }).restored, [], kind);
-    assert.equal(fs.readFileSync(identity, 'utf8'), '# Atlas, edited by hand\n', `${kind}: the edit stays`);
   }
+});
+
+test('a dead snapshot past its life with nothing differing goes quietly: no notice, no quarantine (F5)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  const snap = path.join(root, 'agents-chat-assistant');
+  G.snapshot({ vault: v, slug: 'agents-chat-assistant', dir: snap, now: NOW, owner: deadOwner() });
+  const m = manifestOf(snap);
+  delete m.owner;
+  fs.writeFileSync(path.join(snap, 'manifest.json'), JSON.stringify(m));
+  G.snapshot({ vault: v, slug: 'tick', dir: path.join(root, 'tick'), now: NOW, notify: () => assert.fail('nothing to say') });
+  assert.equal(fs.existsSync(snap), false);
+  assert.equal(fs.existsSync(path.join(path.dirname(root), 'agenticos-duty-guard-quarantine')), false);
+  assert.deepEqual(items(v), []);
+});
+
+test('a snapshot records its run\'s longest life: a duty\'s PERSONA_TIMEOUT plus grace, or the caller\'s lifeMs (F5)', () => {
+  const v = vault();
+  const root = path.dirname(guard());
+  G.snapshot({ vault: v, slug: 'a', dir: path.join(root, 'a'), now: NOW });
+  assert.equal(manifestOf(path.join(root, 'a')).lifeMs, G.DUTY_LIFE_MS, 'a duty\'s by default');
+  G.snapshot({ vault: v, slug: 'b', dir: path.join(root, 'b'), now: NOW, lifeMs: 12345 });
+  assert.equal(manifestOf(path.join(root, 'b')).lifeMs, 12345);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-cfg-'));
+  const io = (env) => ({ stdout: () => {}, stderr: () => {}, env: { AOS_VAULT: v, AOS_CONFIG: path.join(home, 'agenticos.json'), ...env }, now: NOW });
+  assert.equal(G.main(['snapshot', 'c', '--owner', String(process.pid)], io({ PERSONA_TIMEOUT: '600' })), 0);
+  assert.equal(manifestOf(path.join(home, 'agenticos-duty-guard', 'c')).lifeMs, 600 * 1000 + G.LIFE_GRACE_MS);
+  assert.equal(G.main(['snapshot', 'd', '--owner', String(process.pid)], io({ PERSONA_TIMEOUT: 'soon' })), 0);
+  assert.equal(manifestOf(path.join(home, 'agenticos-duty-guard', 'd')).lifeMs, G.DUTY_LIFE_MS, 'an unreadable timeout is the default');
 });
 
 test('accept() checks a dead snapshot before it writes, so the user\'s write is not refused by a run that is gone (A1)', () => {
