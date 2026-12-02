@@ -87,7 +87,7 @@ const DUTY_WRITES = {};
 /** D6: what decides what runs and what is trusted (GUARDED; the ledger, LEDGER, is guarded separately: append-only,
  *  `filed` only), and what no duty writes on top of it (EXECUTABLE: code, schedules, other projects). They and the
  *  refusal rule live in lib/write-areas.js, which the routine editors check a duty's `writes` against before it runs. */
-const { GUARDED, LEDGER, EXECUTABLE, fold, refusal, instructionKind, normEntry: norm, dutyWritesRefusal, CODEX_INSTRUCTION_FILES } = require('../lib/write-areas.js');
+const { GUARDED, LEDGER, EXECUTABLE, fold, refusal, instructionKind, normEntry: norm, dutyWritesRefusal, HOST_INSTRUCTION_FILES } = require('../lib/write-areas.js');
 /** The vault's own dot-folders (git, Obsidian, each host's project settings) — never the user's config dir. */
 const DENY_DOT_DIRS = ['.git/', '.obsidian/', '.claude/', '.codex/', '.agents/'];
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -238,15 +238,16 @@ function listGuarded(vault) {
     try { if (fs.lstatSync(path.join(vault, dir)).isSymbolicLink()) { visit(dir); continue; } } catch { continue; }
     visit(`${dir}/GROUP.md`);
   }
-  // Codex reads an AGENTS.md or AGENTS.override.md (CODEX_INSTRUCTION_FILES) in each folder from the vault down to its cwd,
-  // and an agent's chat folder is its Codex turns' cwd: so persona/'s, persona/agents/'s and each chat folder's feed every
-  // Codex agent turn (R7, fix round 1 I1), standing instructions only the user may leave (a Claude turn's deny list keeps
-  // them out of the chat folder). The chat folder's other files are the agent's own.
-  for (const name of CODEX_INSTRUCTION_FILES) { visit(`persona/${name}`); visit(`persona/agents/${name}`); }
+  // Codex reads an AGENTS.md or AGENTS.override.md in each folder from the vault down to its cwd, and an agent's chat folder
+  // is its Codex turns' cwd: so persona/'s, persona/agents/'s and each chat folder's feed every Codex agent turn (R7, fix
+  // round 1 I1); a CLAUDE.md or CLAUDE.local.md there would feed a later Claude session that reads the folder (round 2).
+  // Standing instructions only the user may leave (HOST_INSTRUCTION_FILES; a Claude turn's deny list keeps them out of
+  // the chat folder). The chat folder's other files are the agent's own.
+  for (const name of HOST_INSTRUCTION_FILES) { visit(`persona/${name}`); visit(`persona/agents/${name}`); }
   for (const agent of list('persona/agents')) {
     const dir = `persona/agents/${agent}`;
     try { if (fs.lstatSync(path.join(vault, dir)).isSymbolicLink()) { visit(dir); continue; } } catch { continue; }
-    for (const name of CODEX_INSTRUCTION_FILES) visit(`${dir}/${name}`);
+    for (const name of HOST_INSTRUCTION_FILES) visit(`${dir}/${name}`);
   }
   for (const agent of list('persona')) {
     if (['teams', 'duties', 'routines', 'flag-closer', 'journal', 'proposals'].includes(agent)) continue;

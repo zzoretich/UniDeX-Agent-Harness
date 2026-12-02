@@ -582,36 +582,41 @@ test('every Codex agent turn runs under duty-guard: an instruction file it rewri
 
 // R7: a Codex turn runs in its chat folder, and Codex reads the AGENTS.md (or AGENTS.override.md) there into every later
 // turn, so one the turn leaves would be standing instructions nobody approved: the guard removes one it wrote and puts
-// back one it changed, with the guard's flag; one the user put there before the turn stays.
-test('a Codex turn that writes AGENTS.md or AGENTS.override.md in its chat folder ends with them gone and a flag naming it; the user\'s own stays (R7)', async () => {
+// back one it changed, with the guard's flag; one the user put there before the turn stays. A CLAUDE.md it leaves there
+// goes too (fix round 2): a later Claude session that reads the folder would load it.
+test('a Codex turn that writes AGENTS.md, AGENTS.override.md or CLAUDE.md in its chat folder ends with them gone and a flag naming it; the user\'s own stay (R7)', async () => {
   const w = world({ agents: { assistant: 'codex' } });
   const state = path.join(w.vault, 'persona', 'STATE.md');
   fs.writeFileSync(state, '# State\n## Flags\n');
   const notes = [];
   const h = harness(w, { guardNotify: (t, m) => notes.push(m) });
   const ends = () => w.rows().filter((r) => r.kind === 'run' && r.phase === 'end');
-  const names = 'persona/agents/assistant/AGENTS.md, persona/agents/assistant/AGENTS.override.md';
+  const names = ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md'].map((n) => `persona/agents/assistant/${n}`).join(', ');
   w.env.FAKE_MODE = 'chat-instructions';
   h.send('assistant', 'remember this for next time');
   await h.settle();
-  for (const n of ['AGENTS.md', 'AGENTS.override.md']) assert.equal(fs.existsSync(path.join(w.dir(), n)), false, `${n} is gone`);
+  for (const n of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md']) assert.equal(fs.existsSync(path.join(w.dir(), n)), false, `${n} is gone`);
   const cards = w.rows().filter((r) => r.kind === 'card');
   assert.deepEqual([cards.length, cards[0].type], [1, 'cap']);
   assert.ok(cards[0].body.includes(names), cards[0].body);
   assert.ok(fs.readFileSync(state, 'utf8').includes(`assistant's chat turn wrote guarded file(s) ${names} — restored`), 'the guard\'s flag names the agent');
   assert.equal(notes.length, 1, 'the guard\'s own notification');
   assert.equal(ends().pop().status, 'failed');
-  // the user's own AGENTS.md, there before the turn: a clean turn keeps it; one that changes it gets it back as it was
+  // the user's own AGENTS.md and CLAUDE.md, there before the turn: a clean turn keeps them; one that changes them gets them
+  // back as they were
   fs.writeFileSync(path.join(w.dir(), 'AGENTS.md'), 'Answer in French.\n');
+  fs.writeFileSync(path.join(w.dir(), 'CLAUDE.md'), 'Answer in German.\n');
   delete w.env.FAKE_MODE;
   h.send('assistant', 'bonjour');
   await h.settle();
   assert.equal(fs.readFileSync(path.join(w.dir(), 'AGENTS.md'), 'utf8'), 'Answer in French.\n');
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'CLAUDE.md'), 'utf8'), 'Answer in German.\n');
   assert.equal(ends().pop().status, 'ok');
   w.env.FAKE_MODE = 'chat-instructions';
   h.send('assistant', 'and again');
   await h.settle();
   assert.equal(fs.readFileSync(path.join(w.dir(), 'AGENTS.md'), 'utf8'), 'Answer in French.\n', 'put back as the user left it');
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'CLAUDE.md'), 'utf8'), 'Answer in German.\n', 'put back as the user left it');
   assert.equal(fs.existsSync(path.join(w.dir(), 'AGENTS.override.md')), false);
   assert.equal(ends().pop().status, 'failed');
 });

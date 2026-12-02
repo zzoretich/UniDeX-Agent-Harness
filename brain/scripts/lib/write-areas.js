@@ -21,24 +21,23 @@
  */
 const path = require('path');
 
+/** The instruction files a host reads on its own from a folder (agents-chat R7): Claude Code a CLAUDE.md or
+ *  CLAUDE.local.md in any folder a session reads, Codex an AGENTS.md or AGENTS.override.md in each folder from the
+ *  project root down to its cwd. The one list every rule that keeps them uses: the vault root's (INSTRUCTIONS), a Claude
+ *  agent turn's deny list (agent-run.js deniedFor), the folders duty-guard snapshots (persona/, persona/agents/, each
+ *  chat folder), and what a local routine or an Always rule never writes (LOCAL_DENY, at any depth). */
+const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md'];
+const CODEX_INSTRUCTION_FILES = ['AGENTS.md', 'AGENTS.override.md'];
+const HOST_INSTRUCTION_FILES = [...CLAUDE_INSTRUCTION_FILES, ...CODEX_INSTRUCTION_FILES];
 /** D6: what decides what runs and what is trusted. The ledger is guarded separately (append-only, `filed` only). The
  *  playbook is the Chief of Staff's own routing, so it is guarded too (spec 2026-10-24-persona-learning-loop-design D2);
  *  `autoapply.json` left with the ladder it fed (D1). */
-const INSTRUCTIONS = ['CLAUDE.md', 'AGENTS.md', 'AGENTICOS.md', 'persona/IDENTITY.md', 'persona/duties/', 'persona/routines/', 'persona/PLAYBOOK.md'];
+const INSTRUCTIONS = [...HOST_INSTRUCTION_FILES, 'AGENTICOS.md', 'persona/IDENTITY.md', 'persona/duties/', 'persona/routines/', 'persona/PLAYBOOK.md'];
 const AGENT_INSTRUCTIONS = ['persona/teams/*/TEAM.md', 'persona/*/IDENTITY.md', 'persona/*/PLAYBOOK.md', 'persona/*/duties/', 'persona/*/routines/', 'persona/*/skills/'];
 const GUARDED = [...INSTRUCTIONS, 'persona/flag-closer/', 'persona/repos.json'];
 const LEDGER = 'persona/ledger.jsonl';
 /** Never writable by a routine, on top of GUARDED: code, schedules, other projects. */
 const EXECUTABLE = ['brain/scripts/', 'brain/routines/', 'workspaces/'];
-
-/** The instruction files a host reads on its own from a folder (agents-chat R7): Claude Code a CLAUDE.md or
- *  CLAUDE.local.md in any folder a session reads, Codex an AGENTS.md or AGENTS.override.md in each folder from the
- *  project root down to its cwd. The one list every rule that keeps them uses: a Claude agent turn's deny list
- *  (agent-run.js deniedFor), the folders duty-guard snapshots for Codex (CODEX_INSTRUCTION_FILES), and what a local
- *  routine or an Always rule never writes (LOCAL_DENY, at any depth). */
-const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md'];
-const CODEX_INSTRUCTION_FILES = ['AGENTS.md', 'AGENTS.override.md'];
-const HOST_INSTRUCTION_FILES = [...CLAUDE_INSTRUCTION_FILES, ...CODEX_INSTRUCTION_FILES];
 
 /**
  * What a local routine may never write, as a writes entry or an output target (the PR 4 security review): the files

@@ -373,15 +373,17 @@ this on purpose.
   Chief of Staff's Codex turn, like a Codex duty, all of `persona/`), so a file there would be standing instructions the
   user never approved on an instructions card. A Claude Code turn's `--disallowedTools` therefore deny `CLAUDE.md`,
   `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any depth under its chat folder (relative and through both
-  forms of the vault's path, the Chief of Staff's under the duties' folders too; the same gitignore-style patterns as the
-  dot-path rules), and duty-guard covers the `AGENTS.md` and `AGENTS.override.md` in `persona/`, in `persona/agents/`
-  and in every chat folder around each Codex turn and duty: one written during the run is removed after it and one
-  changed is put back, while one the user put there before the run stays. For a chat turn the guard's flag names the
-  agent and the turn posts a card; for a duty the flag names the duty, with no card. The names are one list
-  (`lib/write-areas.js` `HOST_INSTRUCTION_FILES`), which an Always rule refuses too. Not checked live: how Claude Code
-  matches these deny rules (at any depth, and without regard to case on macOS, where a `claude.md` is read as
-  `CLAUDE.md`). Working folders are not covered: an agent may edit a project's own instruction files in a working folder
-  the user gave it, and its next turn that reads them takes them in.
+  forms of the vault's path, the Chief of Staff's under the duties' folders too; the same gitignore-style patterns as
+  the dot-path rules), and duty-guard covers all four names in `persona/`, in `persona/agents/` and in every chat
+  folder around each Codex turn and duty (a `CLAUDE.md` a Codex turn left there would feed a later Claude session that
+  reads the folder): one written during the run is removed after it and one changed is put back, while one the user put
+  there before the run stays. At the vault root, `CLAUDE.local.md` and `AGENTS.override.md` are guarded like
+  `CLAUDE.md` and `AGENTS.md`. For a chat turn the guard's flag names the agent and the turn posts a card; for a duty
+  the flag names the duty, with no card. The names are one list (`lib/write-areas.js` `HOST_INSTRUCTION_FILES`), which
+  an Always rule refuses too. Not checked live: how Claude Code matches these deny rules (at any depth, and without
+  regard to case on macOS, where a `claude.md` is read as `CLAUDE.md`). Working folders are not covered: an agent may
+  edit a project's own instruction files in a working folder the user gave it, and its next turn that reads them takes
+  them in.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode

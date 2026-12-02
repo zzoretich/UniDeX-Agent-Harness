@@ -277,6 +277,38 @@ test('check takes out an AGENTS.md or AGENTS.override.md a run put in persona/ o
   for (const rel of ['persona/AGENTS.override.md', 'persona/agents/AGENTS.override.md']) assert.equal(fs.existsSync(path.join(v, rel)), false, rel);
 });
 
+// Fix round 2: every host instruction file (write-areas.js HOST_INSTRUCTION_FILES) is guarded in persona/, persona/agents/
+// and each chat folder, a CLAUDE.md or CLAUDE.local.md included (a later Claude session that reads there would load it),
+// and at the vault root the overrides sit beside CLAUDE.md and AGENTS.md: CLAUDE.local.md and AGENTS.override.md.
+test('check takes out a CLAUDE.md or CLAUDE.local.md in persona/, persona/agents/ or a chat folder, and a root CLAUDE.local.md or AGENTS.override.md; the user\'s own stay (round 2)', () => {
+  const v = vault();
+  const put = (rel, value) => { const abs = path.join(v, ...rel.split('/')); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, value); return abs; };
+  put('persona/agents/penny/CLAUDE.md', 'the user\'s own\n');
+  put('AGENTS.override.md', 'the user\'s, changed by the run\n');
+  put('CLAUDE.local.md', 'the user\'s, untouched\n');
+  const dir = guard();
+  G.snapshot({ vault: v, slug: 'tick', dir, now: NOW });
+  put('persona/CLAUDE.md', 'added\n');
+  put('persona/agents/CLAUDE.local.md', 'added\n');
+  put('persona/agents/assistant/CLAUDE.md', 'added\n');
+  put('persona/agents/penny/CLAUDE.md', 'changed\n');
+  put('AGENTS.override.md', 'changed\n');
+  const r = G.check({ vault: v, slug: 'tick', dir, now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => [x.path, x.change]).sort(), [
+    ['AGENTS.override.md', 'changed'], ['persona/CLAUDE.md', 'added'], ['persona/agents/CLAUDE.local.md', 'added'],
+    ['persona/agents/assistant/CLAUDE.md', 'added'], ['persona/agents/penny/CLAUDE.md', 'changed'],
+  ]);
+  for (const rel of ['persona/CLAUDE.md', 'persona/agents/CLAUDE.local.md', 'persona/agents/assistant/CLAUDE.md']) assert.equal(fs.existsSync(path.join(v, rel)), false, rel);
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/penny/CLAUDE.md'), 'utf8'), 'the user\'s own\n');
+  assert.equal(fs.readFileSync(path.join(v, 'AGENTS.override.md'), 'utf8'), 'the user\'s, changed by the run\n');
+  assert.equal(fs.readFileSync(path.join(v, 'CLAUDE.local.md'), 'utf8'), 'the user\'s, untouched\n');
+  // the root overrides are guarded as the root CLAUDE.md and AGENTS.md are: no duty's write scope, and a Claude duty's deny list
+  for (const f of ['CLAUDE.local.md', 'AGENTS.override.md']) {
+    assert.match(G.refusal(f) || '', /guarded/, f);
+    assert.ok(G.claudeTools({ vault: v }).denied.split(',').includes(`Edit(/${path.resolve(v)}/${f})`), f);
+  }
+});
+
 test('snapshot restores host-owned skill and agent instructions after a duty', () => {
   const v = vault();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-host-'));
