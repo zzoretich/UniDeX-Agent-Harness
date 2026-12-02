@@ -306,8 +306,9 @@ this on purpose.
   `AOS_AGENT_HOST`) and denies anything else. Its `--disallowedTools` deny every dot-path under its chat folder and each
   working folder (`.git/**` and any `.*` file or folder, relative and through both forms of the vault's path): a Claude agent's turn
   is denied writes to dot-paths such as `.git/` inside its folders, so it should not plant a git config whose command a
-  read-only `git status` there would run. The rules use Claude Code's gitignore-style patterns; that matching was not
-  checked live.
+  read-only `git status` there would run. The rules use Claude Code's gitignore-style patterns. Checked live on
+  2026-12-02: Claude Code refused a `.git/config` in an agent's chat folder; other dot-paths and working folders were
+  not tried.
   A working folder is vault-relative and refused wherever a duty's write scope is (`lib/write-areas.js`: the runtime,
   schedules, workspaces, the Chief of Staff's guarded files and every instruction area), and anywhere in `persona/teams/`
   (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`,
@@ -380,10 +381,13 @@ this on purpose.
   there before the run stays. At the vault root, `CLAUDE.local.md` and `AGENTS.override.md` are guarded like
   `CLAUDE.md` and `AGENTS.md`. For a chat turn the guard's flag names the agent and the turn posts a card; for a duty
   the flag names the duty, with no card. The names are one list (`lib/write-areas.js` `HOST_INSTRUCTION_FILES`), which
-  an Always rule refuses too. Not checked live: how Claude Code matches these deny rules (at any depth, and without
-  regard to case on macOS, where a `claude.md` is read as `CLAUDE.md`). Working folders are not covered: an agent may
-  edit a project's own instruction files in a working folder the user gave it, and its next turn that reads them takes
-  them in.
+  an Always rule refuses too. Checked live on 2026-12-02 with the Claude Code CLI and a Claude agent on haiku: in its
+  chat folder a `Write` to `notes/ok.txt` went through, while `CLAUDE.md`, a nested `notes/AGENTS.md` and `.git/config`
+  were each refused by Claude Code as denied by the permission settings, with no card. Not tried one by one:
+  `CLAUDE.local.md` and `AGENTS.override.md`, the Chief of Staff's duties' folders, which of the relative and absolute
+  rule forms matched, and case variants such as `claude.md` on macOS (where it is read as `CLAUDE.md`). Working folders
+  are not covered: an agent may edit a project's own instruction files in a working folder the user gave it, and its
+  next turn that reads them takes them in.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
@@ -403,9 +407,10 @@ this on purpose.
   queue `state.json` could not hold is refused before its row goes in. A turn's prompt carries at most 16 KB each of
   `STATE.md` and the agent's `MEMORY.md` and 32 KB of a group's recent rows (each cut at a line, with a note of how many
   bytes went; a group keeps its header line), and the message and its context go to either host on stdin, never as a
-  command-line argument (R1). Not checked live: a Claude Code agent turn reading its prompt from stdin (cross-review's
-  Claude runs read theirs that way). The run log is read from its end, a block at a time, back to the week the Agents
-  tab counts. `aos uninstall` removes the whole folder with the
+  command-line argument (R1). Checked live on 2026-12-02: a Claude agent's new-session turn and its `--resume` turn
+  each received its prompt on stdin (each reply quoted it exactly, and the resumed turn recalled the first); a long
+  message, a group turn and the Chief of Staff's turn were not tried. The run log is read from its end, a block at a
+  time, back to the week the Agents tab counts. `aos uninstall` removes the whole folder with the
   config. No Claude Code turn can write there, and a Codex turn's sandbox does not reach it, so an agent can neither
   answer its own card, nor widen its own scope, nor release another turn's lock; a Codex escalation that Codex's own
   review approves runs outside the sandbox, and is the exception (see *The Codex gap*). `decide` reads only the request
