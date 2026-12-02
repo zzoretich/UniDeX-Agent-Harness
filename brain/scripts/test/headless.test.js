@@ -393,8 +393,8 @@ test('contextBlock: no part can close the block or open another (agents-chat D33
   assert.equal(H.neutralContext(H.neutralContext('</context>')), '＜/context＞', 'idempotent');
 });
 
-// R1: every turn's prompt carries its context parts, so each is capped: STATE and MEMORY keep their start, a group's rows
-// their newest lines, cut at a line boundary with a marker that says how much went.
+// R1: every turn's prompt carries its context parts, so each is capped: STATE and MEMORY keep their start, a group its
+// first line and its newest rows (fix round 1, M3), cut at a line boundary with a marker that says how much went.
 test('contextBlock: each part is capped (STATE 16 KB, MEMORY 16 KB, GROUP 32 KB) at a line boundary, with a marker (R1)', () => {
   assert.deepEqual([H.STATE_CONTEXT_MAX, H.MEMORY_CONTEXT_MAX, H.GROUP_CONTEXT_MAX], [16 * 1024, 16 * 1024, 32 * 1024]);
   const part = (block, name) => new RegExp(`${name}:\\n([\\s\\S]*?)(?:\\n\\n[A-Z]+:\\n|\\n</context>)`).exec(block)[1];
@@ -411,9 +411,13 @@ test('contextBlock: each part is capped (STATE 16 KB, MEMORY 16 KB, GROUP 32 KB)
   // STATE keeps its start too; a group keeps its newest rows, the marker first
   const s = part(H.contextBlock({ state: lines(400, 'state').join('\n') }), 'STATE');
   assert.ok(Buffer.byteLength(s) <= H.STATE_CONTEXT_MAX && s.startsWith('state line 00000') && /\n\(… \d+ bytes cut\)$/.test(s));
-  const g = part(H.contextBlock({ group: lines(800, 'group').join('\n') }), 'GROUP');
+  // a group keeps its first line (who is in it) and its newest rows; the oldest rows go, the marker in their place
+  const head = '"The crew" (crew): the Chief of Staff leads it; members: assistant, researcher. Its last messages, oldest first:';
+  const g = part(H.contextBlock({ group: [head, ...lines(800, 'group')].join('\n') }), 'GROUP');
   assert.ok(Buffer.byteLength(g) <= H.GROUP_CONTEXT_MAX, `GROUP is ${Buffer.byteLength(g)} bytes`);
-  assert.match(g, /^\(… \d+ bytes cut\)\ngroup line \d{5} /);
+  assert.ok(g.startsWith(`${head}\n(… `), 'the header line, then the marker');
+  assert.match(g.split('\n')[1], /^\(… \d+ bytes cut\)$/);
+  assert.match(g.split('\n')[2], /^group line \d{5} /);
   assert.ok(g.endsWith(lines(800, 'group')[799]), 'the newest row stays');
   // under the cap nothing changes; one line longer than the cap is cut inside it, never past a character
   assert.equal(part(H.contextBlock({ memory: 'short\nnote' }), 'MEMORY'), 'short\nnote');

@@ -31,6 +31,15 @@ const LEDGER = 'persona/ledger.jsonl';
 /** Never writable by a routine, on top of GUARDED: code, schedules, other projects. */
 const EXECUTABLE = ['brain/scripts/', 'brain/routines/', 'workspaces/'];
 
+/** The instruction files a host reads on its own from a folder (agents-chat R7): Claude Code a CLAUDE.md or
+ *  CLAUDE.local.md in any folder a session reads, Codex an AGENTS.md or AGENTS.override.md in each folder from the
+ *  project root down to its cwd. The one list every rule that keeps them uses: a Claude agent turn's deny list
+ *  (agent-run.js deniedFor), the folders duty-guard snapshots for Codex (CODEX_INSTRUCTION_FILES), and what a local
+ *  routine or an Always rule never writes (LOCAL_DENY, at any depth). */
+const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md'];
+const CODEX_INSTRUCTION_FILES = ['AGENTS.md', 'AGENTS.override.md'];
+const HOST_INSTRUCTION_FILES = [...CLAUDE_INSTRUCTION_FILES, ...CODEX_INSTRUCTION_FILES];
+
 /**
  * What a local routine may never write, as a writes entry or an output target (the PR 4 security review): the files
  * that feed hosted sessions. A folder holds everything under it; a name is any file of that name; AGENTICOS.md only at
@@ -42,8 +51,7 @@ const LOCAL_DENY = [
   { label: 'brain/_index/', dir: true, why: "the session bootstrap and the runtime's caches" },
   { label: 'AGENTICOS.md', root: true, why: 'it feeds every session' },
   { label: 'MEMORY.md', why: 'it feeds every session' },
-  { label: 'CLAUDE.md', why: 'host instructions feed every session' },
-  { label: 'AGENTS.md', why: 'host instructions feed every session' },
+  ...HOST_INSTRUCTION_FILES.map((label) => ({ label, why: 'host instructions feed every session' })),
 ];
 
 const GLOB = /[*?]/;
@@ -162,6 +170,6 @@ function normEntry(entry) {
 function dutyWritesRefusal(entry) { return refusal(normEntry(String(entry).trim()).rel); }
 
 module.exports = {
-  INSTRUCTIONS, AGENT_INSTRUCTIONS, GUARDED, LEDGER, EXECUTABLE, LOCAL_DENY,
+  INSTRUCTIONS, AGENT_INSTRUCTIONS, GUARDED, LEDGER, EXECUTABLE, LOCAL_DENY, CLAUDE_INSTRUCTION_FILES, CODEX_INSTRUCTION_FILES, HOST_INSTRUCTION_FILES,
   fold, instructionKind, refusal, localDenied, vaultRel, localPathRefusal, writesEntry, localWritesRefusal, localOutputRefusal, normEntry, dutyWritesRefusal,
 };

@@ -404,12 +404,19 @@ function bytesFit(s, n) {
 }
 
 /** `text` in at most `max` UTF-8 bytes: whole lines, then a marker `(… N bytes cut)` (N: the bytes left out); unchanged
- *  when it fits. It keeps its start, or with `newest` its end (a group's rows run oldest first), the marker then first.
+ *  when it fits. It keeps its start, or with `newest` its end (a group's rows run oldest first), the marker then first;
+ *  with `keepFirst` its first line stays as well, and only the lines below it are cut (a group's header, who is in it).
  *  A single line longer than the room is cut inside, at a character. */
-function capPart(text, max, { newest = false } = {}) {
+function capPart(text, max, { newest = false, keepFirst = false } = {}) {
   const size = Buffer.byteLength(text);
   if (size <= max) return text;
   const marker = (n) => `(\u2026 ${n} bytes cut)`;
+  const nl = keepFirst ? text.indexOf('\n') : -1;
+  if (nl !== -1) {
+    const first = text.slice(0, nl);
+    const room = max - Buffer.byteLength(first) - 1;
+    if (room > 2 * Buffer.byteLength(marker(size))) return `${first}\n${capPart(text.slice(nl + 1), room, { newest })}`;
+  }
   const room = max - Buffer.byteLength(marker(size)) - 1; // its longest form, and the line break beside it
   const lines = text.split('\n');
   if (newest) lines.reverse();
@@ -430,10 +437,11 @@ function capPart(text, max, { newest = false } = {}) {
 
 /** The `<context>` block a chat turn's prompt opens with: state, memory, then a group's rows; '' when all are empty. Each
  *  part's own context tags are neutralised (neutralContext), then it is capped (capPart: STATE_CONTEXT_MAX and
- *  MEMORY_CONTEXT_MAX keep their start, GROUP_CONTEXT_MAX the group's newest rows). */
+ *  MEMORY_CONTEXT_MAX keep their start, GROUP_CONTEXT_MAX the group's header line and its newest rows). */
 function contextBlock({ state, memory, group } = {}) {
   const parts = [['STATE', state, STATE_CONTEXT_MAX, false], ['MEMORY', memory, MEMORY_CONTEXT_MAX, false], ['GROUP', group, GROUP_CONTEXT_MAX, true]]
-    .map(([k, v, max, newest]) => [k, capPart(neutralContext(v).trim(), max, { newest })]).filter(([, v]) => v).map(([k, v]) => `${k}:\n${v}`);
+    .map(([k, v, max, isGroup]) => [k, capPart(neutralContext(v).trim(), max, { newest: isGroup, keepFirst: isGroup })])
+    .filter(([, v]) => v).map(([k, v]) => `${k}:\n${v}`);
   return parts.length ? `<context>\n${parts.join('\n\n')}\n</context>\n\n` : '';
 }
 

@@ -616,6 +616,23 @@ test('a Codex turn that writes AGENTS.md or AGENTS.override.md in its chat folde
   assert.equal(ends().pop().status, 'failed');
 });
 
+// Fix round 1 (I1): every Codex agent turn reads persona/AGENTS.md too (Codex reads one in each folder from the vault down
+// to its cwd), and the Chief of Staff's Codex turn can write persona/: the guard takes one it leaves out.
+test('a Codex Chief of Staff turn that writes persona/AGENTS.md ends with it gone and a flag naming it (I1)', async () => {
+  const w = world({ agents: {}, cfg: { persona: { runner: 'codex' } } });
+  personaOn(w);
+  const state = path.join(w.vault, 'persona', 'STATE.md');
+  fs.writeFileSync(state, '# State\n## Flags\n');
+  w.env.FAKE_MODE = 'persona-instructions';
+  const h = harness(w);
+  h.send('persona', 'set the house rules');
+  await h.settle();
+  assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'AGENTS.md')), false, 'persona/AGENTS.md is gone');
+  assert.ok(fs.readFileSync(state, 'utf8').includes('the Chief of Staff\'s chat turn wrote guarded file(s) persona/AGENTS.md — restored'));
+  const cards = w.rows('persona').filter((r) => r.kind === 'card');
+  assert.deepEqual([cards.length, /persona\/AGENTS\.md/.test(cards[0].body)], [1, true]);
+});
+
 /** A Codex agent `assistant` with persona/assistant as its working folder and an IDENTITY.md there: what a turn's
  *  sandbox reaches and duty-guard keeps. → { w, identity, snap (its guard snapshot folder), pidfile } */
 function guardedCodexAgent() {

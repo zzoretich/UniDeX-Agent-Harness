@@ -255,6 +255,28 @@ test('check takes out an AGENTS.md or AGENTS.override.md a run put in an agent\'
   for (const n of ['AGENTS.md', 'AGENTS.override.md']) assert.equal(fs.existsSync(path.join(v, 'persona/agents/assistant', n)), false, n);
 });
 
+// Fix round 1 (I1): Codex reads AGENTS.md and AGENTS.override.md in each folder from the vault down to its cwd, so every
+// Codex agent turn (cwd persona/agents/<id>/) reads persona/'s and persona/agents/'s too, which the Chief of Staff's Codex
+// turn and a Codex duty can write: guarded there as in a chat folder.
+test('check takes out an AGENTS.md or AGENTS.override.md a run put in persona/ or persona/agents/, and keeps the user\'s own (I1)', () => {
+  const v = vault();
+  const put = (rel, value) => { const abs = path.join(v, ...rel.split('/')); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, value); return abs; };
+  put('persona/AGENTS.md', 'the user\'s own\n');
+  put('persona/agents/AGENTS.md', 'the user\'s, changed by the run\n');
+  const dir = guard();
+  G.snapshot({ vault: v, slug: 'tick', dir, now: NOW });
+  put('persona/agents/AGENTS.md', 'changed\n');
+  put('persona/AGENTS.override.md', 'added\n');
+  put('persona/agents/AGENTS.override.md', 'added\n');
+  const r = G.check({ vault: v, slug: 'tick', dir, now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => [x.path, x.change]).sort(), [
+    ['persona/AGENTS.override.md', 'added'], ['persona/agents/AGENTS.md', 'changed'], ['persona/agents/AGENTS.override.md', 'added'],
+  ]);
+  assert.equal(fs.readFileSync(path.join(v, 'persona/AGENTS.md'), 'utf8'), 'the user\'s own\n');
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/AGENTS.md'), 'utf8'), 'the user\'s, changed by the run\n');
+  for (const rel of ['persona/AGENTS.override.md', 'persona/agents/AGENTS.override.md']) assert.equal(fs.existsSync(path.join(v, rel)), false, rel);
+});
+
 test('snapshot restores host-owned skill and agent instructions after a duty', () => {
   const v = vault();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-host-'));

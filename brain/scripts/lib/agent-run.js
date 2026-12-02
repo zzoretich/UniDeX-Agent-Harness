@@ -199,12 +199,12 @@ const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'agent_instructions', 'routi
 /** The Chief of Staff's handoff tools (D22): in its allowlist, in every other agent's deny list (deniedFor); agent-ask.js
  *  refuses anyone else anyway. */
 const CHIEF_TOOLS = ['agent_ask', 'agent_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
-/** The instruction files a host reads on its own (R7): Claude Code a CLAUDE.md or CLAUDE.local.md in any folder it reads
- *  (a Claude turn runs from the vault), Codex an AGENTS.md or AGENTS.override.md in each folder down to its cwd (a Codex
- *  turn's is the chat folder). One in an agent's chat folder would be standing instructions the user never approved
- *  (agent_instructions posts a card for every change), so deniedFor keeps a Claude turn from writing one there and
- *  duty-guard puts back what a Codex turn wrote there. */
-const INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md'];
+/** The instruction files a host reads on its own (R7; write-areas.js HOST_INSTRUCTION_FILES, the one list): Claude Code a
+ *  CLAUDE.md or CLAUDE.local.md in any folder it reads (a Claude turn runs from the vault), Codex an AGENTS.md or
+ *  AGENTS.override.md in each folder down to its cwd (a Codex turn's is the chat folder). One in an agent's chat folder
+ *  would be standing instructions the user never approved (agent_instructions posts a card for every change), so
+ *  deniedFor keeps a Claude turn from writing one there and duty-guard puts back what a Codex turn wrote there. */
+const INSTRUCTION_FILES = require('./write-areas.js').HOST_INSTRUCTION_FILES;
 /** persona/ folders that are no agent's working folder, though write-areas.js reads persona/<name>/ as one. */
 const NOT_AGENT_FOLDERS = ['agents', 'groups', 'teams'];
 /** What no working folder may be or sit in: the runtime's own. */
@@ -396,7 +396,8 @@ function workdirRefusal(rel) {
 }
 
 /** Why a vault-relative path feeds every session, or null: one equal to or under a SESSION_FEEDS folder (compared folded),
- *  and with `names` a file write-areas.js LOCAL_DENY names (CLAUDE.md, AGENTS.md, AGENTICOS.md, MEMORY.md) at any depth.
+ *  and with `names` a file write-areas.js LOCAL_DENY names (AGENTICOS.md, MEMORY.md and every HOST_INSTRUCTION_FILES name:
+ *  CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md) at any depth.
  *  workdirRefusal asks for the folders; an Always file rule for both (agent-approve.js relRefusal, final review F2). */
 function feedRefusal(rel, { names = false } = {}) {
   const WA = require('./write-areas.js');

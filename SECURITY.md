@@ -316,9 +316,9 @@ this on purpose.
   working-folder picker offers only what the runtime takes, held to the runtime's own rule by a test; those three names are
   no agent's id (`aos agent new` refuses them), and no Always rule in `persona/teams/` or
   `persona/groups/` is kept for any agent, one with such a name included. Nor is one kept on what feeds every session:
-  `brain/_index/`, `brain/memory/`, or a file named `CLAUDE.md`, `AGENTS.md`, `AGENTICOS.md` or `MEMORY.md` at any
-  depth. An agent's own `persona/<name>/` is allowed, but not the instruction files in it, which instruction-guard also
-  denies a headless turn. A Codex turn runs with
+  `brain/_index/`, `brain/memory/`, or a file named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`,
+  `AGENTICOS.md` or `MEMORY.md` at any depth. An agent's own `persona/<name>/` is allowed, but not the instruction
+  files in it, which instruction-guard also denies a headless turn. A Codex turn runs with
   `--approve-for-me` in Codex's workspace-write sandbox, rooted at the chat folder, plus `--add-dir` per working folder.
   When the agent asks to go outside it, Codex's own automatic review decides, with no card; only a request that review
   declines ends the turn with a card that continues it in Code. Checked on Codex CLI 0.172 on macOS: the sandbox keeps a
@@ -368,15 +368,20 @@ this on purpose.
   are taken from disk, instead of stopping every later run.
 - **No instruction files in an agent's chat folder (R7).** A Claude Code turn runs from the vault, so Claude Code reads
   a `CLAUDE.md` in any folder the turn reads, the agent's chat folder included; a Codex turn runs in its chat folder, so
-  Codex reads the `AGENTS.md` or `AGENTS.override.md` there into each later turn. An agent writes its chat folder without
-  a card, so a file there would be standing instructions the user never approved on an instructions card. A Claude Code
-  turn's `--disallowedTools` therefore deny `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any
-  depth under its chat folder (relative and through both forms of the vault's path, the Chief of Staff's under the
-  duties' folders too; the same gitignore-style matching as the dot-path rules), and duty-guard covers every chat
-  folder's `AGENTS.md` and `AGENTS.override.md` around a Codex turn (and a duty): one written during it is removed after
-  it and one changed is put back, with the guard's flag naming the agent and a card, while one the user put there before
-  the turn stays. Working folders are not covered: an agent may edit a project's own instruction files in a working
-  folder the user gave it, and its next turn that reads them takes them in.
+  Codex reads the `AGENTS.md` or `AGENTS.override.md` in each folder from the vault down to it (`persona/`,
+  `persona/agents/` and the chat folder) into each later turn. An agent writes its chat folder without a card (and the
+  Chief of Staff's Codex turn, like a Codex duty, all of `persona/`), so a file there would be standing instructions the
+  user never approved on an instructions card. A Claude Code turn's `--disallowedTools` therefore deny `CLAUDE.md`,
+  `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any depth under its chat folder (relative and through both
+  forms of the vault's path, the Chief of Staff's under the duties' folders too; the same gitignore-style patterns as the
+  dot-path rules), and duty-guard covers the `AGENTS.md` and `AGENTS.override.md` in `persona/`, in `persona/agents/`
+  and in every chat folder around each Codex turn and duty: one written during the run is removed after it and one
+  changed is put back, while one the user put there before the run stays. For a chat turn the guard's flag names the
+  agent and the turn posts a card; for a duty the flag names the duty, with no card. The names are one list
+  (`lib/write-areas.js` `HOST_INSTRUCTION_FILES`), which an Always rule refuses too. Not checked live: how Claude Code
+  matches these deny rules (at any depth, and without regard to case on macOS, where a `claude.md` is read as
+  `CLAUDE.md`). Working folders are not covered: an agent may edit a project's own instruction files in a working folder
+  the user gave it, and its next turn that reads them takes them in.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
@@ -395,8 +400,10 @@ this on purpose.
   it was. A message to an agent is at most 256 KB (each queued input keeps its text in `state.json`), and a send whose
   queue `state.json` could not hold is refused before its row goes in. A turn's prompt carries at most 16 KB each of
   `STATE.md` and the agent's `MEMORY.md` and 32 KB of a group's recent rows (each cut at a line, with a note of how many
-  bytes went), and reaches either host on stdin, never as a command-line argument (R1). The run log is read from its
-  end, a block at a time, back to the week the Agents tab counts. `aos uninstall` removes the whole folder with the
+  bytes went; a group keeps its header line), and the message and its context go to either host on stdin, never as a
+  command-line argument (R1). Not checked live: a Claude Code agent turn reading its prompt from stdin (cross-review's
+  Claude runs read theirs that way). The run log is read from its end, a block at a time, back to the week the Agents
+  tab counts. `aos uninstall` removes the whole folder with the
   config. No Claude Code turn can write there, and a Codex turn's sandbox does not reach it, so an agent can neither
   answer its own card, nor widen its own scope, nor release another turn's lock; a Codex escalation that Codex's own
   review approves runs outside the sandbox, and is the exception (see *The Codex gap*). `decide` reads only the request
