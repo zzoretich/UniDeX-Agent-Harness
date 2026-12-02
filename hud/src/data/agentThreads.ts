@@ -5,7 +5,7 @@
 // the list: the Chief of Staff's hero card, AGENTS (its team's members and agents seated nowhere), GROUPS, every other team
 // folded lead first, plugin agents read-only, each row with its colour, its status and what it needs from you. Live state
 // (running, held, queued) is `aos agent list --json`'s, never the control files outside the vault. Pure over its inputs;
-// only readThread, threadIds and readPersona touch the filesystem.
+// only scanOpenCards and readPersona touch the filesystem.
 import * as path from "path";
 import { fs, utf8 } from "../host";
 import type { HostFs } from "../host";
@@ -152,37 +152,69 @@ export function tailThread(hfs: HostFs, file: string, last: number, o: { complet
   return { ...p, rows: p.rows.slice(-want), end: pos + Math.max(start, stop), more: pos > 0 || p.rows.length > want };
 }
 
-/**
- * A thread from the vault at `vaultRoot`; with `last`, only its last rows (tailThread). Missing, unreadable or a bad id
- * reads as empty.
- */
-export function readThread(vaultRoot: string, id: string, o: { group?: boolean; last?: number } = {}): ParsedThread {
-  if (!AGENT_ID_RE.test(id)) return EMPTY();
-  const file = path.join(vaultRoot, threadPath(id, o));
-  try {
-    const last = o.last && o.last > 0 ? Math.floor(o.last) : 0;
-    if (!last) return parseThread(fs.readFileSync(file, "utf8"));
-    const { rows, torn, skipped } = tailThread(fs, file, last);
-    return { rows, torn, skipped };
-  } catch { return EMPTY(); }
-}
-
 /** Whether a vault event on `p` can change a chat: persona/agents/ or persona/groups/, or anything under either. */
 export function touchesThreads(p: string): boolean {
   return p === AGENTS_DIR || p === GROUPS_DIR || p.startsWith(`${AGENTS_DIR}/`) || p.startsWith(`${GROUPS_DIR}/`);
 }
 
-/** Every agent with a chat folder in the vault, by id (lib/agent-run.js listThreads' scan of persona/agents/). */
-export function threadIds(vaultRoot: string): string[] {
-  try {
-    return fs.readdirSync(path.join(vaultRoot, AGENTS_DIR), { withFileTypes: true }).filter((e) => e.isDirectory() && AGENT_ID_RE.test(e.name)).map((e) => e.name).sort();
-  } catch { return []; }
-}
+/** At most this many open cards from before the chat's window are kept (scanOpenCards). */
+export const EARLIER_CARDS_MAX = 50;
+const CARD_OR_DECISION = /"kind"\s*:\s*"(?:card|decision)"/;
 
-/** The chat's window: the newest `window` rows, in order, and how many came before them ("older"). */
-export function threadView(rows: readonly ThreadRow[], window = CHAT_WINDOW): { rows: ThreadRow[]; older: number } {
-  const start = Math.max(0, rows.length - Math.max(0, Math.floor(window)));
-  return { rows: rows.slice(start), older: start };
+/** A card row that can still wait for the user (openCards' tests that need no other row): not a cap card, one with a type
+ *  or buttons, and not past its expiry. */
+export const waitable = (r: ThreadRow, now: number): boolean => {
+  if (r.kind !== "card" || !r.card || r.type === "cap") return false;
+  if (!r.type && !r.actions?.length) return false;
+  const exp = r.expiresAt ? Date.parse(r.expiresAt) : NaN;
+  return !(Number.isFinite(exp) && exp <= now);
+};
+
+/**
+ * The cards of a whole thread that no decision row answers (T5): the thread file read backwards in blocks to its first byte
+ * (or, with `end`, from that offset: the byte a tail read stopped at), and only card and decision lines parsed. It goes
+ * newest first and stops at `max` open cards; they are returned oldest first. A card past its expiry or a cap card is not one.
+ * `end` is where a tail read stopped, just past a newline, so no append in flight is read. A missing file is none.
+ */
+export function scanOpenCards(hfs: HostFs, file: string, o: { end?: number; now?: number; max?: number } = {}): ThreadRow[] {
+  const now = o.now ?? Date.now();
+  const max = Math.max(1, Math.floor(o.max ?? EARLIER_CARDS_MAX));
+  let size: number;
+  try { size = hfs.statSync(file).size; } catch { return []; }
+  let pos = o.end !== undefined ? Math.min(size, o.end) : size;
+  const decided = new Set<string>();
+  const open: ThreadRow[] = [];
+  let rest = new Uint8Array(0);
+  const line = (b: Uint8Array): boolean => {
+    if (!b.length) return true;
+    const t = utf8(b);
+    if (!CARD_OR_DECISION.test(t)) return true;
+    let v: unknown;
+    try { v = JSON.parse(t); } catch { return true; }
+    const r = rowFrom(v);
+    if (!r) return true;
+    if (r.kind === "decision") { if (r.card) decided.add(r.card); return true; }
+    if (r.kind === "card" && r.card && !decided.has(r.card) && waitable(r, now)) { open.push(r); if (open.length >= max) return false; }
+    return true;
+  };
+  while (pos > 0) {
+    const len = Math.min(BLOCK, pos);
+    pos -= len;
+    const b = hfs.readBytesSync(file, pos, len);
+    // What the later block cut off the front of a line joins this block's end, which that line completes.
+    const buf = new Uint8Array(b.length + rest.length);
+    buf.set(b, 0); buf.set(rest, b.length);
+    let end = buf.length;
+    for (;;) {
+      const nl = end > 0 ? buf.lastIndexOf(NL, end - 1) : -1;
+      if (nl < 0) break;
+      if (!line(buf.subarray(nl + 1, end))) return open.reverse();
+      end = nl;
+    }
+    rest = buf.slice(0, end);
+  }
+  if (rest.length) line(rest);
+  return open.reverse();
 }
 
 /** Each answered card's decision row, by card id. */
@@ -244,6 +276,16 @@ export interface AgentLive {
   starting: boolean | null; stalled: boolean | null;
   sessionHost: AgentHost | null; last: { id: string; kind: string; ts: string } | null;
   weekUsd: number; weekRuns: number;
+}
+
+/** What the tab says when `aos agent list --json` answers in a schema newer than this app reads (T2): parseLive and
+ *  parseGroups read it as no live state, which would show every agent idle. */
+export const RUNTIME_NEWER_NOTE = "This vault's runtime is newer than the app. Update the app to see who is working.";
+
+/** The note an answer of `aos agent list --json` calls for: its schema is a newer one than 1, or null. */
+export function liveAnswerNote(raw: unknown): string | null {
+  const o = obj(raw);
+  return o && typeof o.schema === "number" && o.schema > 1 ? RUNTIME_NEWER_NOTE : null;
 }
 
 /** `aos agent list --json` by agent id; anything else is no live state. */

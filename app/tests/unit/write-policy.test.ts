@@ -1118,6 +1118,7 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     // names even --from user, and a note's malformed slug or status
     ["new", "penny", "--name", "x".repeat(61)], ["group", "new", "crew", "--name", "x".repeat(61)], ["send", "a".repeat(82), "--", "hi"],
     ["decide", "a".repeat(82), "c_abc123", "allow"], ["send", "--group", "crew", "--from", "user", "--", ""], ["send", "assistant", "--from", "user", "--", "hi"],
+    ["send", "assistant", "--from", "user", "--", ""], ["new", "a".repeat(82), "--name", "Penny"],
     ["note", "assistant", "--kind", "routine", "--slug", "-x", "--", "x"], ["note", "assistant", "--kind", "routine", "--slug", "a b", "--", "x"],
     ["note", "assistant", "--kind", "routine", "--status", "OK!", "--", "x"], ["note", "assistant", "--kind", "routine", "--status", "", "--", "x"],
   ];

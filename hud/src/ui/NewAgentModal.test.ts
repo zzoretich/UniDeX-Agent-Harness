@@ -72,19 +72,21 @@ const flush = async (): Promise<void> => { for (let i = 0; i < 3; i++) await new
 type Host = "claude" | "codex";
 
 /** Opens the dialog; `verdicts` answers each Create in turn. */
-function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[]; taken?: string[]; groups?: string[]; chief?: boolean } = {}) {
+function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[]; taken?: string[]; groups?: string[]; chief?: boolean; defaultHost?: Host | null } = {}) {
   body.kids = [];
   doc.activeElement = null;
   const calls: { args: string[]; id: string }[] = [];
+  const notices: string[] = [];
   let release: (() => void) | null = null;
   const m = new NewAgentModal({} as never, {
-    hosts: o.hosts ?? ["claude"], taken: new Set(o.taken ?? ["assistant"]), groups: new Set(o.groups ?? []), chief: o.chief,
+    hosts: o.hosts ?? ["claude"], defaultHost: o.defaultHost, taken: new Set(o.taken ?? ["assistant"]), groups: new Set(o.groups ?? []), chief: o.chief,
     onCreate: async (args, id) => {
       calls.push({ args, id });
       await new Promise<void>((r) => { release = r; });
       return verdicts.shift() ?? false;
     },
     failure: () => o.failure ?? null,
+    notice: (t) => { notices.push(t); },
   });
   m.open();
   const modal = body.kids[0];
@@ -93,7 +95,7 @@ function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[];
   const create = modal.all().find((e) => e.tag === "button" && e.text.startsWith("Creat"))!;
   const type = (v: string) => { name.value = v; name.fire("input"); };
   const answer = async () => { await flush(); release?.(); await flush(); };
-  return { m: m as unknown as FakeModal, modal, name, host, create, type, calls, answer };
+  return { m: m as unknown as FakeModal, modal, name, host, create, type, calls, notices, answer };
 }
 
 test("New agent: a name gives an id; Create runs new (with a host only when both are on)", async () => {
@@ -222,4 +224,51 @@ test("New agent's line says it reports to the Chief of Staff only when there is 
   assert.match(sub(true), /It reports to your Chief of Staff\.$/);
   assert.doesNotMatch(sub(false), /Chief of Staff/);
   assert.doesNotMatch(sub(undefined), /Chief of Staff/);
+});
+
+test("New agent's host picker starts on the host `aos agent new` takes unasked, when it is on; else the first (T6)", () => {
+  const { defaultAgentHost } = require("../data/aosConfig") as typeof import("../data/aosConfig");
+  const cfg = (claude: boolean | null, codex: boolean | null) => ({ hosts: { ...(claude === null ? {} : { claude: { enabled: claude } }), ...(codex === null ? {} : { codex: { enabled: codex } }) } }) as never;
+  // lib/host.js resolveHost with no AOS_HOST or Claude session: the one enabled host, else Claude Code.
+  assert.equal(defaultAgentHost(cfg(false, true)), "codex");
+  assert.equal(defaultAgentHost(cfg(true, true)), "claude");
+  assert.equal(defaultAgentHost(cfg(true, false)), "claude");
+  assert.equal(defaultAgentHost(null), "claude");
+  // A default that is on: the picker starts there, and Create sends it.
+  const codex = open([true], { hosts: ["claude", "codex"], defaultHost: "codex" });
+  assert.equal(codex.host!.value, "codex");
+  codex.type("Penny");
+  codex.create.fire("click");
+  assert.deepEqual(codex.calls[0].args, ["new", "penny", "--name", "Penny", "--host", "codex"]);
+  // A default that is not among the hosts shown (or none): the first.
+  assert.equal(open([], { hosts: ["codex", "claude"], defaultHost: null }).host!.value, "codex");
+  assert.equal(open([], { hosts: ["codex"], defaultHost: "claude" }).host, null);
+  assert.equal(open([], { hosts: ["claude", "codex"] }).host!.value, "claude");
+});
+
+test("a refusal that comes back after Escape closed the dialog is shown as the tab's notice, not lost (T7)", async () => {
+  const failure = "The agent was not made: the runtime said no.";
+  // Closed while Creating…: no dialog to show the refusal in, so the notice carries it.
+  const d = open([false], { failure });
+  d.type("Penny");
+  d.create.fire("click");
+  d.m.close();
+  await d.answer();
+  assert.deepEqual(d.notices, [failure]);
+  assert.equal(d.m.closed, 1, "closed once, by the Escape");
+  // Closed and made: nothing to say, and it is not closed a second time.
+  const ok = open([true], { failure });
+  ok.type("Penny");
+  ok.create.fire("click");
+  ok.m.close();
+  await ok.answer();
+  assert.deepEqual(ok.notices, []);
+  assert.equal(ok.m.closed, 1);
+  // Still open: the refusal stays in the dialog and the notice stays quiet.
+  const still = open([false], { failure });
+  still.type("Penny");
+  still.create.fire("click");
+  await still.answer();
+  assert.deepEqual(still.notices, []);
+  assert.equal(still.modal.one("aos-ag-newerror").text, failure);
 });

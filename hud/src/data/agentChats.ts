@@ -8,7 +8,7 @@
 import * as path from "path";
 import type { HostFs } from "../host";
 import { CacheTail } from "./codeChat";
-import { AGENTS_DIR, AGENT_ID_RE, CHAT_WINDOW, GROUPS_DIR, GROUP_ID_RE, THREAD_FILE, ThreadRow, rowFrom, tailThread, threadPath } from "./agentThreads";
+import { AGENTS_DIR, AGENT_ID_RE, CHAT_WINDOW, EARLIER_CARDS_MAX, GROUPS_DIR, GROUP_ID_RE, THREAD_FILE, ThreadRow, rowFrom, scanOpenCards, tailThread, threadPath, waitable } from "./agentThreads";
 
 /** A group chat's key in the store (and in the list): `group:<id>`. An agent's key is its id, which never holds a colon. */
 const GROUP_PREFIX = "group:";
@@ -35,7 +35,9 @@ const fileOf = (key: string): string => (isGroup(key) ? threadPath(key.slice(GRO
 /** A chat's folder, vault-relative, by its key. */
 const folderOf = (key: string): string => (isGroup(key) ? `${GROUPS_DIR}/${key.slice(GROUP_PREFIX.length)}` : `${AGENTS_DIR}/${key}`);
 
-interface Tail { rows: ThreadRow[]; more: boolean; keep: number; tail: CacheTail }
+/** `waiting`: the cards of the whole thread that no decision row answers, newest 50 at most, oldest first (T5): the window
+ *  is 200 rows, and a card outside it still waits for the user. Kept as rows are added; read again with the tail. */
+interface Tail { rows: ThreadRow[]; more: boolean; keep: number; tail: CacheTail; waiting: ThreadRow[] }
 
 export class ChatTails {
   private tails = new Map<string, Tail>();
@@ -67,22 +69,35 @@ export class ChatTails {
   rows(id: string): readonly ThreadRow[] { return this.tails.get(id)?.rows ?? []; }
   /** Whether rows came before the ones kept ("older"). */
   more(id: string): boolean { return this.tails.get(id)?.more ?? false; }
-  /** Every agent's chat rows by agent id, in id order (no group's). */
+  /** The cards from before a chat's window that no decision answers yet, oldest first (T5): drawn above the window. */
+  earlier(id: string): readonly ThreadRow[] {
+    const t = this.tails.get(id);
+    if (!t || !t.waiting.length) return [];
+    const inWindow = new Set(t.rows.map((r) => r.id));
+    return t.waiting.filter((c) => !inWindow.has(c.id));
+  }
+  /** Every agent's chat rows by agent id, in id order (no group's), the cards waiting from before the window first: what
+   *  openCards counts. */
   all(): ReadonlyMap<string, readonly ThreadRow[]> { return this.sorted((k) => !isGroup(k), (k) => k); }
-  /** Every group's chat rows by group id, in id order. */
+  /** Every group's chat rows by group id, in id order, as all() has them. */
   groups(): ReadonlyMap<string, readonly ThreadRow[]> { return this.sorted(isGroup, (k) => k.slice(GROUP_PREFIX.length)); }
-  /** Every chat's rows, agents' and groups' (the rail's badge counts the cards open in each, D17). */
-  every(): Iterable<readonly ThreadRow[]> { return [...this.tails.values()].map((t) => t.rows); }
+  /** Every chat's rows, agents' and groups' (the rail's badge counts the cards open in each, D17), as all() has them. */
+  every(): Iterable<readonly ThreadRow[]> { return [...this.tails.keys()].map((k) => this.counted(k)); }
+
+  private counted(key: string): readonly ThreadRow[] {
+    const e = this.earlier(key);
+    return e.length ? [...e, ...this.rows(key)] : this.rows(key);
+  }
 
   private sorted(take: (key: string) => boolean, id: (key: string) => string): ReadonlyMap<string, readonly ThreadRow[]> {
-    return new Map([...this.tails.entries()].filter(([k]) => take(k)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, t]) => [id(k), t.rows]));
+    return new Map([...this.tails.keys()].filter(take).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((k) => [id(k), this.counted(k)]));
   }
 
   /** Older: keeps `by` more of a chat's rows, read backwards again, and tells the listeners. */
   older(id: string, by = this.window): void {
     const t = this.tails.get(id);
     if (!t || !t.more || !this.root) return;
-    this.tails.set(id, this.load(this.root, id, t.keep + Math.max(1, by)));
+    this.tails.set(id, this.load(this.root, id, t.keep + Math.max(1, by), t.waiting));
     this.tell();
   }
 
@@ -93,7 +108,7 @@ export class ChatTails {
     if (!t || !this.root) return false;
     let grew = false;
     while (!t.rows.some(match) && t.more) {
-      t = this.load(this.root, id, t.keep * 2);
+      t = this.load(this.root, id, t.keep * 2, t.waiting);
       this.tails.set(id, t);
       grew = true;
     }
@@ -149,15 +164,26 @@ export class ChatTails {
     try { added = t.tail.read(); } catch { return; }
     if (t.tail.truncated) { this.tails.set(id, this.load(root, id, t.keep)); return; }
     if (!added.length) return;
-    for (const e of added) { const r = rowFrom(e); if (r) t.rows.push(r); }
+    for (const e of added) {
+      const r = rowFrom(e);
+      if (!r) continue;
+      t.rows.push(r);
+      if (r.kind === "decision" && r.card) t.waiting = t.waiting.filter((c) => c.card !== r.card);
+      else if (waitable(r, Date.now()) && !t.waiting.some((c) => c.id === r.id)) t.waiting.push(r);
+    }
+    if (t.waiting.length > EARLIER_CARDS_MAX) t.waiting = t.waiting.slice(-EARLIER_CARDS_MAX);
     if (t.rows.length > t.keep) { t.rows = t.rows.slice(-t.keep); t.more = true; }
   }
 
   /** A chat's last `keep` rows, read backwards, and a CacheTail from just past its last complete line. */
-  private load(root: string, id: string, keep: number): Tail {
+  private load(root: string, id: string, keep: number, reuse?: ThreadRow[]): Tail {
     const file = path.join(root, fileOf(id));
     let tail = { rows: [] as ThreadRow[], more: false, end: 0 };
     try { tail = tailThread(this.hfs, file, keep, { complete: true }); } catch { /* unreadable now: empty until it reads */ }
-    return { rows: tail.rows, more: tail.more, keep, tail: new CacheTail(this.hfs, file, tail.end) };
+    // A chat longer than its window can hold a card outside it: the whole thread is scanned for those, once (a deeper read of
+    // the same chat has them already).
+    let waiting = reuse;
+    if (!waiting) { try { waiting = scanOpenCards(this.hfs, file, { end: tail.end }); } catch { waiting = []; } }
+    return { rows: tail.rows, more: tail.more, keep, tail: new CacheTail(this.hfs, file, tail.end), waiting };
   }
 }

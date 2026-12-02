@@ -48,13 +48,33 @@ export const NO_GROUP_NEW = "Changing groups is off in this app. In a terminal, 
 /** Turn on with the Agents chat surface off. */
 export const NO_PERSONA_ON = "Turning the Chief of Staff on is off in this app. In a terminal, run aos persona on.";
 
+/** A message body longer than this is cut, with "…", in the line that names the command for a terminal. */
+const BODY_SHOWN = 40;
+/** What a terminal's shell takes as one word without quotes. */
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/** The line for a refused `aos agent` verb with the Agents chat surface off (T8): the command as the tab built it, for a
+ *  terminal. The text of a message (what follows `--`) is one line and at most BODY_SHOWN characters, cut with "…". */
+export function surfaceOffLine(args: readonly string[]): string {
+  const dashes = args.indexOf("--");
+  const words = args.map((a, i) => {
+    if (dashes < 0 || i <= dashes) return a;
+    const one = a.replace(/\s+/g, " ").trim();
+    return one.length > BODY_SHOWN ? `${one.slice(0, BODY_SHOWN - 1).trimEnd()}…` : one;
+  });
+  return `Agent chat is off in this app. In a terminal: aos agent ${words.map((w) => (PLAIN_WORD.test(w) ? w : shq(w))).join(" ")}`;
+}
+
 /** The one line to show for a failed `aos agent` run: its own `agent: …` message (a refusal's reason), else why it did
- *  not run; a vault whose runtime has no agent.js yet asks for aos upgrade. `verb` "new" (or "group", New group): the app's
- *  surface refusal says how to make the agent (or the group) in a terminal instead. */
-export function agentFailure(r: AosResult, verb?: string): string {
+ *  not run; a vault whose runtime has no agent.js yet asks for aos upgrade. When the app's surface refuses the spawn, the
+ *  line says so and names the command for a terminal: for `verb` "new" (or "group", New group) a form with placeholders,
+ *  for any other verb the command as the tab built it (`args`; surfaceOffLine). */
+export function agentFailure(r: AosResult, verb?: string, args?: readonly string[]): string {
   if (r.timedOut) return "aos agent did not answer in time";
-  if (verb === "new" && SURFACE_OFF.test(`${r.error ?? ""}\n${r.stderr}`)) return NO_AGENT_NEW;
-  if (verb === "group" && SURFACE_OFF.test(`${r.error ?? ""}\n${r.stderr}`)) return NO_GROUP_NEW;
+  const off = SURFACE_OFF.test(`${r.error ?? ""}\n${r.stderr}`);
+  if (verb === "new" && off) return NO_AGENT_NEW;
+  if (verb === "group" && off) return NO_GROUP_NEW;
+  if (off && args?.length) return surfaceOffLine(args);
   if (r.error) return `could not run aos agent: ${r.error}`;
   if (/Cannot find module|MODULE_NOT_FOUND/.test(r.stderr)) return "This vault's runtime has no aos agent yet: run aos upgrade";
   const lines = r.stderr.split("\n").map((l) => l.trim()).filter(Boolean);

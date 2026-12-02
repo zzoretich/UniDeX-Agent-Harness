@@ -21,6 +21,8 @@ export interface ChatCtx extends Omit<CardCtx, "openCards" | "decided">, Compose
   /** Its thread's rows as ChatTails last read them, oldest first; `more` when older ones exist. */
   rows: readonly ThreadRow[];
   more: boolean;
+  /** Cards from before `rows` that no decision answers yet (ChatTails.earlier), oldest first: drawn above them (T5). */
+  earlier?: readonly ThreadRow[];
   /** The pending gates drawn in this chat (agentThreads gatesFor). */
   gates: GateCard[];
   live: AgentLive | null;
@@ -113,7 +115,9 @@ export function renderChat(host: HTMLElement, ctx: ChatCtx): void {
         : "No messages yet. Say what you need: it works in the background, and its results come back here.",
     });
   }
-  const cards: CardCtx = { ...ctx, openCards: new Set(openCards(ctx.rows, ctx.now.getTime()).map((c) => c.card ?? c.id)), decided: decisions(ctx.rows) };
+  const earlier = ctx.earlier ?? [];
+  const cards: CardCtx = { ...ctx, openCards: new Set(openCards([...earlier, ...ctx.rows], ctx.now.getTime()).map((c) => c.card ?? c.id)), decided: decisions(ctx.rows) };
+  drawEarlier(log, earlier, cards, (r) => renderCard(log.createDiv({ cls: "aos-ag-carditem", attr: { "data-item": "card", "data-row": r.id } }), r, cards));
   for (const it of items) {
     if (it.kind === "gate") {
       const box = log.createDiv({ cls: "aos-ag-gate", attr: { "data-item": "gate", "data-gate": `${it.card.team.id}:${it.card.item.id}`, tabindex: "-1" } });
@@ -123,6 +127,15 @@ export function renderChat(host: HTMLElement, ctx: ChatCtx): void {
   }
   working(host, ctx);
   renderComposer(host.createDiv({ cls: "aos-ag-foot" }), ctx);
+}
+
+/** The cards that wait from before the window (T5), under a dim label at the top of it: those still open (not expired,
+ *  not moved on from), each with its normal buttons (`draw`). */
+export function drawEarlier(log: HTMLElement, earlier: readonly ThreadRow[], cards: Pick<CardCtx, "openCards">, draw: (r: ThreadRow) => void): void {
+  const waiting = earlier.filter((c) => cards.openCards.has(c.card ?? c.id));
+  if (!waiting.length) return;
+  log.createDiv({ cls: "aos-ag-earlier", text: "Waiting from earlier", attr: { "data-item": "earlier" } });
+  for (const r of waiting) draw(r);
 }
 
 /** The chat's head: its name (and tag), what it does, and Open in Code. */

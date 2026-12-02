@@ -7,7 +7,7 @@ import { ConfirmModal } from "../ui/ConfirmModal";
 import { NewTeamModal } from "../ui/NewTeamModal";
 import { NewAgentModal, afterNewAgent } from "../ui/NewAgentModal";
 import { NewGroupModal } from "../ui/NewGroupModal";
-import { PERSONA_IDENTITY_PATH, readAgenticosJson, readVaultConfig, sessionHosts, SessionHost, claudeConfigDir as envClaudeConfigDir } from "../data/aosConfig";
+import { PERSONA_IDENTITY_PATH, defaultAgentHost, readAgenticosJson, readVaultConfig, sessionHosts, SessionHost, claudeConfigDir as envClaudeConfigDir } from "../data/aosConfig";
 import { AgentsCache, AGENTS_PATH, emptyAgents, readAgents, agentsStale, isYours } from "../data/agents";
 import type { AgentRow } from "../data/agents";
 import { AOS_CLI, failureText, runAos } from "../data/aosRun";
@@ -17,7 +17,7 @@ import {
   AgentRunner, agentRunner, agentFailure, sendArgs, personaOnFailure, LIST_ARGS as AGENT_LIST_ARGS, NEW_AGENT_HELLO, PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND,
 } from "../data/agentWriter";
 import {
-  AgentLive, GroupLive, ListModel, ListRow, PERSONA_ID, PersonaState, ThreadRow, colourOf, displayName, gatesFor, groupInputs, listModel, parseGroups, parseLive, readPersona,
+  AgentLive, GroupLive, ListModel, ListRow, PERSONA_ID, PersonaState, ThreadRow, colourOf, displayName, gatesFor, groupInputs, listModel, liveAnswerNote, parseGroups, parseLive, readPersona,
 } from "../data/agentThreads";
 import { PanelData, groupRoutines, readPanel, readRoutines, vaultFolders, walkable } from "../data/agentPanel";
 import type { Routine, RoutinesState } from "../data/routines";
@@ -25,9 +25,10 @@ import { agentsBadge } from "../data/badges";
 import { ROUTINES_DIR, ROUTINES_STATE_PATH } from "../data/routines";
 import { TODO_PATH } from "../data/todos";
 import { NOTIFICATIONS_DIR } from "../data/notifications";
+import { SingleFlight } from "../data/singleFlight";
 import { env, fs as hostFs, shell } from "../host";
 import { TeamsCtx, TeamsUiState, Confirm } from "./teams/ui";
-import { AgentsCtx, ListFilter, findRow, groupKey, linkTarget, renderList, teamFold, withMade } from "./agents/List";
+import { AgentsCtx, ListFilter, findRow, groupKey, cancelPending, linkTarget, renderList, settleWant, teamFold, withMade } from "./agents/List";
 import { ChatCtx, agentOf, openWhy, renderChat } from "./agents/Chat";
 import type { MentionUi } from "./agents/Composer";
 import { openInCode } from "./agents/Cards";
@@ -116,10 +117,8 @@ export class AgentsTab {
   private sweepAt = 0;
   private sweeping = false;
   private agentsSyncAt = 0;
-  private liveAt = 0;
-  private liveBusy = false;
-  private liveAgain = false;
-  private liveTimer: number | null = null;
+  /** The one scheduler of `aos agent list --json` (data/singleFlight.ts): at most one in flight, LIVE_EVERY_MS apart. */
+  private liveReads = new SingleFlight({ every: LIVE_EVERY_MS, read: () => this.fetchLive() });
   /** `aos agent list --json` reads counted as they start, and the number of the newest one whose answer is in: a working
    *  folder list the panel just set stands until a read that started after it is in (Task 13 F1). */
   private liveStarts = 0;
@@ -197,7 +196,7 @@ export class AgentsTab {
   unmount(): void {
     if (this.refreshDebounce !== null) { window.clearTimeout(this.refreshDebounce); this.refreshDebounce = null; }
     if (this.tick !== null) { window.clearInterval(this.tick); this.tick = null; }
-    if (this.liveTimer !== null) { window.clearTimeout(this.liveTimer); this.liveTimer = null; }
+    this.liveReads.stop();
     if (this.unlisten) { this.unlisten(); this.unlisten = null; }
     this.md.unload();
   }
@@ -215,6 +214,7 @@ export class AgentsTab {
   /** Shows a row's chat. */
   select(key: string): void {
     if (key !== this.selected) this.focus = null;
+    this.want = cancelPending(this.want);   // a pick made before the first list answer stands over a waiting group link
     this.selected = key;
     this.render();
   }
@@ -223,7 +223,7 @@ export class AgentsTab {
   private onChats = (): void => {
     if (!this.wb.isTabActive(TAB)) return;
     if (this.quiet || !this.loaded) return;
-    this.wantLive();
+    void this.wantLive();
     this.render();
   };
 
@@ -260,7 +260,7 @@ export class AgentsTab {
     // The runtime is asked for anything only while the tab is shown: who is running, the agents list when it is old (at
     // most once a minute; its file event re-reads it), and the sweep.
     if (this.wb.isTabActive(TAB)) {
-      this.wantLive();
+      void this.wantLive();
       if (agentsStale(this.agents) && Date.now() - this.agentsSyncAt > SYNC_EVERY_MS) this.syncAgents();
       if (this.teams.length && Date.now() - this.sweepAt > SWEEP_EVERY_MS) void this.sweep();
     }
@@ -309,32 +309,23 @@ export class AgentsTab {
   }
 
   /** Asks `aos agent list --json` again, at most every LIVE_EVERY_MS, and once more after one in flight when a chat
-   *  changed meanwhile: a turn that starts or ends shows within seconds, and the 30 s tick catches the rest. */
-  private wantLive(): void {
-    if (this.liveBusy) { this.liveAgain = true; return; }
-    if (this.liveTimer !== null) return;
-    const wait = Math.max(0, this.liveAt + LIVE_EVERY_MS - Date.now());
-    this.liveTimer = window.setTimeout(() => { this.liveTimer = null; void this.fetchLive(); }, wait);
-  }
+   *  changed meanwhile: a turn that starts or ends shows within seconds, and the 30 s tick catches the rest. Resolves when
+   *  the read it scheduled or joined has finished (T10); `soon` skips the wait between reads, never the single flight. */
+  private wantLive(o: { soon?: boolean } = {}): Promise<void> { return this.liveReads.want(o); }
 
+  /** One read; only the scheduler (wantLive) starts it. */
   private async fetchLive(): Promise<void> {
     if (!this.wb.isTabActive(TAB)) return;
-    this.liveBusy = true;
-    this.liveAt = Date.now();
     const seq = ++this.liveStarts;
     // An answer that changes nothing shown (the same live state, the same note) draws nothing: a thread write is one read
     // and one redraw, not a second redraw when the list answers.
     const was = this.liveKey();
-    try {
-      const r = await this.agentCli().json<unknown>(AGENT_LIST_ARGS);
-      // Reads overlap (the clock, a chat write, New group's own read): an answer older than the one shown is dropped.
-      if (r.json) {
-        if (seq > this.liveSeen) { this.live = parseLive(r.json); this.groups = parseGroups(r.json); this.liveSeen = seq; }
-        this.liveNote = null;
-      }
-      else this.liveNote = /Cannot find module/.test(r.stderr) ? "This vault's runtime has no aos agent yet: run aos upgrade" : `aos agent list failed: ${failureText(r)}`;
-    } finally { this.liveBusy = false; }
-    if (this.liveAgain) { this.liveAgain = false; this.wantLive(); }
+    const r = await this.agentCli().json<unknown>(AGENT_LIST_ARGS);
+    if (r.json) {
+      this.live = parseLive(r.json); this.groups = parseGroups(r.json); this.liveSeen = seq;
+      this.liveNote = liveAnswerNote(r.json);
+    }
+    else this.liveNote = /Cannot find module/.test(r.stderr) ? "This vault's runtime has no aos agent yet: run aos upgrade" : `aos agent list failed: ${failureText(r)}`;
     if (this.liveKey() !== was || this.panelUi.workdirHold.size) this.render();
   }
 
@@ -377,13 +368,13 @@ export class AgentsTab {
     try {
       const r = await this.agentCli().run(args, { timeoutMs: o.timeoutMs });
       ok = r.code === 0;
-      if (!ok) this.errors.set(key, agentFailure(r, o.verb));
+      if (!ok) this.errors.set(key, agentFailure(r, o.verb, args));
       else if (args[0] !== "send") { const line = r.stdout.trim().split("\n")[0]; if (line) new Notice(line); }
     } finally { this.busyKeys.delete(key); }
     o.onDone?.(ok);
     this.quiet = true;
     try { this.wb.readAgentChats(); } finally { this.quiet = false; }
-    this.wantLive();
+    void this.wantLive();
     this.render();
     return ok;
   }
@@ -471,7 +462,7 @@ export class AgentsTab {
     const taken = new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? [])]);
     new NewAgentModal(this.plugin.app, {
       // `aos agent new` refuses a group's id too (lib/agent-manage.js newAgent): the dialog says a group holds it.
-      hosts: this.hosts, taken, groups: new Set(this.groupIds()), chief: this.persona.setUp,
+      hosts: this.hosts, defaultHost: defaultAgentHost(readAgenticosJson(this.plugin.claudeConfigDir())), taken, groups: new Set(this.groupIds()), chief: this.persona.setUp,
       onCreate: async (args, id) => {
         const ok = await this.agentAct(NEW_AGENT_KEY, args, { verb: "new" });
         if (ok) {
@@ -489,6 +480,7 @@ export class AgentsTab {
         return ok;
       },
       failure: () => this.errors.get(NEW_AGENT_KEY) ?? null,
+      notice: (text) => { new Notice(text); },
     }).open();
   }
 
@@ -506,12 +498,13 @@ export class AgentsTab {
       onCreate: async (args, id) => {
         const ok = await this.agentAct(NEW_GROUP_KEY, args, { verb: "group" });
         if (ok) {
-          await this.fetchLive();
+          await this.wantLive({ soon: true });   // the group is listed from this read
           this.select(groupKey(id));
         }
         return ok;
       },
       failure: () => this.errors.get(NEW_GROUP_KEY) ?? null,
+      notice: (text) => { new Notice(text); },
     }).open();
   }
 
@@ -532,10 +525,11 @@ export class AgentsTab {
 
   /** Settles the row shown: once per visit, and again when it is gone from the files (the Chief of Staff stands in). */
   private settle(m: ListModel): void {
-    const want = this.want;
-    this.want = null;
-    if (want?.via === "link") {
-      const t = linkTarget(m, want);
+    // A group link waits for the first `aos agent list --json` answer (or its failure): the groups come from it (T11).
+    const r = settleWant(m, this.want, this.groups !== null || this.liveNote !== null);
+    this.want = r.want;
+    const t = r.target;
+    if (t) {
       for (const f of t.open) this.open.add(f);
       if (t.filter) this.filter = t.filter;
       if (t.key && t.key !== this.selected) { this.selected = t.key; this.focus = null; }
@@ -609,7 +603,7 @@ export class AgentsTab {
     const id = r.id;
     const chats = this.wb.agentChats;
     return {
-      id, row: r, rows: chats.rows(id), more: chats.more(id), gates: gatesFor(this.teams, this.persona, id),
+      id, row: r, rows: chats.rows(id), earlier: chats.earlier(id), more: chats.more(id), gates: gatesFor(this.teams, this.persona, id),
       live: this.live?.get(id) ?? null, hosts: this.hosts, personaOff: m.hero.off, personaSetUp: m.hero.setUp, now: new Date(),
       mentionUi: this.mentionOf(id),
       // Its live turn a group's (the lock's input.group, as a group's running names it): its chat says so (fix F1).
@@ -665,7 +659,7 @@ export class AgentsTab {
     const key = groupKey(g.id);
     const chats = this.wb.agentChats;
     return {
-      group: g, row: r, rows: chats.rows(key), more: chats.more(key), hosts: this.hosts, personaOff: m.hero.off, personaSetUp: m.hero.setUp, now: new Date(),
+      group: g, row: r, rows: chats.rows(key), earlier: chats.earlier(key), more: chats.more(key), hosts: this.hosts, personaOff: m.hero.off, personaSetUp: m.hero.setUp, now: new Date(),
       mentionUi: this.mentionOf(key),
       name: this.nameIn(m), colour: this.colourIn(m), liveOf: (id) => this.live?.get(id) ?? null,
       expanded: this.expanded, draft: this.drafts.get(key) ?? "",
