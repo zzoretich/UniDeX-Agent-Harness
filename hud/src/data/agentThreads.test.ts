@@ -138,11 +138,11 @@ test("parseLive: aos agent list --json by id; anything else is no live state", (
     { id: "constructor", running: false, held: { pid: 1 }, queued: "x", sessionHost: "cursor", weekUsd: -1, weekRuns: 1.5 }, { running: true }, null,
   ] });
   assert.deepEqual(live.get("assistant"), {
-    id: "assistant", running: true, run: "run_a1", held: false, queued: 2, queuedBy: {}, queuedDirect: 2, workdirs: ["notes"], sessionHost: "claude",
+    id: "assistant", running: true, run: "run_a1", held: false, queued: 2, queuedBy: {}, queuedDirect: 2, workdirs: ["notes"], starting: null, stalled: null, sessionHost: "claude",
     last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" }, weekUsd: 0.75, weekRuns: 2,
   });
   // A week's spend that is not a sum and a count (negative, fractional, missing) reads as none (Task 13 F3).
-  assert.deepEqual(live.get("constructor"), { id: "constructor", running: false, run: null, held: false, queued: 0, queuedBy: {}, queuedDirect: 0, workdirs: [], sessionHost: null, last: null, weekUsd: 0, weekRuns: 0 });
+  assert.deepEqual(live.get("constructor"), { id: "constructor", running: false, run: null, held: false, queued: 0, queuedBy: {}, queuedDirect: 0, workdirs: [], starting: null, stalled: null, sessionHost: null, last: null, weekUsd: 0, weekRuns: 0 });
   assert.equal(live.size, 2);
   for (const bad of [null, "nope", { schema: 2, agents: [] }, { schema: 1 }]) assert.equal(parseLive(bad).size, 0);
 });
@@ -238,6 +238,33 @@ test("the list reads aos agent list --json: working, queued behind a turn, held 
   assert.equal(row(m, "assistant")?.status, "needs", "an open card outranks a running turn");
 });
 
+// Final review F9: a queue behind a worker that died never drains on its own, so it must never read Working. A runtime
+// that says tells a starting worker (Working) from a stalled queue (idle, `stalled`, its count waiting); an older one's
+// answer (no `starting`, no `stalled`) keeps the old reading: a queued input with no hold is its worker starting.
+test("a stalled queue reads idle and stalled, never Working; a starting worker reads Working; an older runtime keeps the old reading (F9)", async () => {
+  const live = parseLive({ schema: 1, agents: [
+    { id: "dev-lead", running: false, run: null, held: false, queued: 2, queuedBy: { direct: 2 }, starting: false, stalled: true, workdirs: [], sessionHost: "claude", last: null },
+    { id: "dev-builder", running: false, run: null, held: false, queued: 1, queuedBy: { direct: 1 }, starting: true, stalled: false, workdirs: [], sessionHost: "claude", last: null },
+    { id: "researcher", running: false, run: null, held: false, queued: 1, workdirs: [], sessionHost: "codex", last: null },
+    { id: "survey-lead", running: false, run: null, held: false, queued: 1, queuedBy: { "group:crew": 1 }, starting: false, stalled: true, workdirs: [], sessionHost: "claude", last: null },
+  ] });
+  assert.deepEqual([live.get("dev-lead")!.starting, live.get("dev-lead")!.stalled], [false, true]);
+  const m = listModel(await input({ live }));
+  const pick = (id: string) => { const r = row(m, id)!; return [r.status, r.stalled, r.queued]; };
+  assert.deepEqual(pick("dev-lead"), ["idle", true, 2], "stalled: nothing runs it");
+  assert.deepEqual(pick("dev-builder"), ["working", false, 1], "its worker is starting");
+  assert.deepEqual(pick("researcher"), ["working", false, 1], "an older runtime: queued with no hold reads as starting");
+  assert.deepEqual(pick("survey-lead"), ["idle", false, 0], "a group's stalled input is the group's, not its own chat's");
+  // a group whose inputs wait on a stalled member: not Working, and stalled; one with a member running stays Working
+  const groups = parseGroups({ schema: 1, agents: [], groups: [
+    { id: "crew", name: "The crew", members: ["survey-lead"], last: null, running: [], queued: 1, stalled: true, stalledOn: ["survey-lead", "Bad Id"] },
+    { id: "deck", name: "Deck", members: ["dev-lead"], last: null, running: ["dev-lead"], queued: 1, stalled: true, stalledOn: ["persona"] },
+  ] });
+  assert.deepEqual(groups.get("crew")!.stalledOn, ["survey-lead"]);
+  const g = listModel(await input({ live, groups: groupInputs(groups, new Map()) })).groups;
+  assert.deepEqual(g.map((r) => [r.id, r.status, r.stalled, r.queued]), [["crew", "idle", true, 1], ["deck", "working", false, 1]]);
+});
+
 test("persona off: hero.off === true, set up or not; its gates go to their leads (D19, D32)", async () => {
   const off = listModel(await input({ persona: { setUp: true, disabled: true, name: "Chief", about: "The chief of staff of this fixture vault." } }));
   assert.deepEqual([off.hero.off, off.hero.setUp], [true, true]);
@@ -303,7 +330,7 @@ test("parseGroups: aos agent list --json's groups by id (name, members, last row
   });
   assert.deepEqual([...g.keys()], ["crew", "broken"]);
   assert.deepEqual(g.get("crew"), {
-    id: "crew", name: "The crew", members: ["assistant", "researcher"], last: { id: "r_1", kind: "text", ts: "2026-11-27T10:00:00.000Z" }, running: ["persona"], queued: 0, error: null,
+    id: "crew", name: "The crew", members: ["assistant", "researcher"], last: { id: "r_1", kind: "text", ts: "2026-11-27T10:00:00.000Z" }, running: ["persona"], queued: 0, stalledOn: [], error: null,
   });
   assert.equal(g.get("broken")!.error, "group broken's GROUP.md does not parse (bad line 2)");
   // an older runtime (no groups) or anything else: none

@@ -194,16 +194,16 @@ function noAgent(sec: HTMLElement, ctx: PanelCtx, seats: Seat[]): void {
   const scanned = ctx.agents.scannedAt !== null;
   sec.createDiv({
     cls: "aos-aw-noagentnote",
-    text: !scanned ? `the agents list is not scanned yet — sync now builds it; this seat runs ${ctx.id}` : `no agent: ${ctx.id} is not one of your agents, so this seat cannot run`,
+    text: !scanned ? `the agents list is not scanned yet: it fills in on its own (aos agents sync does it now); this seat runs ${ctx.id}` : `no agent: ${ctx.id} is not one of your agents, so this seat cannot run`,
   });
   seatSection(sec, ctx, seats, null);
 }
 
 /** Why ❯_ on `h` is disabled: the agent has no file there, and what (if anything) would change that. Only one of your
- *  own agents waiting to be shared is copied by sync now, and only while sharing is on. */
+ *  own agents waiting to be shared is copied by the next agents sync, and only while sharing is on. */
 function noFileWhy(a: AgentRow, h: SessionHost, sharing: boolean): string {
   const why = !isYours(a) ? `it is listed from ${sourceLabel(a)}, not copied`
-    : a.status === "pending" && sharing ? "sync now copies it"
+    : a.status === "pending" && sharing ? "the next agents sync copies it"
       : a.status === "excluded" ? "it is not shared"
         : "";
   return `${a.name} has no ${HOST_LABEL[h]} file${why ? `: ${why}` : ""}`;
@@ -596,7 +596,8 @@ function workdirs(host: HTMLElement, ctx: PanelCtx): void {
   }
   sec.createDiv({
     cls: "aos-ag-pnote",
-    text: `Besides its chat folder (persona/agents/${ctx.id}/), its turns may write only these folders. Any other write asks you first (a card), or on Codex is refused.`,
+    // Final review F13: what holds and what does not, per host (SECURITY.md "The Agents chat").
+    text: `Besides its chat folder (persona/agents/${ctx.id}/), its turns may write only these folders. On Claude Code, any other write or command asks you first (a card); reads do not ask. On Codex, its sandbox keeps it to these folders, and when it asks to go outside, Codex's own review decides, with no card.`,
   });
   const key = `workdirs:${ctx.id}`;
   const busy = ctx.busy(key);
@@ -788,7 +789,7 @@ function computer(host: HTMLElement, ctx: PanelCtx): void {
         const plain = (f.tools ?? []).filter((t) => !/^mcp__/.test(t));
         sec.createDiv({
           cls: "aos-ag-ptext aos-ag-tools",
-          text: f.tools === null ? "Its file names no tools: in chat it reads and searches (Read, Glob, Grep, WebSearch, WebFetch, Skill), and any other tool asks you first."
+          text: f.tools === null ? "Its file names no tools: in chat it reads and searches (Read, Glob, Grep, WebSearch, WebFetch, Skill) without asking; a write or a command outside its folders asks you first (Claude Code's own read-only commands do not)."
             : `Tools: ${plain.length ? plain.join(", ") : "none besides its connectors"}`,
         });
       }

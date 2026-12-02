@@ -258,10 +258,14 @@ test("an approval card's buttons run decide with the card id; an expired card sh
   await calls.next;
   card.button("Deny").fire("click");
   await calls.next;
+  // final review F1: Allow once names the body it showed (--expect), as an instructions card's Allow does
   assert.deepEqual(calls.runs.map((r) => r.args), [
-    ["decide", "assistant", "c_mi3k0a1b2c", "allow"],
+    ["decide", "assistant", "c_mi3k0a1b2c", "allow", "--expect", sha256("mcp__mail__archive {\"ids\":[12,13]}")],
     ["decide", "assistant", "c_mi3k0a1b2c", "deny"],
   ]);
+  // final review F11: each button has its data-focus key, and the card takes the keyboard when its button is gone
+  assert.deepEqual(card.buttons().map((b) => b.attrs.get("data-focus")), ["card:c_mi3k0a1b2c:allow", "card:c_mi3k0a1b2c:always", "card:c_mi3k0a1b2c:deny"]);
+  assert.equal(card.attrs.get("tabindex"), "-1");
   assert.equal(calls.runs[0].key, "card:c_mi3k0a1b2c");
   assert.equal(calls.runs[0].timeoutMs, DECIDE_TIMEOUT_MS);
   // Busy: its buttons wait for the verdict.
@@ -667,4 +671,63 @@ test("New agent's chat before agents.json lists it: on, its composer takes a mes
   assert.equal(main.one("aos-ag-chattitle").text, "penny");
   assert.equal(main.find("aos-ag-composewhy").length, 0, "not called gone: the box is on");
   assert.equal(main.one("aos-ag-compose").one("aos-at-error").text, "could not run aos agent: refused");
+});
+
+// Final review F10: an instructions or routine card's Allow approves the whole body it hashes, so that body is drawn
+// whole: no height cap and no inner scroll (an overlay scrollbar hides the tail); every other card keeps its cap.
+test("an instructions or routine card's body has no height cap and no inner scroll; other cards keep the cap (F10)", () => {
+  const css = fs.readFileSync(path.resolve(__dirname, "../../../styles.css"), "utf8");
+  assert.match(css, /pre\.aos-ag-cardbody \{[^}]*max-height: 320px; overflow: auto;/, "the cap every other card keeps");
+  assert.match(css, /\.aos-ag-card\.is-instructions pre\.aos-ag-cardbody,\s*\.aos-ag-card\.is-routine pre\.aos-ag-cardbody\s*\{\s*max-height: none; overflow: visible;\s*\}/);
+});
+
+// Final review F9: a queue with no worker to run it (stalled) never reads Working: it says how many wait and how to run
+// them, with Stop to drop them; the composer says sending starts the worker again.
+test("a stalled queue reads N waiting: send a message to run them, or Stop; never Working (F9)", async () => {
+  const live = parseLive({ schema: 1, agents: [{ id: "assistant", running: false, held: false, queued: 2, queuedBy: { direct: 2 }, starting: false, stalled: true, workdirs: [], sessionHost: "claude", last: null }] });
+  const model = listModel(await input({ live }));
+  const row = findRow(model, "assistant")!;
+  assert.deepEqual([row.stalled, row.status === "working"], [true, false]);
+  const { ctx, calls } = await harness("assistant", { model, live: live.get("assistant")! });
+  const main = draw({ ...ctx, rows: [], row: { ...row, status: "idle" } });
+  const line = main.one("aos-ag-working");
+  assert.equal(line.find("aos-ag-workingtext").length, 0, "no Working…");
+  assert.equal(line.one("aos-ag-queued").text, "2 waiting: send a message to run them, or Stop");
+  const stop = line.one("aos-ag-stop");
+  assert.deepEqual([stop.text, stop.attrs.get("title"), stop.attrs.get("data-focus")], ["Stop", "Drop the messages waiting", "stop"]);
+  stop.fire("click");
+  await calls.next;
+  assert.deepEqual(calls.runs.at(-1)!.args, ["stop", "assistant"]);
+  assert.equal(main.one("aos-ag-composehint").text, "Its worker stopped with messages waiting: sending starts it again, and those run first");
+  const one = draw({ ...ctx, rows: [], row: { ...row, status: "idle" }, live: { ...live.get("assistant")!, queuedDirect: 1 } });
+  assert.equal(one.one("aos-ag-queued").text, "1 waiting: send a message to run it, or Stop");
+});
+
+// Final review F11: the chat pane's controls carry stable data-focus keys (the tab puts the keyboard back by them after a
+// redraw), and its log is no live region that a redraw rebuilds (the tab's one persistent region speaks new replies).
+test("the chat's controls carry data-focus keys, and its log is no live region (F11)", async () => {
+  const { ctx } = await harness("assistant", { more: true, live: parseLive({ schema: 1, agents: [{ id: "assistant", running: false, held: false, queued: 0, workdirs: [], sessionHost: "claude", last: null }] }).get("assistant")! });
+  const main = draw(ctx);
+  const log = main.one("aos-ag-log");
+  assert.notEqual(log.attrs.get("role"), "log");
+  assert.equal(log.attrs.has("aria-live"), false);
+  assert.equal(log.attrs.get("tabindex"), "-1", "the keyboard's last place to land");
+  assert.equal(main.one("aos-ag-older").attrs.get("data-focus"), "older");
+  assert.equal(main.one("aos-ag-opencode").attrs.get("data-focus"), "opencode");
+  assert.match(main.one("aos-ag-stepfold").attrs.get("data-focus") ?? "", /^steps:r_/);
+  const p = await harness(PERSONA_ID, {});
+  const chief = draw(p.ctx);
+  assert.match(chief.find("aos-ag-pill")[0].attrs.get("data-focus") ?? "", /^pill:/);
+  const gate = chief.one("aos-ag-gate");
+  assert.equal(gate.attrs.get("tabindex"), "-1");
+  assert.match(gate.attrs.get("data-gate") ?? "", /^[a-z0-9-]+:[A-Za-z0-9-]+$/);
+  assert.ok(gate.buttons().every((b) => /^gate:/.test(b.attrs.get("data-focus") ?? "")), "every gate button has its key");
+});
+
+// Final review F12: a Chief of Staff that was never set up has nothing to turn on: its composer says to set it up.
+test("the composer of a Chief of Staff never set up says Set up…, not turn it on (F12)", async () => {
+  const off = await harness(PERSONA_ID, { personaOff: true, personaSetUp: false });
+  assert.equal(draw(off.ctx).one("aos-ag-composewhy").text, "The Chief of Staff is not set up yet: Set up… on its card starts it; your other agents still chat");
+  const was = await harness(PERSONA_ID, { personaOff: true, personaSetUp: true });
+  assert.equal(draw(was.ctx).one("aos-ag-composewhy").text, "The Chief of Staff is off: turn it on to chat with it here; your other agents still chat");
 });

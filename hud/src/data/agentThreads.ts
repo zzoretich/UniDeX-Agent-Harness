@@ -234,10 +234,13 @@ export function statusOf(tail: readonly ThreadRow[], running: boolean, cards: nu
 
 /** One agent's live state (lib/agent-run.js listThreads): its turn running, its session held in Code (D29), inputs
  *  queued (all of them, and by the session each runs in: `direct`, `group:<g>`; `queuedDirect` its own chat's, the total
- *  on a runtime that does not split them), its working folders, its session's host, its last row, and its last 7 days of
- *  turns from runs.jsonl (weekSpend: their usd summed and their count), which no turn can write. */
+ *  on a runtime that does not split them), whether a worker is starting and whether its queue is stalled (inputs waiting
+ *  with no live or starting worker: nothing runs them until a message or Stop, final review F9; null from a runtime that
+ *  does not say), its working folders, its session's host, its last row, and its last 7 days of turns from runs.jsonl
+ *  (weekSpend: their usd summed and their count), which no turn can write. */
 export interface AgentLive {
   id: string; running: boolean; run: string | null; held: boolean; queued: number; queuedBy: Record<string, number>; queuedDirect: number; workdirs: string[];
+  starting: boolean | null; stalled: boolean | null;
   sessionHost: AgentHost | null; last: { id: string; kind: string; ts: string } | null;
   weekUsd: number; weekRuns: number;
 }
@@ -260,6 +263,7 @@ export function parseLive(raw: unknown): Map<string, AgentLive> {
     out.set(id, {
       id, running: a.running === true, run: str(a.run) ?? null, held: a.held === true,
       queued, queuedBy, queuedDirect: by ? queuedBy.direct ?? 0 : queued,
+      starting: typeof a.starting === "boolean" ? a.starting : null, stalled: typeof a.stalled === "boolean" ? a.stalled : null,
       workdirs: Array.isArray(a.workdirs) ? a.workdirs.filter((w): w is string => typeof w === "string") : [],
       sessionHost: a.sessionHost === "claude" || a.sessionHost === "codex" ? a.sessionHost : null,
       last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
@@ -277,6 +281,9 @@ export interface GroupLive {
   id: string; name: string; members: string[]; last: { id: string; kind: string; ts: string } | null; running: string[];
   /** Its inputs waiting in its lead's and members' queues. */
   queued: number;
+  /** The lead and members whose inputs for it wait with no live or starting worker (final review F9; none from a runtime
+   *  that does not say): nothing runs them until a message or Stop. */
+  stalledOn: string[];
   error: string | null;
 }
 
@@ -301,7 +308,8 @@ export function parseGroups(raw: unknown): Map<string, GroupLive> {
     out.set(id, {
       id, name: str(g.name)?.trim() || id, members: ids(g.members, false),
       last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
-      running: ids(g.running, true), queued: typeof g.queued === "number" && Number.isInteger(g.queued) && g.queued > 0 ? g.queued : 0, error: str(g.error) ?? null,
+      running: ids(g.running, true), queued: typeof g.queued === "number" && Number.isInteger(g.queued) && g.queued > 0 ? g.queued : 0,
+      stalledOn: ids(g.stalledOn, true), error: str(g.error) ?? null,
     });
   }
   return out;
@@ -418,8 +426,9 @@ export interface ListRow {
   cards: number; gates: number;
   /** Where its next turn runs, as far as the list knows: its session's host, else its agent file's. */
   host: AgentHost | null;
-  /** Its session is open in Code (D29); inputs waiting. */
-  held: boolean; queued: number;
+  /** Its session is open in Code (D29); inputs waiting; and whether they wait with no worker to run them (final review
+   *  F9: a queue behind a worker that died never reads Working). */
+  held: boolean; queued: number; stalled: boolean;
   /** A plugin agent or a config.toml role: listed, no chat (D4). */
   readOnly: boolean;
   /** A thread whose agent is gone (no agents.json row): dim, its thread readable, the composer off (Review focus 5). */
@@ -446,11 +455,13 @@ export interface ListModel { hero: HeroModel; agents: ListRow[]; groups: ListRow
 
 /** A group chat (spec §4.6): persona/groups/<id>/, its name and members, its rows, who runs in it now, and why its
  *  GROUP.md would not parse. */
-export interface GroupInput { id: string; name: string; members?: readonly string[]; rows: readonly ThreadRow[]; running?: readonly string[]; error?: string | null }
+export interface GroupInput {
+  id: string; name: string; members?: readonly string[]; rows: readonly ThreadRow[]; running?: readonly string[]; queued?: number; stalledOn?: readonly string[]; error?: string | null;
+}
 
 /** The list's groups (listModel's `groups`): `aos agent list --json`'s, in its order, each with its chat's rows by group id. */
 export function groupInputs(groups: ReadonlyMap<string, GroupLive>, threads: ReadonlyMap<string, readonly ThreadRow[]>): GroupInput[] {
-  return [...groups.values()].map((g) => ({ id: g.id, name: g.name, members: g.members, rows: threads.get(g.id) ?? [], running: g.running, error: g.error }));
+  return [...groups.values()].map((g) => ({ id: g.id, name: g.name, members: g.members, rows: threads.get(g.id) ?? [], running: g.running, queued: g.queued, stalledOn: g.stalledOn, error: g.error }));
 }
 
 export interface ListInput {
@@ -521,8 +532,11 @@ function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], l
   const card = cards[0] ?? null;
   const cardFirst = !!card && (!gates || gates.since === null || card.ts <= gates.since);
   const last = lastLine(tail);
-  // its own inputs queued with no hold: its worker is starting (a group's inputs are the group's row's, fix F1)
-  const running = !!live && !inGroup && (live.running || (live.queuedDirect > 0 && !live.held));
+  // its own inputs queued with no hold: its worker is starting (a group's inputs are the group's row's, fix F1), unless
+  // the runtime says nothing will run them (F9: stalled, or no worker starting); an older runtime's queue reads as starting
+  const waiting = !!live && live.queuedDirect > 0 && !live.held && !live.running;
+  const stalled = waiting && (live.stalled === true || live.starting === false);
+  const running = !!live && !inGroup && (live.running || (waiting && !stalled));
   return {
     id, name: agent ? displayName(agent) : id, about: agent && !NEW_AGENT_DESC.test(agent.description) ? agent.description : "",
     colour: colourOf({ id, color: agent?.color }), status: statusOf(tail, running, cards.length + (gates?.n ?? 0)),
@@ -530,7 +544,7 @@ function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], l
     since: card && cardFirst ? card.ts || null : gates ? gates.since : null,
     last: last?.text ?? null, lastKind: last?.kind ?? null, lastTs: last?.ts ?? null,
     cards: cards.length, gates: gates?.n ?? 0,
-    host: live?.sessionHost ?? agent?.origin.host ?? null, held: live?.held ?? false, queued: live?.queuedDirect ?? 0,
+    host: live?.sessionHost ?? agent?.origin.host ?? null, held: live?.held ?? false, queued: live?.queuedDirect ?? 0, stalled: stalled && !inGroup,
     readOnly: false, noAgent: !agent && id !== PERSONA_ID, lead: false,
   };
 }
@@ -555,7 +569,8 @@ function groupRow(g: GroupInput, byId: ReadonlyMap<string, AgentRow>, heroName: 
     status: g.error ? "idle" : statusOf(g.rows, (g.running ?? []).length > 0, cards.length),
     needs: card ? card.title?.trim() || (card.type ? CARD_WHAT[card.type] : "a card") : null, since: card ? card.ts || null : null,
     last: last?.text ?? null, lastKind: last?.kind ?? null, lastTs: last?.ts ?? null,
-    cards: cards.length, gates: 0, host: null, held: false, queued: 0, readOnly: false, noAgent: false, lead: false,
+    cards: cards.length, gates: 0, host: null, held: false, queued: g.queued ?? 0, stalled: (g.stalledOn ?? []).length > 0 && !(g.running ?? []).length,
+    readOnly: false, noAgent: false, lead: false,
     faces: [PERSONA_ID, ...members].map((id) => ({ id, name: name(id), colour: colourOf({ id, color: byId.get(id)?.color }) })),
     broken: g.error ?? null,
   };

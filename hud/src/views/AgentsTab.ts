@@ -17,7 +17,7 @@ import {
   AgentRunner, agentRunner, agentFailure, sendArgs, personaOnFailure, LIST_ARGS as AGENT_LIST_ARGS, NEW_AGENT_HELLO, PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND,
 } from "../data/agentWriter";
 import {
-  AgentLive, GroupLive, ListModel, ListRow, PERSONA_ID, PersonaState, colourOf, displayName, gatesFor, groupInputs, listModel, parseGroups, parseLive, readPersona,
+  AgentLive, GroupLive, ListModel, ListRow, PERSONA_ID, PersonaState, ThreadRow, colourOf, displayName, gatesFor, groupInputs, listModel, parseGroups, parseLive, readPersona,
 } from "../data/agentThreads";
 import { PanelData, groupRoutines, readPanel, readRoutines, vaultFolders, walkable } from "../data/agentPanel";
 import type { Routine, RoutinesState } from "../data/routines";
@@ -28,7 +28,8 @@ import { NOTIFICATIONS_DIR } from "../data/notifications";
 import { env, fs as hostFs, shell } from "../host";
 import { TeamsCtx, TeamsUiState, Confirm } from "./teams/ui";
 import { AgentsCtx, ListFilter, findRow, groupKey, linkTarget, renderList, teamFold, withMade } from "./agents/List";
-import { ChatCtx, openWhy, renderChat } from "./agents/Chat";
+import { ChatCtx, agentOf, openWhy, renderChat } from "./agents/Chat";
+import type { MentionUi } from "./agents/Composer";
 import { openInCode } from "./agents/Cards";
 import { PanelCtx, PanelUi, renderPanel } from "./agents/Panel";
 import { GroupChatCtx, renderGroupChat } from "./agents/GroupChat";
@@ -134,6 +135,12 @@ export class AgentsTab {
   private want: { via: "rail" | "link"; node: string | null; pane: string | null } | null = null;
   /** Each agent's unsent message, kept across redraws (never carried to another agent). */
   private drafts = new Map<string, string>();
+  /** Each chat's @ list state (Composer.ts): a list closed with Escape stays closed across redraws (final review F12). */
+  private mentionUi = new Map<string, MentionUi>();
+  /** The one live region (final review F11): outside what render() redraws, so each new reply is announced once. */
+  private announcer: HTMLElement | null = null;
+  /** The newest reply announced, per chat key; a chat seen for the first time takes its mark without a word. */
+  private announced = new Map<string, string>();
   /** The step runs shown open (`steps:<first step id>`). */
   private expanded = new Set<string>();
   /** A handoff the chat was opened at (D8): that chat's rows with the ref are marked, and scrolled to once. */
@@ -492,6 +499,7 @@ export class AgentsTab {
    *  listed from it) and the new group's chat is selected. */
   private newGroup(): void {
     new NewGroupModal(this.plugin.app, {
+      chief: this.persona.setUp ? (this.persona.name ?? "your Chief of Staff") : null,
       agents: this.agents.agents.filter(isYours).map((a) => ({ id: a.id, name: displayName(a) })),
       taken: new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? []), PERSONA_ID]),
       groups: new Set(this.groupIds()),
@@ -602,7 +610,8 @@ export class AgentsTab {
     const chats = this.wb.agentChats;
     return {
       id, row: r, rows: chats.rows(id), more: chats.more(id), gates: gatesFor(this.teams, this.persona, id),
-      live: this.live?.get(id) ?? null, hosts: this.hosts, personaOff: m.hero.off, now: new Date(),
+      live: this.live?.get(id) ?? null, hosts: this.hosts, personaOff: m.hero.off, personaSetUp: m.hero.setUp, now: new Date(),
+      mentionUi: this.mentionOf(id),
       // Its live turn a group's (the lock's input.group, as a group's running names it): its chat says so (fix F1).
       workingIn: [...(this.groups?.values() ?? [])].find((g) => g.running.includes(id))?.name ?? null,
       name: (a) => (a === PERSONA_ID ? m.hero.name : findRow(m, a)?.name ?? a),
@@ -621,6 +630,29 @@ export class AgentsTab {
     };
   }
 
+  /** A chat's @ list state, kept by the tab as its draft is. */
+  private mentionOf(key: string): MentionUi {
+    let ui = this.mentionUi.get(key);
+    if (!ui) { ui = { dismissed: null, open: null }; this.mentionUi.set(key, ui); }
+    return ui;
+  }
+
+  /** Speaks the newest reply in the chat shown (`key`) through the persistent live region (F11): once per reply, never a
+   *  chat's last reply when it is first shown. */
+  private announce(key: string, rows: readonly ThreadRow[], name: (id: string) => string): void {
+    let last: ThreadRow | null = null;
+    for (let i = rows.length - 1; i >= 0 && !last; i--) {
+      const r = rows[i];
+      if ((r.kind === "text" || r.kind === "answer") && r.from && r.from !== "user" && (r.text ?? "").trim()) last = r;
+    }
+    const seen = this.announced.get(key);
+    const mark = last ? last.id : "";
+    this.announced.set(key, mark);
+    if (seen === undefined || seen === mark || !last || !this.announcer) return;
+    const line = (last.text ?? "").replace(/\s+/g, " ").trim();
+    this.announcer.setText(`${name(agentOf(last.from))}: ${line.length > 200 ? `${line.slice(0, 199)}…` : line}`);
+  }
+
   /** What the tab calls an agent (the Chief of Staff by its name), and its avatar's colour (D5), for a group's speakers. */
   private nameIn(m: ListModel): (id: string) => string { return (a) => (a === PERSONA_ID ? m.hero.name : findRow(m, a)?.name ?? a); }
   private colourIn(m: ListModel): (id: string) => string {
@@ -633,7 +665,8 @@ export class AgentsTab {
     const key = groupKey(g.id);
     const chats = this.wb.agentChats;
     return {
-      group: g, row: r, rows: chats.rows(key), more: chats.more(key), hosts: this.hosts, personaOff: m.hero.off, now: new Date(),
+      group: g, row: r, rows: chats.rows(key), more: chats.more(key), hosts: this.hosts, personaOff: m.hero.off, personaSetUp: m.hero.setUp, now: new Date(),
+      mentionUi: this.mentionOf(key),
       name: this.nameIn(m), colour: this.colourIn(m), liveOf: (id) => this.live?.get(id) ?? null,
       expanded: this.expanded, draft: this.drafts.get(key) ?? "",
       setDraft: (t) => { if (t) this.drafts.set(key, t); else this.drafts.delete(key); },
@@ -663,7 +696,7 @@ export class AgentsTab {
     const now = new Date();
     return {
       group: g, agents: this.agents.agents.filter(isYours).map((a) => ({ id: a.id, name: displayName(a) })),
-      leadName: m.hero.name, personaOff: m.hero.off, maxHops: this.maxHops,
+      leadName: m.hero.name, personaOff: m.hero.off, personaSetUp: m.hero.setUp, maxHops: this.maxHops,
       name: this.nameIn(m), colour: this.colourIn(m), routines: groupRoutines(routines, state, g.members, now), now, ui: this.groupUi,
       busy: (k) => this.busyKeys.has(k), error: (k) => this.errors.get(k) ?? null,
       run: (k, args, o) => this.agentAct(k, args, o),
@@ -733,12 +766,23 @@ export class AgentsTab {
     // same agent; the channel's box keeps its caret.
     const oldPanel = host.querySelector<HTMLElement>(".aos-ag-panelbody");
     const toggleFocused = active instanceof HTMLElement && active.classList.contains("aos-ag-paneltoggle") && host.contains(active);
+    // The chat pane keeps the control that had the keyboard (by its data-focus: a card's button, a fold, Stop, a gate's
+    // button…), for the same chat; one gone or disabled hands it to its card or gate, else to the chat's log (F11).
+    const mainFocus = oldMain && active instanceof HTMLElement && oldMain.contains(active) && !typing && oldMain.getAttribute("data-key") === this.selected ? {
+      key: active.closest("[data-focus]")?.getAttribute("data-focus") ?? null,
+      card: active.closest("[data-card]")?.getAttribute("data-card") ?? null,
+      gate: active.closest("[data-gate]")?.getAttribute("data-gate") ?? null,
+    } : null;
     const panelWas = oldPanel ? {
       key: oldPanel.getAttribute("data-key"), top: oldPanel.scrollTop,
       focus: active instanceof HTMLElement && oldPanel.contains(active) ? active.closest("[data-focus]")?.getAttribute("data-focus") ?? null : null,
       box: active instanceof HTMLTextAreaElement && oldPanel.contains(active) ? { team: active.closest("[data-team]")?.getAttribute("data-team") ?? null, start: active.selectionStart, end: active.selectionEnd } : null,
     } : null;
-    host.empty();
+    // Everything but the live region is redrawn: a region made again with its words in place announces nothing (F11).
+    for (const c of Array.from(host.childNodes)) if (c !== this.announcer) host.removeChild(c);
+    if (!this.announcer || this.announcer.parentElement !== host) {
+      this.announcer = host.createDiv({ cls: "aos-ag-sr", attr: { "aria-live": "polite", "aria-atomic": "true", "data-announce": "" } });
+    }
     this.listHost = null;
 
     const root = host.createDiv({ cls: "aos-ag" });
@@ -771,6 +815,19 @@ export class AgentsTab {
       if (at && f) { at.scrollIntoView({ block: "center" }); f.scrolled = true; }
       else if (chatWas && chatWas.key === this.selected && !chatWas.atEnd) log.scrollTop = chatWas.top;
       else log.scrollTop = log.scrollHeight;
+    }
+    if (mainFocus) {
+      // A control is matched by comparing attributes, never put in a selector: a key can hold a card or row id.
+      const find = (attr: string, v: string | null): HTMLElement | null => (v === null ? null : Array.from(main.querySelectorAll<HTMLElement>(`[${attr}]`)).find((e) => e.getAttribute(attr) === v) ?? null);
+      const el = find("data-focus", mainFocus.key);
+      const usable = el && !(el as HTMLButtonElement).disabled ? el : null;
+      (usable ?? find("data-card", mainFocus.card) ?? find("data-gate", mainFocus.gate) ?? log)?.focus({ preventScroll: true });
+    }
+    const shown = findRow(m, this.selected);
+    if (shown && !shown.readOnly) {
+      const isGroup = m.groups.includes(shown);
+      const key = isGroup ? groupKey(shown.id) : shown.id;
+      this.announce(key, this.wb.agentChats.rows(key), this.nameIn(m));
     }
     if (typing) {
       const box = main.querySelector<HTMLTextAreaElement>("textarea.aos-ag-msgbox");
@@ -826,7 +883,8 @@ export class AgentsTab {
   /** What is wrong, above the panes: a team folder that could not be read, the runtime's refusals, Codex subagents off. */
   private notes(root: HTMLElement): void {
     if (this.loaded && !this.agents.codexAgents.on && this.hosts.includes("codex")) {
-      root.createDiv({ cls: "aos-ag-note is-warn", text: `${this.agents.codexAgents.reason ?? "Codex subagents are off"} — Codex will not spawn these agents until it is on` });
+      // Chats here run each agent's own turn (codex exec), never a Codex subagent: only spawning one in a Codex session waits.
+      root.createDiv({ cls: "aos-ag-note is-warn", text: `${this.agents.codexAgents.reason ?? "Codex subagents are off"}: a Codex session will not spawn these agents as subagents until it is on. Their chats here still work.` });
     }
     for (const n of [this.runtimeNote, this.liveNote]) if (n) root.createDiv({ cls: "aos-ag-note is-warn", text: n });
     if (this.readError) root.createDiv({ cls: "aos-ag-note is-error", text: `${this.readError}. The teams below are as last read.` });

@@ -123,10 +123,10 @@ test("newTeamCheck: the id follows the name; why Create is off: no name, a bad n
   assert.equal(newTeamCheck({ name: "Harbor Crew", lead: "" }, ts, [], []).reason, "No host is on: turn Claude Code or Codex on in Settings, then pick a lead.");
 });
 
-test("newTeamCheck before the agents list was ever scanned: not scanned yet, sync now in the header; never that none can lead", async () => {
+test("newTeamCheck before the agents list was ever scanned: not scanned yet, and it fills in on its own (final review F12); never that none can lead", async () => {
   const ts = await teams();
   const unscanned = newTeamCheck({ name: "Harbor Crew", lead: "" }, ts, [], ["claude", "codex"], false);
-  assert.deepEqual(unscanned, { id: "harbor-crew", reason: "Your agents are not scanned yet: use sync now in the header, then pick a lead." });
+  assert.deepEqual(unscanned, { id: "harbor-crew", reason: "Your agents are not scanned yet: the list fills in on its own in a moment (aos agents sync does it now), then pick a lead." });
   assert.doesNotMatch(unscanned.reason ?? "", /None of your agents/);
   // A name's own faults still come first; once scanned, the usual reasons.
   assert.equal(newTeamCheck({ name: "", lead: "" }, ts, [], ["claude"], false).reason, "Name the team: its id is made from the name.");
@@ -292,7 +292,7 @@ test("a Create whose run throws is a refusal in the dialog: Creating… never st
   assert.equal(doc.activeElement, name);
 });
 
-test("before the agents list was ever scanned, the lead picker says so and points at sync now; Create stays off", async () => {
+test("before the agents list was ever scanned, the lead picker says so and that the list fills in on its own; Create stays off", async () => {
   body.kids = [];
   const m = new NewTeamModal({} as never, { agents: [], teams: [], hosts: ["claude", "codex"], scanned: false, onCreate: async () => true });
   m.open();
@@ -303,7 +303,7 @@ test("before the agents list was ever scanned, the lead picker says so and point
   const lead = modal.all().filter((e) => e.tag === "select")[0];
   assert.deepEqual(lead.options.map((x) => x.text), ["agents not scanned yet"]);
   assert.equal(lead.disabled, true);
-  assert.equal(modal.one("aos-aw-newwhy").text, "Your agents are not scanned yet: use sync now in the header, then pick a lead.");
+  assert.equal(modal.one("aos-aw-newwhy").text, "Your agents are not scanned yet: the list fills in on its own in a moment (aos agents sync does it now), then pick a lead.");
   assert.doesNotMatch(modal.text, /None of your agents|no agent can lead/);
   assert.equal(modal.all().find((e) => e.tag === "button" && e.text === "Create")!.disabled, true);
 });

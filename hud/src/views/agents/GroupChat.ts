@@ -14,9 +14,9 @@ import { ThreadRow, ListRow, AgentLive, GroupLive, PERSONA_ID, decisions, openCa
 import type { SessionHost } from "../../data/aosConfig";
 import { groupSendArgs, stopArgs } from "../../data/agentWriter";
 import { errorLine, postTime } from "../teams/ui";
-import { ChatCtx, agentOf, chatItems, drawRow, drawSteps, who } from "./Chat";
+import { ChatCtx, agentOf, chatItems, drawRow, drawSteps, stalledText, who } from "./Chat";
 import { AgentRun, CardCtx, renderCard } from "./Cards";
-import { ComposerState, Mention, renderComposer } from "./Composer";
+import { ComposerState, Mention, MentionUi, renderComposer } from "./Composer";
 import { avatar, initial } from "./List";
 
 /** What the tab hands a group's chat: the group, its rows, and how to ask for a change. */
@@ -30,8 +30,11 @@ export interface GroupChatCtx {
   more: boolean;
   /** The hosts that are on (aosConfig sessionHosts). */
   hosts: SessionHost[];
-  /** The Chief of Staff, its lead, is off (D19). */
+  /** The Chief of Staff, its lead, is off (D19), and whether it was ever set up (off and never set up says so). */
   personaOff: boolean;
+  personaSetUp?: boolean;
+  /** The composer's @ list state, which the tab keeps across redraws (Composer.ts MentionUi). */
+  mentionUi?: MentionUi;
   now: Date;
   /** What the tab calls an agent by its id (the Chief of Staff's name for `persona`), and its avatar's colour (D5). */
   name(id: string): string;
@@ -56,19 +59,23 @@ export interface GroupChatCtx {
   md?(el: HTMLElement, text: string): void;
 }
 
+/** What a group says with the Chief of Staff off (D19): off, or never set up (final review F12), a message naming nobody
+ *  gets no answer, and an @name still reaches a member. */
+export const chiefOffNote = (setUp?: boolean): string => (setUp === false
+  ? "The Chief of Staff is not set up yet: a message naming nobody gets no answer until it is (Set up… on its card). @name still reaches a member."
+  : "The Chief of Staff is off: a message naming nobody gets no answer until it is back. @name still reaches a member.");
+
 /** "a", "a and b", "a, b and c". */
 const and = (list: readonly string[]): string => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);
 
 /** Whether the group's composer takes a message, and what it says (H2, D19): off for a GROUP.md that would not parse or
  *  with no host on; with the Chief of Staff off it stays on and says a message naming nobody gets no answer until it is
  *  back, since an @member still reaches that member. Its hint says how a message routes (D14). */
-export function groupComposerState(ctx: Pick<GroupChatCtx, "group" | "hosts" | "personaOff" | "name">): ComposerState {
+export function groupComposerState(ctx: Pick<GroupChatCtx, "group" | "hosts" | "personaOff" | "personaSetUp" | "name">): ComposerState {
   const g = ctx.group;
   if (g.error) return { why: `GROUP.md could not be read: ${g.error}. Repair it (Open GROUP.md in the panel) to chat here`, note: null, hint: null };
   if (!ctx.hosts.length) return { why: "No host is on. Turn on Claude Code or Codex (aos hosts add) to chat", note: null, hint: null };
-  if (ctx.personaOff) {
-    return { why: null, note: "The Chief of Staff is off: a message naming nobody gets no answer until it is back. @name still reaches a member.", hint: null };
-  }
+  if (ctx.personaOff) return { why: null, note: chiefOffNote(ctx.personaSetUp), hint: null };
   return { why: null, note: null, hint: `A message naming nobody goes to ${ctx.name(PERSONA_ID)}; @name goes to that member only, @everyone to all.` };
 }
 
@@ -91,9 +98,10 @@ export function renderGroupChat(host: HTMLElement, ctx: GroupChatCtx): void {
     // A group's thread holds no gate and no pill to another chat (its handoffs are drawn here, below).
     open: () => {}, teamsCtx: () => { throw new Error("a group chat draws no team gate"); },
   };
-  const log = host.createDiv({ cls: "aos-ag-log", attr: { role: "log", "aria-label": `Group chat ${g.name}` } });
+  // Redrawn whole, so no live region: the tab's persistent one announces each new reply (final review F11).
+  const log = host.createDiv({ cls: "aos-ag-log", attr: { role: "region", "aria-label": `Group chat ${g.name}`, tabindex: "-1" } });
   if (ctx.more) {
-    const b = log.createEl("button", { cls: "aos-ag-older", text: "Show older messages", attr: { type: "button" } });
+    const b = log.createEl("button", { cls: "aos-ag-older", text: "Show older messages", attr: { type: "button", "data-focus": "older" } });
     b.addEventListener("click", () => ctx.older());
   }
   const items = chatItems(ctx.rows, []);
@@ -119,7 +127,7 @@ export function renderGroupChat(host: HTMLElement, ctx: GroupChatCtx): void {
   renderComposer(host.createDiv({ cls: "aos-ag-foot" }), {
     ...chat, state: groupComposerState(ctx), argsFor: (text) => groupSendArgs(g.id, text),
     placeholder: `Message ${g.name}. @ names a member; Enter sends, Shift+Enter adds a line.`,
-    mentions: mentionsOf(ctx),
+    mentions: mentionsOf(ctx), mentionUi: ctx.mentionUi,
   });
 }
 
@@ -158,7 +166,7 @@ function answer(log: HTMLElement, ctx: GroupChatCtx, r: ThreadRow): void {
   const open = ctx.expanded.has(key);
   const status = (r.status || "ok").replace(/[^a-z-]/gi, "");
   const el = log.createDiv({ cls: `aos-ag-answer is-${status}${open ? " is-open" : ""}`, attr: { "data-item": "answer", "data-row": r.id, ...(r.ref ? { "data-ref": r.ref } : {}) } });
-  const fold = el.createEl("button", { cls: "aos-ag-answerfold", attr: { type: "button", "aria-expanded": String(open) } });
+  const fold = el.createEl("button", { cls: "aos-ag-answerfold", attr: { type: "button", "aria-expanded": String(open), "data-focus": key } });
   fold.createSpan({ cls: "aos-ag-answerwho", text: `${who(ctx, r.from)} answered ${ctx.name(PERSONA_ID)} · ${status}` });
   if (r.ts) fold.createSpan({ cls: "aos-ag-time", text: postTime(r.ts, ctx.now), attr: { title: r.ts } });
   fold.addEventListener("click", () => ctx.toggle(key));
@@ -174,19 +182,25 @@ function working(host: HTMLElement, ctx: GroupChatCtx): void {
   const running = ctx.group.running;
   const names = running.map((id) => ctx.name(id));
   const waiting = ctx.group.queued;
+  // Its inputs waiting on members with no worker to run them (F9): never Working; Stop drops what waits for them.
+  const stalledOn = running.length ? [] : ctx.group.stalledOn ?? [];
   if (!names.length && !waiting) return;
   const el = host.createDiv({ cls: "aos-ag-working", attr: { role: "status" } });
   if (names.length) el.createSpan({ cls: "aos-ag-workingtext", text: `${and(names)} ${names.length === 1 ? "is" : "are"} working…` });
-  if (waiting) el.createSpan({ cls: "aos-ag-queued", text: `${waiting} message${waiting === 1 ? "" : "s"} waiting` });
-  if (!running.length) return;
-  const keys = running.map((id) => `stop:${id}`);
+  if (waiting && stalledOn.length) el.createSpan({ cls: "aos-ag-queued is-stalled", text: stalledText(waiting) });
+  else if (waiting) el.createSpan({ cls: "aos-ag-queued", text: `${waiting} message${waiting === 1 ? "" : "s"} waiting` });
+  const targets = running.length ? running : stalledOn;
+  if (!targets.length) return;
+  const keys = targets.map((id) => `stop:${id}`);
   const busy = keys.some((k) => ctx.busy(k));
-  const title = names.length === 1 ? `Stop ${names[0]}'s turn and drop the messages waiting for it` : `Stop the turns of ${and(names)} and drop the messages waiting for them`;
-  const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: busy ? "Stopping…" : "Stop", attr: { type: "button", title } });
+  const tnames = targets.map((id) => ctx.name(id));
+  const title = !running.length ? `Drop the messages waiting for ${and(tnames)}`
+    : names.length === 1 ? `Stop ${names[0]}'s turn and drop the messages waiting for it` : `Stop the turns of ${and(names)} and drop the messages waiting for them`;
+  const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: busy ? "Stopping…" : "Stop", attr: { type: "button", title, "data-focus": "stop" } });
   b.disabled = busy;
   b.addEventListener("click", () => {
     if (b.disabled) return;
-    running.forEach((id, i) => {
+    targets.forEach((id, i) => {
       let args: string[];
       try { args = stopArgs(id); } catch (e) { ctx.fail(keys[i], e instanceof Error ? e.message : String(e)); return; }
       void ctx.run(keys[i], args);

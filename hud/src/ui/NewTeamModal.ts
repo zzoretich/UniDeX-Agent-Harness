@@ -45,8 +45,8 @@ export interface NewTeamCheck {
   reason: string | null;
 }
 
-/** Before the first `aos agents sync` there is no agents list to pick a lead from. */
-export const NOT_SCANNED = "Your agents are not scanned yet: use sync now in the header, then pick a lead.";
+/** Before the first `aos agents sync` there is no agents list to pick a lead from; the tab asks for one on its own. */
+export const NOT_SCANNED = "Your agents are not scanned yet: the list fills in on its own in a moment (aos agents sync does it now), then pick a lead.";
 
 /** What Create would make of the fields: the id, and the first thing that keeps Create off. `scanned` is false before
  *  the agents list was ever scanned, when no lead can be offered yet for that reason alone. */

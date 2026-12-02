@@ -20,7 +20,8 @@ export function renderGateCard(parent: HTMLElement, ctx: TeamsCtx, card: GateCar
 
   const head = el.createDiv({ cls: "aos-at-gatehead" });
   if (showTeam) head.createSpan({ cls: "aos-at-teamtag", text: t.name });
-  const id = head.createEl("a", { cls: "aos-at-itemid", text: it.id, href: "#", attr: { title: "show in the team's Items" } });
+  // Each control carries a data-focus key, so the Agents chat puts the keyboard back on it after a redraw (F11).
+  const id = head.createEl("a", { cls: "aos-at-itemid", text: it.id, href: "#", attr: { title: "show in the team's Items", "data-focus": `${key}:item` } });
   id.addEventListener("click", (e) => { e.preventDefault(); ctx.select(t.id, "items", it.id); });
   if (it.title) head.createSpan({ cls: "aos-at-itemtitle", text: it.title });
 
@@ -49,17 +50,17 @@ export function renderGateCard(parent: HTMLElement, ctx: TeamsCtx, card: GateCar
     for (const p of pick === null ? [] : presets) {
       const b = row.createEl("button", {
         cls: `aos-at-preset${p === pick ? " is-active" : ""}`, text: `${usd(p)}${p === it.budget.usd ? " proposed" : ""}`,
-        attr: { "aria-pressed": String(p === pick), title: p < floor ? `below the ${usd(floor)} already spent or held` : `approve with a ${usd(p)} phase budget` },
+        attr: { "aria-pressed": String(p === pick), title: p < floor ? `below the ${usd(floor)} already spent or held` : `approve with a ${usd(p)} phase budget`, "data-focus": `${key}:usd:${p}` },
       });
       b.disabled = busy || p < floor;
       b.addEventListener("click", () => set(p));
     }
-    if (pick !== null) { const at = pick; stepper(row, at, (dir) => stepBudget(at, dir, presets, floor), set, busy); }
+    if (pick !== null) { const at = pick; stepper(row, at, (dir) => stepBudget(at, dir, presets, floor), set, busy, key); }
     if (floor > 0) row.createSpan({ cls: "aos-dim aos-at-floor", text: `at least ${usd(floor)}`, attr: { title: "spent so far, plus what live Claude runs hold" } });
   }
 
   const acts = el.createDiv({ cls: "aos-at-gateacts" });
-  const approve = acts.createEl("button", { cls: "mod-cta aos-at-approve", text: busy ? "Recording…" : `Approve${pick != null ? ` · ${usd(pick)}` : ""}` });
+  const approve = acts.createEl("button", { cls: "mod-cta aos-at-approve", text: busy ? "Recording…" : `Approve${pick != null ? ` · ${usd(pick)}` : ""}`, attr: { "data-focus": `${key}:approve` } });
   approve.disabled = busy || noBudget !== null;
   approve.addEventListener("click", () => {
     const lead = t.members.find((m) => m.id === t.lead)?.name ?? t.lead;
@@ -76,17 +77,20 @@ export function renderGateCard(parent: HTMLElement, ctx: TeamsCtx, card: GateCar
   });
   hostButtons(acts, ctx, "Redirect", (h) => redirectCommand(ctx, t, it, h),
     (h) => `Opens ${t.members.find((m) => m.id === t.lead)?.name ?? "the lead"} in ${HOST_LABEL[h]}: say what should change, and the lead records the redirect`,
-    "Redirect: enable a host to talk to the lead");
+    "Redirect: enable a host to talk to the lead", `${key}:redirect`);
   errorLine(el, noBudget);
   errorLine(el, ctx.error(key));
 }
 
 /** − value + over the budget ladder; a side at its end is disabled. */
-function stepper(parent: HTMLElement, value: number, next: (dir: -1 | 1) => number | null, set: (n: number) => void, busy: boolean): void {
+function stepper(parent: HTMLElement, value: number, next: (dir: -1 | 1) => number | null, set: (n: number) => void, busy: boolean, focus?: string): void {
   const wrap = parent.createSpan({ cls: "aos-at-stepper" });
   const btn = (dir: -1 | 1) => {
     const n = next(dir);
-    const b = wrap.createEl("button", { cls: "aos-at-step", text: dir === -1 ? "−" : "+", attr: { "aria-label": n == null ? (dir === -1 ? "lowest amount" : "highest amount") : `${dir === -1 ? "lower" : "raise"} to ${usd(n)}` } });
+    const b = wrap.createEl("button", {
+      cls: "aos-at-step", text: dir === -1 ? "−" : "+",
+      attr: { "aria-label": n == null ? (dir === -1 ? "lowest amount" : "highest amount") : `${dir === -1 ? "lower" : "raise"} to ${usd(n)}`, ...(focus ? { "data-focus": `${focus}:step:${dir}` } : {}) },
+    });
     b.disabled = busy || n == null;
     b.addEventListener("click", () => { if (n != null) set(n); });
   };

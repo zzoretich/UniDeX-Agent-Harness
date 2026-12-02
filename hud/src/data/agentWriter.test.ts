@@ -128,8 +128,11 @@ test("the runner drives the real agent.js: list --json reads into the list's liv
   assert.deepEqual([...live.keys()], ["assistant", "dev-lead", "gone", "persona", "researcher"]);
   assert.deepEqual(live.get("assistant"), {
     id: "assistant", running: false, run: null, held: false, queued: 1, queuedBy: { direct: 1 }, queuedDirect: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
+    // behind no lock and no spawn marker, nothing runs it: the runtime says stalled (final review F9), and reaps nothing
+    starting: false, stalled: true,
     weekUsd: 0.3, weekRuns: 1,
   });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ctl, "state.json"), "utf8")).queue.length, 1, "list --json drained nothing");
   assert.deepEqual(live.get("dev-lead")?.last, { id: "r_d1", kind: "team", ts: "2026-11-27T14:30:00.000Z" });
   assert.equal(live.get("gone")?.sessionHost, null);
 });

@@ -5594,12 +5594,19 @@ pre.aos-ag-cardbody {
   margin: 6px 0 0; padding: 8px 10px; max-height: 320px; overflow: auto; border-radius: 6px; background: var(--udx-surface); color: var(--udx-text);
   font-family: var(--udx-mono); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* An instructions or routine card's Allow approves the whole body it hashes: it is drawn whole, never under a cap that
+   scrolls (an overlay scrollbar hides the tail). The chat's log scrolls instead (final review F10). */
+.aos-ag-card.is-instructions pre.aos-ag-cardbody,
+.aos-ag-card.is-routine pre.aos-ag-cardbody { max-height: none; overflow: visible; }
 .aos-ag-carddetail { margin-top: 6px; color: var(--udx-text-2); font-size: 12px; overflow-wrap: anywhere; }
 .aos-ag-cardacts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .aos-ag-cardrule { margin-top: 6px; color: var(--udx-text-3); font-family: var(--udx-mono); font-size: 10.5px; overflow-wrap: anywhere; }
 .aos-ag-cardout, .aos-ag-cardbusy { margin-top: 8px; color: var(--udx-text-2); font-size: 12px; }
 .aos-ag-working { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 24px; border-top: 1px solid var(--udx-line); color: var(--udx-info); font-size: 12px; }
 .aos-ag-queued { color: var(--udx-text-3); }
+.aos-ag-queued.is-stalled { color: var(--udx-text-2); }
+/* The tab's one live region (final review F11): read aloud, never seen. */
+.aos-ag-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .aos-ag-working .aos-ag-stop { margin-left: auto; }
 
 /* The composer (data entry): off with why, a note on the last turn, the box and Send, what sending does now. */

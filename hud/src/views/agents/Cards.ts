@@ -3,9 +3,11 @@
 // Codex refusal (Continue in Code), or a cap that says why a turn did not run. A card is paired with its decision row by
 // card id: decided, expired or moved on, it shows that outcome and no buttons. Every answer is one `aos agent decide`
 // with the chat's agent id and the card's id; Always sends the rule field the card proposes, never text from the
-// thread, and an instructions or routine card's Allow sends --expect with the SHA-256 of the exact body this card renders
-// (as text, so what is seen is what is hashed), which the runtime checks against the text the request holds. Thread
-// text is untrusted: every title, body and detail is a text node. No runtime import of obsidian here.
+// thread, and every Allow sends --expect with the SHA-256 of the exact body this card renders (as text, so what is seen
+// is what is hashed), which the runtime checks against the body the request holds (an approval card's too: final review
+// F1, so a row rewritten to show another call never gets the real one allowed). Thread text is untrusted: every title,
+// body and detail is a text node. Each button carries a data-focus key (card:<id>:<choice>), and the card itself takes
+// the keyboard (tabindex -1), so the tab puts focus back on it after a redraw. No runtime import of obsidian here.
 import { ThreadRow, Choice } from "../../data/agentThreads";
 import type { AgentLive } from "../../data/agentThreads";
 import type { SessionHost } from "../../data/aosConfig";
@@ -84,7 +86,8 @@ async function answer(r: ThreadRow, choice: Choice, ctx: CardCtx): Promise<void>
   const key = `card:${card}`;
   let args: string[];
   try {
-    if (choice === "allow" && hashed(r)) args = decideArgs(ctx.id, card, "allow", { expect: await bodyHash(r.body as string) });
+    // Allow names the body it showed, on every card that shows one (the runtime refuses a body it did not request).
+    if (choice === "allow" && typeof r.body === "string") args = decideArgs(ctx.id, card, "allow", { expect: await bodyHash(r.body) });
     else if (choice === "always") args = decideArgs(ctx.id, card, "always", { rule: alwaysRule(r) });
     else args = decideArgs(ctx.id, card, choice);
   } catch (e) {
@@ -103,7 +106,7 @@ export function renderCard(host: HTMLElement, r: ThreadRow, ctx: CardCtx): void 
   const type = r.type ?? "card";
   const el = host.createDiv({
     cls: `aos-ag-card is-${type}${open ? " is-open" : ""}${d ? " is-decided" : ""}`,
-    attr: { "data-card": id, role: "group", "aria-label": r.title || KIND[type] || "A card" },
+    attr: { "data-card": id, role: "group", "aria-label": r.title || KIND[type] || "A card", tabindex: "-1" },
   });
   const head = el.createDiv({ cls: "aos-ag-cardhead" });
   head.createSpan({ cls: "aos-ag-cardkind", text: KIND[type] ?? "Card" });
@@ -122,8 +125,8 @@ export function renderCard(host: HTMLElement, r: ThreadRow, ctx: CardCtx): void 
 
   const busy = ctx.busy(key);
   const acts = el.createDiv({ cls: "aos-ag-cardacts" });
-  const button = (label: string, cls: string, title: string, run: () => void): void => {
-    const b = acts.createEl("button", { cls: `aos-ag-btn ${cls}`, text: label, attr: { type: "button", title } });
+  const button = (label: string, cls: string, title: string, run: () => void, focus: string): void => {
+    const b = acts.createEl("button", { cls: `aos-ag-btn ${cls}`, text: label, attr: { type: "button", title, "data-focus": `card:${id}:${focus}` } });
     b.disabled = busy;
     b.addEventListener("click", () => { if (!busy) run(); });
   };
@@ -134,7 +137,7 @@ export function renderCard(host: HTMLElement, r: ThreadRow, ctx: CardCtx): void 
   if (r.type === "codex-blocked") {
     const host = ctx.live?.sessionHost ?? "codex";
     button("Continue in Code", "mod-cta aos-ag-cardcta", "Resume this Codex session in a Code terminal to run the action with your approval; its turns come into this chat when the terminal closes",
-      () => openInCode(ctx, host, key));
+      () => openInCode(ctx, host, key), "code");
     errorLine(el, ctx.error(key));
     return;
   }
@@ -146,11 +149,11 @@ export function renderCard(host: HTMLElement, r: ThreadRow, ctx: CardCtx): void 
       if (hashed(r) && typeof r.body !== "string") continue; // nothing is approved unseen
       const label = r.type === "routine" ? "Create" : hashed(r) ? "Allow" : "Allow once";
       const title = r.type === "routine" ? "Write this routine and schedule it, exactly as shown" : hashed(r) ? "Write these instructions, exactly as shown; the agent's next turn starts a new session" : "Allow this one call";
-      button(label, "mod-cta aos-ag-cardcta", title, () => void answer(r, "allow", ctx));
+      button(label, "mod-cta aos-ag-cardcta", title, () => void answer(r, "allow", ctx), "allow");
     } else if (choice === "always") {
       if (!rule) continue;
-      button("Always allow", "aos-ag-cardalways", `Allow this call and add ${rule} to the agent's allow list`, () => void answer(r, "always", ctx));
-    } else button("Deny", "aos-ag-carddeny", "Deny it: the agent hears that you said no", () => void answer(r, "deny", ctx));
+      button("Always allow", "aos-ag-cardalways", `Allow this call and add ${rule} to the agent's allow list`, () => void answer(r, "always", ctx), "always");
+    } else button("Deny", "aos-ag-carddeny", "Deny it: the agent hears that you said no", () => void answer(r, "deny", ctx), "deny");
   }
   if (rule && actions.includes("always")) el.createDiv({ cls: "aos-ag-cardrule", text: `Always adds ${rule} to its allow list` });
   if (busy) el.createDiv({ cls: "aos-ag-cardbusy", attr: { role: "status" }, text: r.type === "routine" ? "Creating the routine and its schedule…" : "Recording your answer…" });
