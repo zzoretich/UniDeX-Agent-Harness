@@ -801,6 +801,22 @@ test.describe("Agents: group chats, read-only", () => {
   });
 });
 
+test.describe("Agents: a group link made as the tab first opens (T11)", () => {
+  const app = useApp({ prepare: groupsFixture });
+  const { main } = agentsUi(app);
+
+  test("a group: link opened before the first aos agent list answer waits for it, then selects that group's chat", async () => {
+    // The tab has not been opened yet: the link mounts it, and the groups come only from the list's first answer.
+    const opened = await reveal(app().win, { tab: "agent-teams", node: "group:crew" });
+    expect(opened).toBe(true);
+    await expect(main()).toHaveAttribute("data-key", "group:crew", { timeout: 15_000 });
+    await expect(main().locator(".aos-ag-chattitle")).toHaveText("The crew");
+    // A link to a group that does not exist falls back to the Chief of Staff once the list has answered.
+    await reveal(app().win, { tab: "agent-teams", node: "group:nope" });
+    await expect(main()).toHaveAttribute("data-key", "persona", { timeout: 15_000 });
+  });
+});
+
 test.describe("Agents: the avatars in both themes", () => {
   const app = useApp({ prepare: agentsFixture });
   const theme = (h: AppHandle, s: string) => h.app.evaluate((_e, v) => { (globalThis as unknown as { __aosMain: { setTheme(s: string): unknown } }).__aosMain.setTheme(v); }, s);
