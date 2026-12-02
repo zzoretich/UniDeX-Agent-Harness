@@ -500,8 +500,9 @@ function intact(dir, manifest) {
  *  through `notify`) that the guard skipped it: a damaged one, or with `differs` (the paths that differ from it) a dead
  *  one it will not restore from (deadWhy). */
 function quarantine(snap, { vault, now, notify, why, differs = null }) {
-  const slug = path.basename(snap.dir);
-  const to = path.join(path.dirname(path.dirname(snap.dir)), 'agenticos-duty-guard-quarantine', `${slug}-${stamp(now)}-${crypto.randomBytes(2).toString('hex')}`);
+  const folder = path.basename(snap.dir); // <slug>@<run> for a run's own
+  const slug = slugOf(snap); // the duty it names
+  const to = path.join(path.dirname(path.dirname(snap.dir)), 'agenticos-duty-guard-quarantine', `${folder}-${stamp(now)}-${crypto.randomBytes(2).toString('hex')}`);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(snap.dir, to);
   const dead = Array.isArray(differs);

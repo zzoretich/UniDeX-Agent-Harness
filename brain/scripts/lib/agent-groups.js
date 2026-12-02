@@ -343,13 +343,14 @@ function movedOnNote(vault, g, id, moved) {
   return aosRow(vault, g, { status: 'moved-on', agent: id, error: `${who} moved on from ${n === 1 ? 'a card' : `${n} cards`} in ${places.join(' and ')}` });
 }
 
-/** See the module comment. Throws UsageError (a bad id, sender, ref or nothing to send) or T.Refusal (no such group, or
- *  `only` no member of it, or unable to take a turn). */
+/** See the module comment. Throws UsageError (a bad id, sender, ref or nothing to send) or T.Refusal (no such group,
+ *  `only` no member of it, unable to take a turn, or a message over 256 KB: agent-run.js messageCap, before its row). */
 function sendGroup(vault, g, input = {}, opts = {}) {
   const R = AR();
   const group = readGroup(vault, g);
   const text = String(input.text === undefined || input.text === null ? '' : input.text);
   if (!text.trim()) throw new T.UsageError('nothing to send');
+  R.messageCap(text); // refused before its row goes in: no member could take it
   const from = input.from || 'user';
   const ref = input.ref === undefined || input.ref === null || input.ref === '' ? null : String(input.ref);
   const only = input.only === undefined || input.only === null || input.only === '' ? null : R.checkId(String(input.only));

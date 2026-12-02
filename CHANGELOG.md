@@ -30,6 +30,7 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - Headless Codex turns now forward `AOS_HEADLESS`, so `wrap_session` refuses inside them as it does in headless Claude Code turns. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - Codex direct mode checks that its MCP registration forwards the agent variables (`codex mcp get agenticos --json`), and `aos upgrade` replaces a registration written without `AOS_HOST`. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - An approval card that no one answers in an agent routine now expires, as a deny, before the routine stops waiting, so the routine records why it failed. A routine with its own shorter timeout names the card that is still open. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
+- A message to an agent is at most 256 KB, since each waiting message is kept in the agent's state: a longer one, or one its queue has no room left for, is refused with a message saying so. <!-- no-tour: runtime only; the tab's composer already stops at 8000 characters -->
 - **Agent Workspace is now Agents.** The rail button reads **Agents**, in the same place with the same count, and old links and the palette's Agent Workspace command still open it. The org tree, Needs you and each team's pane gave way to the agent list and the chats: a team's items and channel are in its lead's side panel, and its gates are cards in the Chief of Staff's chat. <!-- tour: agents.list, agents.panel -->
 
 ### Removed

@@ -226,7 +226,7 @@ test('a symlink, a hard link and an oversized file each read as absent: the thre
     };
     put('thread.jsonl', rows, T.THREAD_MAX);
     put('state.json', state, T.STATE_MAX);
-    put('agent.json', agent, T.STATE_MAX);
+    put('agent.json', agent, T.AGENT_JSON_MAX);
     const said = quiet(() => {
       assert.deepEqual(T.readRows(d), { rows: [], torn: 0 }, `${kind}: the whole thread`);
       if (kind !== 'oversized') assert.deepEqual(T.readRows(d, { last: 5 }), { rows: [], torn: 0 }, `${kind}: its tail`);
@@ -238,4 +238,58 @@ test('a symlink, a hard link and an oversized file each read as absent: the thre
     assert.equal(lines.length, 3, `${kind}: one line per refused file: ${said.err}`);
     for (const name of ['thread.jsonl', 'state.json', 'agent.json']) assert.ok(lines.some((l) => l.includes(path.join(d, name))), `${kind}: ${name} named`);
   }
+});
+
+// Fix round 1 (I1): a state.json refused for its size or type is never written over (its queued inputs and saved
+// sessions would be lost): updateState refuses, naming the file, and leaves it as it was. Nor does it write a state past
+// the cap, which every later read would refuse.
+test('updateState never writes over a state.json it refused, nor writes one past STATE_MAX; the file is left as it was (I1)', () => {
+  const root = tmp();
+  // over the cap: byte for byte unchanged
+  const big = path.join(root, 'big');
+  fs.mkdirSync(big);
+  const text = JSON.stringify({ schema: 1, sessions: { direct: { host: 'claude', id: 's' } }, queue: [{ row: 'r_1', text: 'x'.repeat(T.STATE_MAX) }], held: null });
+  fs.writeFileSync(path.join(big, 'state.json'), text);
+  let ran = false;
+  quiet(() => assert.throws(() => T.updateState(big, () => { ran = true; }), (e) => e instanceof require('../lib/teams.js').Refusal && e.message.includes(path.join(big, 'state.json')) && /larger than/.test(e.message)));
+  assert.equal(ran, false, 'nothing was changed');
+  assert.equal(fs.readFileSync(path.join(big, 'state.json'), 'utf8'), text, 'byte for byte as it was');
+  // a symlink: neither the link nor its target is written
+  const linked = path.join(root, 'linked');
+  fs.mkdirSync(linked);
+  fs.writeFileSync(path.join(root, 'target.json'), '{"schema":1,"queue":[]}');
+  fs.symlinkSync(path.join(root, 'target.json'), path.join(linked, 'state.json'));
+  quiet(() => assert.throws(() => T.updateState(linked, () => {}), /is a symlink, so the runtime does not write over it/));
+  assert.ok(fs.lstatSync(path.join(linked, 'state.json')).isSymbolicLink());
+  assert.equal(fs.readFileSync(path.join(root, 'target.json'), 'utf8'), '{"schema":1,"queue":[]}');
+  // a change that would take it past the cap: refused, nothing written
+  const full = path.join(root, 'full');
+  T.updateState(full, (st) => { st.queue.push({ row: 'r_1', text: 'kept' }); });
+  const before = fs.readFileSync(path.join(full, 'state.json'), 'utf8');
+  assert.throws(() => T.updateState(full, (st) => { st.queue.push({ row: 'r_2', text: 'x'.repeat(T.STATE_MAX) }); }), /would pass \d+ bytes, so it was not written/);
+  assert.equal(fs.readFileSync(path.join(full, 'state.json'), 'utf8'), before);
+  // a corrupt one is still the default state, written over (as before)
+  fs.writeFileSync(path.join(full, 'state.json'), '{nope');
+  assert.deepEqual(T.updateState(full, (st) => { st.queue.push('a'); }).queue, ['a']);
+});
+
+// Fix round 1 (M4): a file replaced between the reader's lstat and its open (updateState's atomic rename, racing a
+// lock-free reader) is opened again, not read as absent; one replaced on every try is refused.
+test('a file replaced while it is opened is opened again; one replaced on every try is refused (M4)', () => {
+  const d = tmp();
+  const file = path.join(d, 'state.json');
+  fs.writeFileSync(file, '{"v":1}');
+  let n = 0;
+  const swap = (times) => () => {
+    if (n++ >= times) return;
+    const next = path.join(d, `next-${n}.json`);
+    fs.writeFileSync(next, `{"v":${n + 1}}`);
+    fs.renameSync(next, file); // a new inode in the old name's place, as fsx.writeAtomic does
+  };
+  const once = quiet(() => assert.equal(T.readChecked(file, 1024, { beforeOpen: swap(1) }), '{"v":2}', 'the new file, read'));
+  assert.equal(once.err, '', 'no refusal said');
+  n = 0;
+  const always = quiet(() => assert.equal(T.readChecked(file, 1024, { beforeOpen: swap(99) }), null));
+  assert.match(always.err, /was replaced while it was opened, so it reads as absent/);
+  assert.equal(n, 3, 'the first try and two more');
 });

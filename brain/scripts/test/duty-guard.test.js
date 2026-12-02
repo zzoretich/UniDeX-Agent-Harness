@@ -809,7 +809,12 @@ test('per run folder: a dead run within its life is checked under its duty\'s na
       assert.match(state, /a run that died \(duty 'tick'\)/, 'its flag names the duty');
     } else {
       assert.equal(fs.readFileSync(identity, 'utf8'), 'changed since the dead run began\n', 'past its life: nothing put back');
-      assert.equal(fs.readdirSync(path.join(home, 'agenticos-duty-guard-quarantine')).length, 1);
+      const q = fs.readdirSync(path.join(home, 'agenticos-duty-guard-quarantine'));
+      assert.equal(q.length, 1);
+      assert.match(q[0], /^tick@4242-/, 'the quarantined folder keeps the run\'s name');
+      const notice = items(v);
+      assert.equal(notice.length, 1);
+      assert.match(notice[0], /changes for you to review: tick"/, 'the notice names the duty, not its run\'s folder (fix round 1, M8)');
       assert.doesNotMatch(state, /restored/);
     }
     assert.equal(notes.length, 1, kind);

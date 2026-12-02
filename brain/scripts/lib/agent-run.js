@@ -28,7 +28,9 @@
  *     agent agent_ask and agent_read, denied outright rather than sent to a card.
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
  *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops, model,
- *     budget }; model and budget only on a routine input (run-routine: the routine's own, for its turn: §4.5). Under
+ *     budget }; model and budget only on a routine input (run-routine: the routine's own, for its turn: §4.5). A text
+ *     over MESSAGE_MAX (256 KB) is refused (Refusal), and so, before anything is written, is an input the agent's
+ *     state.json could not hold (AT.STATE_MAX: the queue carries each input's text). Under
  *     the state lock: reap a dead worker's lock, append the row, queue the input, and start a worker only when no live one
  *     holds the lock, none is starting (state.spawning, set here, cleared by the worker, by a spawn that failed or by a
  *     worker that broke before it took an input; ignored after STALE_LOCK_MS, or when stamped in the future) and the
@@ -41,12 +43,13 @@
  *     A group input (`group`, with `row`: the id of the row its sender already put in the group's thread, agent-groups.js)
  *     appends nothing: it is queued with its group, refused for an agent that is neither the group's lead nor a member.
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
- *     A worker told to stop (ctl.stopping: a signal) takes no more turns; what is queued when it ends (a message sent while
- *     it ended its turn, after stop dropped the queue) gets one successor worker, started as a send starts one: the spawn
- *     marker, unless a send started one already (R4). Each turn: the daily cap (agents.perDayUsd over agent:* rows; a
- *     routine input's, routines.perDayUsd over routine:* rows), the host (a disabled or missing one, or a saved session
- *     of the other host, is a `cap` card and no spawn; a routine input's model when it is one of that host's, and its
- *     budget), then the host with headlessEnv plus
+ *     A worker told to stop (ctl.stopping: a signal) takes no more turns. When the user's `stop` marked its last turn's
+ *     lock stopping, what is queued when it ends (a message sent while it ended its turn, after stop dropped the queue)
+ *     gets one successor worker, started as a send starts one: the spawn marker, unless a send started one already
+ *     (R4); after a signal no stop sent (a shutdown, a hang-up), what is queued waits for the next send. Each turn: the
+ *     daily cap (agents.perDayUsd over agent:* rows; a routine input's, routines.perDayUsd over routine:* rows), the
+ *     host (a disabled or missing one, or a saved session of the other host, is a `cap` card and no spawn; a routine
+ *     input's model when it is one of that host's, and its budget), then the host with headlessEnv plus
  *     AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and
  *     AOS_AGENT_HOST (the turn's host: approve answers only claude, agent-tools.js), and for Claude
  *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h) and
@@ -81,13 +84,16 @@
  *     SIGTERM, a SIGHUP, a host that crashed: the run row says `killed`, `ended by <signal>`). Only a turn the user's
  *     `stop` ends answers `stopped`, and so does every queued handoff `stop` drops ("The user stopped this agent before
  *     it answered."). A stop ends a turn only when its signal reached the host while the host ran: stop records when it
- *     signalled the host (the lock's hostSignalled), which the worker compares with its host's exit, or it signalled the
- *     worker before the host started; a stop that found the host gone, or a signal after the host exited, leaves the
- *     turn its own outcome (R3). The receiver's row goes in under its state lock; the asker's, and any report-back, after
- *     it is released. A routine's input (from routine:<slug>, with a ref) owes its thread a `routine` row the same way (§4.5):
+ *     signalled the host (the lock's hostSignalled), which the worker compares with its host's exit, or it signalled
+ *     the worker before the host started; a stop that found the host gone, or a signal after the host exited, leaves
+ *     the turn its own outcome (R3). The worker compares with the moment it saw the exit, so a stop that lands in the
+ *     few milliseconds between the host's exit and that moment still counts as a stop. The receiver's row goes in under
+ *     its state lock; the asker's, and any report-back, after it is released. A routine's input (from routine:<slug>,
+ *     with a ref) owes its thread a `routine` row the same way (§4.5):
  *     { slug, ref, run, status, text: the turn's final text or why it failed }, once, however the turn ends (a reaped run's
  *     `killed`, a stopped or dropped one's `stopped`); a turn that ended ok with an approval card no one answered (expired,
- *     or passed over by a new message) failed, its text naming the call. run-routine waits for that row (routineIn).
+ *     passed over by a new message, or left open when its host exited) failed, its text naming the call. run-routine
+ *     waits for that row (routineIn).
  *     A failure the worker cannot put in a row (an answer it could not deliver, a crash at startup, an uncaught
  *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
  *     A group turn (its input's `group`; spec §4.6, rulings G3-G5) runs in the agent's `group:<g>` session and writes
@@ -753,11 +759,22 @@ function spawnWorker(vault, id, { env = process.env, spawn = nodeSpawn, marker }
   return child;
 }
 
-/** See the module comment. Throws UsageError (a bad id, --from or --ref) or Refusal (no such agent). */
+/** The most one message to an agent may be (its text, UTF-8): every queued input carries its text in state.json. */
+const MESSAGE_MAX = 256 * 1024;
+
+/** Refusal for a message over MESSAGE_MAX (startTurn; agent-groups.js sendGroup before it posts the row). */
+function messageCap(text) {
+  const n = Buffer.byteLength(String(text));
+  if (n > MESSAGE_MAX) throw new T.Refusal(`a message over 256 KB is refused (this one is ${Math.ceil(n / 1024)} KB): send a shorter one, or put the text in a file in the vault and send its path`);
+}
+
+/** See the module comment. Throws UsageError (a bad id, --from or --ref) or Refusal (no such agent, a message over
+ *  MESSAGE_MAX, a queue its state.json could not hold). */
 function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn, cfg, dirs, guardNotify } = {}) {
   checkId(id);
   const text = String(input.text === undefined || input.text === null ? '' : input.text);
   if (!text.trim()) throw new T.UsageError('nothing to send');
+  messageCap(text);
   const from = input.from || 'user';
   if (!FROM_RE.test(from)) throw new T.UsageError(`bad --from: ${from} (user, agent:<id> or routine:<slug>)`);
   const ref = input.ref === undefined || input.ref === null || input.ref === '' ? null : String(input.ref);
@@ -797,7 +814,14 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   // One critical section with the worker's pop: either this input is queued before the worker looks, or the worker has
   // released the lock and this starts the next one. The row goes in under it too, so rows and queue keep one order. A
   // worker that is still starting (a fork takes a moment to take the lock) is the spawn marker: no second one starts.
+  const entry = (r) => ({ row: r.id, kind, from, text, ref, chain, hops, ...extra, ...own, ts: r.ts, ...(group ? { group } : {}) });
   AT.updateState(P.ctl, (s) => {
+    // First, before anything is written: a queue state.json could not hold (updateState writes none past AT.STATE_MAX)
+    // is refused here, so no row lands that no turn takes.
+    s.queue.push(entry({ id: `r_${'0'.repeat(16)}`, ts: new Date().toISOString() }));
+    const fits = Buffer.byteLength(`${JSON.stringify(s, null, 2)}\n`) <= AT.STATE_MAX;
+    s.queue.pop();
+    if (!fits) throw new T.Refusal(`${id}'s queue is full (its state would pass ${AT.STATE_MAX} bytes): let the queued messages run, or stop it, then send again`);
     reaped = reapIfDead(P, { notify: guardNotify, env });
     const AA = require('./agent-approve.js');
     AA.expireCards(vault, id, { env, cfg });
@@ -808,7 +832,7 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
       if (group) require('./agent-groups.js').movedOnNote(vault, group, id, moved);
     }
     row = group ? { id: input.row, ts: new Date().toISOString() } : AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}), ...extra });
-    s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ...own, ts: row.ts, ...(group ? { group } : {}) });
+    s.queue.push(entry(row));
     held = liveHold(s);
     started = !held && !starting(s) && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: marker };
@@ -881,12 +905,12 @@ function owesRoutine(input) {
   return !!input && !!input.ref && typeof input.from === 'string' && input.from.startsWith('routine:');
 }
 
-/** The approval cards of turn `run` that closed with no answer from the user (expired, or passed over by a new message,
- *  D28), from the decision rows in the thread's tail: [{ tool, by }]. */
+/** The approval cards of turn `run` that closed with no answer from the user (expired, passed over by a new message, D28,
+ *  or still open when its host exited, R2), from the decision rows in the thread's tail: [{ tool, by }]. */
 function unanswered(thread, run) {
   try {
     return AT.readRows(thread, { last: REAP_SCAN_ROWS }).rows
-      .filter((r) => r.kind === 'decision' && r.run === run && (r.by === 'expired' || r.by === 'moved-on'))
+      .filter((r) => r.kind === 'decision' && r.run === run && (r.by === 'expired' || r.by === 'moved-on' || r.by === 'ended'))
       .map((r) => ({ tool: r.tool || 'a call', by: r.by }));
   } catch { return []; }
 }
@@ -899,7 +923,8 @@ function routineRow(input, outcome, run, missed = []) {
   let text = String(outcome.text || '').trim() ? String(outcome.text) : '(the turn ended with no reply)';
   if (status === 'ok' && missed.length) {
     status = 'failed';
-    const why = missed.map((m) => `${m.tool} was denied: its approval card ${m.by === 'expired' ? 'expired with no answer' : 'was passed over by a new message'}.`);
+    const how = { expired: 'expired with no answer', 'moved-on': 'was passed over by a new message', ended: 'was still open when the turn ended' };
+    const why = missed.map((m) => `${m.tool} was denied: its approval card ${how[m.by] || how['moved-on']}.`);
     text = `${why.join(' ')} ${text}`;
   }
   return { kind: 'routine', from: input.from, slug: input.from.slice('routine:'.length), ref: input.ref, run: run || null, status, text };
@@ -1275,6 +1300,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
 async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
   const P = pathsFor(vault, id, env);
   const ctl = deps.ctl || {};
+  let userStopped = false; // the lock of this worker's last turn was marked stopping: the user's `stop`, never a signal
   for (let lap = 0; ; lap++) {
     const run = newRunId();
     let input = null;
@@ -1287,9 +1313,11 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
       if (!(ctl.stopping && successor)) delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
       reaped = reapIfDead(P, { notify: deps.guardNotify, env });
       if (ctl.stopping) {
-        // Told to stop (a signal): this worker takes no more turns. What was queued meanwhile (a message sent after stop
-        // dropped the queue, while this one ended its turn) gets one successor, as a send would start it (R4).
-        next = !successor && s.queue.length > 0 && !liveHold(s) && !AT.lockInfo(P.ctl);
+        // Told to stop (a signal): this worker takes no more turns. When it was the user's `stop` (it marked the last
+        // turn's lock stopping), what was queued meanwhile (a message sent after stop dropped the queue, while this one
+        // ended its turn) gets one successor, as a send would start it (R4). A signal no stop sent (a shutdown, a
+        // hang-up, a kill) starts nothing: what is queued waits for the next send's worker.
+        next = userStopped && !successor && s.queue.length > 0 && !liveHold(s) && !AT.lockInfo(P.ctl);
         if (next) s.spawning = { at: marker };
         return;
       }
@@ -1340,7 +1368,10 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
         }
       }
     } finally {
-      underStateLock(P.ctl, () => AT.releaseLock(P.ctl, { run }));
+      underStateLock(P.ctl, () => {
+        userStopped = !!(lockOf(P.ctl, run) || {}).stopping; // stop marks it under this same lock
+        AT.releaseLock(P.ctl, { run });
+      });
     }
   }
 }
@@ -1483,4 +1514,6 @@ module.exports = {
   READ_TOOLS, WRITE_TOOLS, FROM_RE, REF_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS, threadOf,
   // what agent-manage.js reads
   checkId, defaultConfig, chatRel, liveHold, starting, deliverAnswers, NAME_MAX, HOST_NAMES,
+  // what agent-groups.js reads
+  messageCap, MESSAGE_MAX,
 };

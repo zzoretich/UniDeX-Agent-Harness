@@ -17,12 +17,14 @@
  * Every function takes the folder it works on. Readers skip a line that does not parse: an unparsable last line is an
  * append that was cut short.
  *
- * thread.jsonl, state.json and agent.json are read through openChecked (readRows, readState, readAgentConfig, and
- * readBackwards for agent-run.js's runs.jsonl): only a regular file with one name (lstat, then fstat on the open file:
- * not a symlink, a hard link, a FIFO or a device), no larger than its cap (STATE_MAX for state.json and agent.json,
- * THREAD_MAX for a whole thread; a tail read has none: it reads only the end). A file refused reads as absent, and one
- * line on stderr names it (once per file and reason in a process; never stdout, which a hook's caller reads). A Codex
- * turn can rewrite its own chat folder, and a link there would hand the runtime any file the user can read.
+ * thread.jsonl, state.json and agent.json are read through openChecked (readRows, readState, readAgentConfig,
+ * readChecked for agent-manage.js setWorkdirs, and readBackwards for agent-run.js's runs.jsonl): only a regular file
+ * with one name (lstat, then fstat on the open file: not a symlink, a hard link, a FIFO or a device), no larger than its
+ * cap (STATE_MAX for state.json, AGENT_JSON_MAX for agent.json, THREAD_MAX for a whole thread; a tail read has none: it
+ * reads only the end). A file replaced between the lstat and the open (an atomic rename) is opened again, up to REOPENS
+ * times. A file refused reads as absent, and one line on stderr names it (once per file and reason in a process; never
+ * stdout, which a hook's caller reads); updateState instead refuses to write over a state.json it would refuse to read.
+ * A Codex turn can rewrite its own chat folder, and a link there would hand the runtime any file the user can read.
  */
 const fs = require('fs');
 const path = require('path');
@@ -35,9 +37,14 @@ const PERSONA_ID = 'persona';
 const ROW_KINDS = ['user', 'text', 'step', 'ask', 'asked', 'answer', 'card', 'decision', 'routine', 'team', 'run'];
 const THREAD = 'thread.jsonl';
 const BLOCK = 64 * 1024;
-/** The most readState and readAgentConfig read (state.json, agent.json), and the most a whole-thread read reads. */
-const STATE_MAX = 256 * 1024;
+/** The most readState reads and updateState writes (state.json: its queue holds each waiting input's text), the most
+ *  readAgentConfig reads (agent.json), and the most a whole-thread read reads. */
+const STATE_MAX = 4 * 1024 * 1024;
+const AGENT_JSON_MAX = 256 * 1024;
 const THREAD_MAX = 32 * 1024 * 1024;
+/** How many times openChecked opens a file again that was replaced between its lstat and its open (an atomic rename,
+ *  updateState's, racing a lock-free reader) before it refuses it. */
+const REOPENS = 2;
 /** How long a lock with no recorded process start counts as alive, and how long a spawn marker (agent-run.js) or an
  *  unreadable lock is given before it is called stale. */
 const STALE_LOCK_MS = 10000;
@@ -123,29 +130,47 @@ function refused(file, why) {
   return null;
 }
 
-/** See the module comment. → { fd, size } (the caller closes fd), or null: absent, or refused. */
-function openChecked(file, { max = Infinity } = {}) {
+const REPLACED = 'was replaced while it was opened';
+
+/** One lstat, open and fstat of `file`: { fd, size }, { why } (refused), or null (absent). `beforeOpen` runs between the
+ *  lstat and the open (a test's replace). */
+function openOnce(file, max, beforeOpen) {
   let st;
-  try { st = fs.lstatSync(file); } catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? null : refused(file, `cannot be read (${e.code || e.message})`); }
+  try { st = fs.lstatSync(file); } catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? null : { why: `cannot be read (${e.code || e.message})` }; }
   const why = statRefusal(st, max);
-  if (why) return refused(file, why);
+  if (why) return { why };
+  if (beforeOpen) beforeOpen();
   let fd;
   try { fd = fs.openSync(file, READ_CHECKED); } catch (e) {
     if (e && e.code === 'ENOENT') return null;
-    return refused(file, e && e.code === 'ELOOP' ? 'is a symlink' : `cannot be read (${e.code || e.message})`);
+    return { why: e && e.code === 'ELOOP' ? 'is a symlink' : `cannot be read (${e.code || e.message})` };
   }
   let opened;
-  try { opened = fs.fstatSync(fd); } catch (e) { fs.closeSync(fd); return refused(file, `cannot be read (${e.code || e.message})`); }
-  const swapped = statRefusal(opened, max) || (opened.ino !== st.ino || opened.dev !== st.dev ? 'was replaced while it was opened' : null);
-  if (swapped) { fs.closeSync(fd); return refused(file, swapped); }
+  try { opened = fs.fstatSync(fd); } catch (e) { fs.closeSync(fd); return { why: `cannot be read (${e.code || e.message})` }; }
+  const swapped = statRefusal(opened, max) || (opened.ino !== st.ino || opened.dev !== st.dev ? REPLACED : null);
+  if (swapped) { fs.closeSync(fd); return { why: swapped }; }
   return { fd, size: opened.size };
 }
 
-/** The whole of `file` as text through openChecked, at most `max` bytes (one that grew past it since the check is refused
- *  too), or null. */
-function readChecked(file, max) {
-  const o = openChecked(file, { max });
-  if (!o) return null;
+/** openOnce, again (REOPENS times at most) while the file was replaced between its lstat and its open: an atomic rename
+ *  is no reason to read it as absent, and a symlink or hard link put there fails the stat checks on the next try. */
+function openTried(file, max, beforeOpen) {
+  let o = openOnce(file, max, beforeOpen);
+  for (let n = 0; n < REOPENS && o && o.why === REPLACED; n++) o = openOnce(file, max, beforeOpen);
+  return o;
+}
+
+/** See the module comment. → { fd, size } (the caller closes fd), or null: absent, or refused. `beforeOpen`: a test's. */
+function openChecked(file, { max = Infinity, beforeOpen } = {}) {
+  const o = openTried(file, max, beforeOpen);
+  return o && o.why ? refused(file, o.why) : o;
+}
+
+/** The whole of `file` through openTried, at most `max` bytes (one that grew past it since the check is refused too):
+ *  { text }, { why } (refused), or null (absent). Says nothing. */
+function checkedText(file, max, { beforeOpen } = {}) {
+  const o = openTried(file, max, beforeOpen);
+  if (!o || o.why) return o;
   try {
     const chunks = [];
     let total = 0;
@@ -155,10 +180,17 @@ function readChecked(file, max) {
       if (n <= 0) break;
       chunks.push(Buffer.from(buf.subarray(0, n)));
       total += n;
-      if (total > max) return refused(file, `is larger than ${max} bytes`);
+      if (total > max) return { why: `is larger than ${max} bytes` };
     }
-    return Buffer.concat(chunks).toString('utf8');
-  } catch { return null; } finally { fs.closeSync(o.fd); }
+    return { text: Buffer.concat(chunks).toString('utf8') };
+  } catch (e) { return { why: `cannot be read (${e.code || e.message})` }; } finally { fs.closeSync(o.fd); }
+}
+
+/** The whole of `file` as text through openChecked, at most `max` bytes, or null (absent, or refused: one stderr line). */
+function readChecked(file, max, opts = {}) {
+  const got = checkedText(file, max, opts);
+  if (!got) return null;
+  return got.why ? refused(file, got.why) : got.text;
 }
 
 /**
@@ -253,8 +285,13 @@ const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 /** state.json, or the default state when it is missing, corrupt or refused (openChecked, STATE_MAX); each known field has
  *  its type (a hand edit or an older writer cannot hand the worker a null queue or an array of sessions). */
 function readState(dir) {
+  return stateOf(readChecked(stateFile(dir), STATE_MAX));
+}
+
+/** The state state.json's text holds (null: none), each known field typed, else the default. */
+function stateOf(text) {
   let s = null;
-  try { s = JSON.parse(readChecked(stateFile(dir), STATE_MAX)); } catch { /* missing or corrupt */ }
+  try { s = JSON.parse(text); } catch { /* missing or corrupt */ }
   if (!plainObject(s)) return defaultState();
   return {
     ...defaultState(), ...s,
@@ -264,22 +301,30 @@ function readState(dir) {
   };
 }
 
-/** Read, change (fn mutates or returns a new state) and write state.json under its lock. Returns the written state. */
+/** Read, change (fn mutates or returns a new state) and write state.json under its lock. Returns the written state. A
+ *  state.json openChecked refuses (a link, not a regular file, over STATE_MAX) is never written over: teams.js Refusal,
+ *  the file as it was. Nor is a state written that would pass STATE_MAX (a reader would refuse it): Refusal, nothing
+ *  written. A corrupt one is the default state, as readState reads it. */
 function updateState(dir, fn) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return teams.withLock(stateFile(dir), () => {
-    const cur = readState(dir);
+  const file = stateFile(dir);
+  return teams.withLock(file, () => {
+    const got = checkedText(file, STATE_MAX);
+    if (got && got.why) throw new teams.Refusal(`${file} ${got.why}, so the runtime does not write over it: move it aside (the agent's queue and sessions start afresh) or put it back as it was`);
+    const cur = stateOf(got ? got.text : null);
     const out = fn(cur);
     const next = out === undefined ? cur : out;
-    fsx.writeAtomic(stateFile(dir), JSON.stringify(next, null, 2) + '\n');
+    const text = JSON.stringify(next, null, 2) + '\n';
+    if (Buffer.byteLength(text) > STATE_MAX) throw new teams.Refusal(`${file} would pass ${STATE_MAX} bytes, so it was not written: too much is queued for this agent`);
+    fsx.writeAtomic(file, text);
     return next;
   });
 }
 
-/** agent.json's workdirs (strings only); missing, corrupt or refused (openChecked, STATE_MAX) reads as none. */
+/** agent.json's workdirs (strings only); missing, corrupt or refused (openChecked, AGENT_JSON_MAX) reads as none. */
 function readAgentConfig(dir) {
   try {
-    const c = JSON.parse(readChecked(path.join(dir, 'agent.json'), STATE_MAX));
+    const c = JSON.parse(readChecked(path.join(dir, 'agent.json'), AGENT_JSON_MAX));
     const w = c && Array.isArray(c.workdirs) ? c.workdirs.filter((x) => typeof x === 'string') : [];
     return { workdirs: w };
   } catch { return { workdirs: [] }; }
@@ -348,6 +393,6 @@ function releaseLock(dir, { run } = {}) {
 }
 
 module.exports = {
-  PERSONA_ID, ROW_KINDS, STALE_LOCK_MS, STATE_MAX, THREAD_MAX, threadDir, approvalDir, appendRow, readRows, readBackwards, readState,
-  updateState, readAgentConfig, takeLock, lockInfo, releaseLock, processAlive, openChecked,
+  PERSONA_ID, ROW_KINDS, STALE_LOCK_MS, STATE_MAX, AGENT_JSON_MAX, THREAD_MAX, threadDir, approvalDir, appendRow, readRows,
+  readBackwards, readState, updateState, readAgentConfig, takeLock, lockInfo, releaseLock, processAlive, openChecked, readChecked,
 };

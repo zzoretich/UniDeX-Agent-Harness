@@ -17,9 +17,10 @@
  *     brain/_index/agents.json gets its row (agents.js refreshRow; `indexed`, else `indexNote` says why not), so
  *     `group new`, `routines new` and the Agents tab see it at once, synced.
  *   setWorkdirs(vault, id, list, { env, cfg, dirs })  →  the workdirs written to agent.json (D24): `list` is comma-separated
- *     and vault-relative, each through write-areas vaultRel and workdirRefusal, normalized, each once; an empty list clears
- *     them. Refused headless, for the Chief of Staff (it writes the duties' scope), for an agent that does not exist, and
- *     wholly for one bad path.
+ *     and vault-relative, each through write-areas vaultRel and workdirRefusal, normalized, each once; an empty list
+ *     clears them. The agent.json it rewrites is read through agent-threads.js readChecked (a link or an oversized one
+ *     reads as absent, its keys not kept). Refused headless, for the Chief of Staff (it writes the duties' scope), for
+ *     an agent that does not exist, and wholly for one bad path.
  *   attachAgent(vault, id, { env, cfg, dirs, spawn, deps })  →  Promise<{ host, session, status, signal, error, copied, note }>
  *     (D29, Open in Code): refused headless, for an agent with no saved session, a session whose host is off or has no CLI,
  *     a session whose transcript cannot be read (before the hold: nothing could tell its new turns from the chat's), a
@@ -143,7 +144,9 @@ function setWorkdirs(vault, id, list, { env = process.env, cfg, dirs } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); // the control folder, allow.json's too
   T.withLock(file, () => {
     let cur = {};
-    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); if (v && typeof v === 'object' && !Array.isArray(v)) cur = v; } catch { /* missing or corrupt */ }
+    // through the checked reader (a link, a hard link or one over its cap reads as absent): what is kept is never another
+    // file's keys; the atomic write below replaces a link rather than writing through it
+    try { const v = JSON.parse(AT.readChecked(file, AT.AGENT_JSON_MAX)); if (v && typeof v === 'object' && !Array.isArray(v)) cur = v; } catch { /* missing or corrupt */ }
     fsx.writeAtomic(file, `${JSON.stringify({ ...cur, schema: 1, workdirs: out }, null, 2)}\n`);
   });
   return out;

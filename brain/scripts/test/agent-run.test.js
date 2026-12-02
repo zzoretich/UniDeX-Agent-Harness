@@ -184,16 +184,12 @@ test('the spawn marker never outlives a worker that did not come up: an async sp
   assert.equal(h.send('assistant', 'two').started, true, 'the next send starts a worker at once');
   await h.settle();
   assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two'], 'the queued input ran too');
-  // a worker told to stop before it took an input (agent.js on a SIGTERM): its marker goes, and the input it leaves
-  // queued gets one successor (R4), whose own marker goes once it is up
+  // a worker told to stop before it took an input (agent.js on a SIGTERM): its marker goes, the queue waits
   AR.startTurn(w.vault, 'assistant', { text: 'three' }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
   assert.ok(w.state().spawning);
   await AR.runWorker(w.vault, 'assistant', { env: w.env, deps: { ...h.deps, ctl: { stopping: true } } });
-  assert.equal(h.spawns.length, 2, 'one successor started');
-  assert.ok(w.state().spawning, 'the successor\'s marker, until it is up');
-  await h.settle();
   assert.equal(w.state().spawning, undefined);
-  assert.equal(w.state().queue.length, 0, 'the successor took the input');
+  assert.equal(w.state().queue.length, 1, 'the input waits for the next worker');
   // a marker stamped in the future (the clock jumped back) is stale: the next send starts a worker
   AT.updateState(w.ctl(), (s) => { s.spawning = { at: Date.now() + 60 * 60 * 1000 }; });
   assert.equal(h.send('assistant', 'four').started, true);
@@ -1326,38 +1322,137 @@ test('a stop whose signal reaches the running host stops the turn; one that land
   assert.deepEqual(answers, [['h_done', 'ok', 'hello']]);
 });
 
-// R4: a message sent while a signalled worker winds down its turn (stop reached the worker, or a shutdown's SIGTERM) is
-// not stranded: the stopping worker exits, and one successor starts for it through the spawn marker.
-test('a message sent while the worker is being signalled still runs: the stopping worker starts one successor for it (R4)', async () => {
+// R4: a message sent while a worker the user's stop signalled winds down its turn is not stranded: the stopping worker
+// exits, and one successor starts for it through the spawn marker. A signal no stop sent (fix round 1, I2: a shutdown, a
+// hang-up) starts nothing, and what is queued waits for the next send.
+test('a message sent while stop\'s signal winds the worker down still runs: one successor; after a signal no stop sent, none (R4, I2)', async () => {
+  for (const by of ['stop', 'a shutdown']) {
+    const w = world();
+    const pidfile = path.join(w.root, 'fake.pid');
+    Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+    const ctl = { stopping: false, child: null, signal: null };
+    const successors = [];
+    const h = harness(w, {
+      ctl,
+      // a successor is a process of its own: its own ctl, and a host that answers (no FAKE_MODE)
+      workerSpawn: (bin, args, opts) => {
+        const env = { ...opts.env };
+        delete env.FAKE_MODE;
+        successors.push(new Promise((resolve) => setImmediate(() => resolve(AR.runWorker(w.vault, args[args.indexOf('--worker') + 1], { env, deps: { ...h.deps, ctl: { stopping: false, child: null } } })))));
+        return { unref() {}, on() {} };
+      },
+    });
+    h.send('assistant', 'a long job');
+    await waitFor(() => fs.existsSync(pidfile) && ctl.child, 'the hanging host');
+    if (by === 'stop') {
+      // what stop's critical section does (it drops the queue and marks the lock stopping) before it signals the worker
+      AT.updateState(w.ctl(), (st) => {
+        st.queue = [];
+        const lock = path.join(w.ctl(), 'running.json');
+        fs.writeFileSync(lock, JSON.stringify({ ...JSON.parse(fs.readFileSync(lock, 'utf8')), stopping: true }));
+      });
+    }
+    Object.assign(ctl, { stopping: true, signal: 'SIGTERM' }); // the worker is signalled (agent.js's handler) ...
+    const late = h.send('assistant', 'one more thing'); // ... and a message lands before it has ended its turn
+    assert.deepEqual([late.started, late.queued, h.spawns.length], [false, true, 1], `${by}: the lock is still held: queued, no worker started`);
+    AR.stopHost(ctl); // the handler's stop of the host
+    await h.settle();
+    await Promise.all(successors);
+    const runs = (phase) => w.rows().filter((r) => r.kind === 'run' && r.phase === phase);
+    if (by === 'stop') {
+      assert.equal(successors.length, 1, 'one successor');
+      assert.deepEqual(runs('end').map((r) => [r.status, r.error]), [['killed', 'stopped (SIGTERM)'], ['ok', null]]);
+      assert.equal(runs('start')[1].input, late.row.id, 'the late message ran');
+      assert.deepEqual(w.state().queue, []);
+    } else {
+      assert.equal(successors.length, 0, 'a signal no stop sent starts no worker');
+      assert.deepEqual(runs('end').map((r) => [r.status, r.error]), [['killed', 'ended by SIGTERM']]);
+      assert.deepEqual(w.state().queue.map((q) => q.row), [late.row.id], 'the message waits for the next send');
+    }
+    assert.equal(w.state().spawning, undefined, `${by}: no spawn marker left`);
+  }
+});
+
+// Fix round 1 (I1): every queued input carries its text in state.json, so one message is capped at 256 KB, and a send
+// that meets a state.json the runtime refuses fails, naming the file, which is left as it was (its queue and sessions).
+test('a message over 256 KB is refused, in a chat and a group; a send that meets a refused state.json fails and leaves it as it was (I1)', async () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
+  personaOn(w);
+  const h = harness(w);
+  const big = 'x'.repeat(256 * 1024 + 1024);
+  const r = await cli(w, ['send', 'assistant', '--', big]);
+  assert.deepEqual([r.code, /a message over 256 KB is refused/.test(r.err)], [1, true], r.err);
+  assert.throws(() => h.send('assistant', big), /a message over 256 KB is refused \(this one is 257 KB\)/);
+  assert.equal(fs.existsSync(w.dir()), false, 'no row was written');
+  assert.equal(h.spawns.length, 0, 'no worker started');
+  const groups = require('../lib/agent-groups.js');
+  fs.writeFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }, { id: 'researcher' }] }));
+  groups.newGroup(w.vault, 'crew', { name: 'The crew', members: ['researcher'], env: w.env, cfg: w.cfg, dirs: w.dirs });
+  const g = await cli(w, ['send', '--group', 'crew', '--', `@researcher ${big}`]);
+  assert.deepEqual([g.code, /a message over 256 KB is refused/.test(g.err)], [1, true], g.err);
+  assert.equal(AT.readRows(AT.threadDir(w.vault, 'crew', { group: true })).rows.filter((x) => x.kind === 'user').length, 0, 'no group row');
+  // a state.json over the runtime's cap (a hand edit, an older writer): the send fails and the file is untouched
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  const state = JSON.stringify({ schema: 1, sessions: { direct: { host: 'claude', id: 'kept-session' } }, queue: [{ row: 'r_q', text: 'y'.repeat(AT.STATE_MAX) }], held: null });
+  fs.writeFileSync(path.join(w.ctl(), 'state.json'), state);
+  const s = await cli(w, ['send', 'assistant', '--', 'are you there?']);
+  assert.equal(s.code, 1);
+  assert.ok(s.err.includes(path.join(w.ctl(), 'state.json')) && /so the runtime does not write over it/.test(s.err), s.err);
+  assert.equal(fs.readFileSync(path.join(w.ctl(), 'state.json'), 'utf8'), state, 'byte for byte as it was');
+  // a queue state.json could not hold: refused before any row goes in
+  fs.writeFileSync(path.join(w.ctl(), 'state.json'), JSON.stringify({ schema: 1, sessions: {}, queue: Array.from({ length: 16 }, (_, i) => ({ row: `r_${i}`, text: 'z'.repeat(250 * 1024) })), held: null }));
+  assert.throws(() => h.send('assistant', 'z'.repeat(250 * 1024)), /assistant's queue is full/);
+  assert.equal(fs.existsSync(w.dir()), false, 'still no row');
+});
+
+// Fix round 1 (I3): set rewrites agent.json through the checked reader, so a link there never hands it another file's keys
+// and is replaced, its target untouched.
+test('set reads agent.json through the checked reader: a symlinked one reads as absent, its target untouched (I3)', async () => {
   const w = world();
-  const pidfile = path.join(w.root, 'fake.pid');
-  Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
-  const ctl = { stopping: false, child: null, signal: null };
-  const successors = [];
-  const h = harness(w, {
-    ctl,
-    // a successor is a process of its own: its own ctl, and a host that answers (no FAKE_MODE)
-    workerSpawn: (bin, args, opts) => {
-      const env = { ...opts.env };
-      delete env.FAKE_MODE;
-      successors.push(new Promise((resolve) => setImmediate(() => resolve(AR.runWorker(w.vault, args[args.indexOf('--worker') + 1], { env, deps: { ...h.deps, ctl: { stopping: false, child: null } } })))));
-      return { unref() {}, on() {} };
-    },
-  });
-  h.send('assistant', 'a long job');
-  await waitFor(() => fs.existsSync(pidfile) && ctl.child, 'the hanging host');
-  Object.assign(ctl, { stopping: true, signal: 'SIGTERM' }); // the worker is signalled (agent.js's handler) ...
-  const late = h.send('assistant', 'one more thing'); // ... and a message lands before it has ended its turn
-  assert.deepEqual([late.started, late.queued, h.spawns.length], [false, true, 1], 'the lock is still held: queued, no worker started');
-  AR.stopHost(ctl); // the handler's stop of the host
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  const target = path.join(w.root, 'elsewhere.json');
+  fs.writeFileSync(target, JSON.stringify({ secret: 'not yours', workdirs: ['brain'] }));
+  fs.symlinkSync(target, path.join(w.ctl(), 'agent.json'));
+  const said = [];
+  const real = process.stderr.write;
+  process.stderr.write = (t) => { said.push(String(t)); return true; }; // the checked reader's one line goes to stderr
+  let r;
+  try { r = await cli(w, ['set', 'assistant', '--workdirs', 'notes']); } finally { process.stderr.write = real; }
+  assert.equal(r.code, 0, r.err);
+  assert.match(said.join(''), /agent\.json is a symlink, so it reads as absent/);
+  assert.equal(fs.lstatSync(path.join(w.ctl(), 'agent.json')).isFile(), true, 'a plain file now');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.ctl(), 'agent.json'), 'utf8')), { schema: 1, workdirs: ['notes'] }, 'none of the target\'s keys');
+  assert.equal(fs.readFileSync(target, 'utf8'), JSON.stringify({ secret: 'not yours', workdirs: ['brain'] }), 'the target untouched');
+});
+
+// Fix round 1 (M6): a routine turn that ends ok with an approval card its host left open has failed: its routine row
+// names the call, as for a card that expired or was passed over.
+test('a routine turn that ends with an approval card its host left open fails, its row naming the call (M6)', async () => {
+  const w = world();
+  const held = heldExit();
+  const h = harness(w, { spawn: held.spawn });
+  h.send('assistant', 'the morning digest', { from: 'routine:digest', ref: 'rt_m6' });
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child ? l : null; }, 'the host');
+  await held.exited;
+  const asked = AA.requestApproval({ vault: w.vault, id: 'assistant', run: lock.run, toolName: 'Bash', input: { command: 'npm test' }, from: 'routine:digest', env: w.env, cfg: w.cfg, pollMs: 5, cardTtlMs: 20000 });
+  await waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the approval card');
+  held.release();
   await h.settle();
-  assert.equal(successors.length, 1, 'one successor');
-  await Promise.all(successors);
-  const runs = (phase) => w.rows().filter((r) => r.kind === 'run' && r.phase === phase);
-  assert.deepEqual(runs('end').map((r) => r.status), ['killed', 'ok']);
-  assert.equal(runs('start')[1].input, late.row.id, 'the late message ran');
-  assert.deepEqual(w.state().queue, []);
-  assert.equal(w.state().spawning, undefined, 'its spawn marker is cleared');
+  await asked;
+  const row = w.rows().find((r) => r.kind === 'routine' && r.ref === 'rt_m6');
+  assert.equal(row.status, 'failed');
+  assert.match(row.text, /^Bash was denied: its approval card was still open when the turn ended\. hello$/);
+});
+
+// Fix round 1 (M9): new says when the other host's copy could not be written (it is left for aos agents sync).
+test('new says when the other host\'s copy was not written (M9)', { skip: process.getuid && process.getuid() === 0 }, async () => {
+  const w = world({ agents: {} });
+  fs.chmodSync(path.join(w.codexDir, 'agents'), 0o555);
+  let r;
+  try { r = await cli(w, ['new', 'penny', '--name', 'Penny', '--host', 'claude']); } finally { fs.chmodSync(path.join(w.codexDir, 'agents'), 0o755); }
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /penny's copy for Codex was not written \(.+\); aos agents sync writes it/);
+  assert.equal(fs.existsSync(path.join(w.codexDir, 'agents', 'penny.toml')), false);
 });
 
 test('a turn ended by a signal the user did not send is `killed`, and its handoff hears the turn ended (A5)', async () => {
