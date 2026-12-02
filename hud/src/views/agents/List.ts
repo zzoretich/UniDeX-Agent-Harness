@@ -108,7 +108,7 @@ function teamTarget(m: ListModel, id: string): LinkTarget {
  * waited longest; "group:<id>" that group's chat (H5); a tour step's pane by kind ("chief" the Chief of Staff, home); a
  * link that names nothing (a gate in the status bar) the agent that has waited longest on you (D17).
  */
-export function linkTarget(m: ListModel, want: { node: string | null; pane: string | null }): LinkTarget {
+export function linkTarget(m: ListModel, want: { node: string | null; pane: string | null }, o: { answered?: boolean } = {}): LinkTarget {
   const oldest = needsYou(m)[0];
   const { node, pane } = want;
   if (node?.startsWith("agent:")) {
@@ -119,12 +119,19 @@ export function linkTarget(m: ListModel, want: { node: string | null; pane: stri
     return { key: id, open: g ? teamFolds(m, g.team.id) : [] };
   }
   if (node?.startsWith("team:")) return teamTarget(m, node.slice("team:".length));
-  if (node?.startsWith("group:")) return { key: findRow(m, node) ? node : null, open: [] };
+  // A group is listed from `aos agent list --json`: once that has answered (`answered`), a link to none is the Chief of Staff's.
+  if (node?.startsWith("group:")) return { key: findRow(m, node) ? node : o.answered ? PERSONA_ID : null, open: [] };
   if (node === "needs" || pane === "needs") return { key: oldest ? rowKey(m, oldest) : null, open: [], filter: "needs" };
   if (pane === "chief") return { key: PERSONA_ID, open: [] };
   if (pane === "team") return m.teams[0] ? teamTarget(m, m.teams[0].team.id) : { key: PERSONA_ID, open: [] };
   if (pane === "agent") return { key: m.agents[0]?.id ?? null, open: [] };
   return { key: !node && !pane && oldest ? rowKey(m, oldest) : null, open: [] };
+}
+
+/** Whether a link waits for `aos agent list --json`'s first answer (T11): a "group:<id>" link names a row that exists only
+ *  once that answer has set the groups, so until it is in (or has failed) the link stays pending instead of being dropped. */
+export function linkPending(want: { node: string | null }, answered: boolean): boolean {
+  return !!want.node?.startsWith("group:") && !answered;
 }
 
 /** The agents whose turn runs now, each once, in list order. */

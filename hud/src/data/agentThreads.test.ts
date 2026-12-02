@@ -5,9 +5,9 @@ import * as os from "os";
 import * as path from "path";
 import { createRequire } from "module";
 import {
-  ROW_KINDS, CARD_TYPES, CHAT_WINDOW, PERSONA_ID, ThreadRow, ListInput, ListModel, parseThread, readThread, threadIds, threadView, openCards, decisions,
-  statusOf, parseLive, readPersona, identityLead, displayName, colourOf, ACCENTS, INK, chiefTeamOf, listModel, needsYou, parseGroups, groupInputs,
-} from "./agentThreads";
+  ROW_KINDS, CARD_TYPES, CHAT_WINDOW, PERSONA_ID, ThreadRow, ListInput, ListModel, parseThread, openCards, decisions,
+  statusOf, parseLive, liveAnswerNote, readPersona, identityLead, displayName, colourOf, ACCENTS, INK, chiefTeamOf, listModel, needsYou, parseGroups, groupInputs } from "./agentThreads";
+import { readThread, threadIds, threadView } from "./fixtures/threads";
 import { readAgents, parseAgents, AgentRow } from "./agents";
 import { readTeams, diskAdapter, Team } from "./teams";
 
@@ -145,6 +145,9 @@ test("parseLive: aos agent list --json by id; anything else is no live state", (
   assert.deepEqual(live.get("constructor"), { id: "constructor", running: false, run: null, held: false, queued: 0, queuedBy: {}, queuedDirect: 0, workdirs: [], starting: null, stalled: null, sessionHost: null, last: null, weekUsd: 0, weekRuns: 0 });
   assert.equal(live.size, 2);
   for (const bad of [null, "nope", { schema: 2, agents: [] }, { schema: 1 }]) assert.equal(parseLive(bad).size, 0);
+  // T2: a newer runtime's answer reads as no live state, and the tab says so rather than showing every agent idle.
+  assert.equal(liveAnswerNote({ schema: 2, agents: [{ id: "assistant", running: true }] }), "This vault's runtime is newer than the app. Update the app to see who is working.");
+  for (const fine of [{ schema: 1, agents: [] }, { schema: 1 }, null, "nope", { agents: [] }]) assert.equal(liveAnswerNote(fine), null);
 });
 
 test("colourOf: a file colour maps to its accent, none gives the same pick every time, persona is ink (D5)", () => {

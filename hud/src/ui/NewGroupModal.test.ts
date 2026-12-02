@@ -77,6 +77,7 @@ function open(verdicts: boolean[], o: { failure?: string | null; taken?: string[
   body.kids = [];
   doc.activeElement = null;
   const calls: { args: string[]; id: string }[] = [];
+  const notices: string[] = [];
   let release: (() => void) | null = null;
   const m = new NewGroupModal({} as never, {
     agents: o.agents ?? AGENTS, taken: new Set(o.taken ?? ["assistant", "researcher", "persona"]), groups: new Set(o.groups ?? ["crew"]),
@@ -86,6 +87,7 @@ function open(verdicts: boolean[], o: { failure?: string | null; taken?: string[
       return verdicts.shift() ?? false;
     },
     failure: () => o.failure ?? null,
+    notice: (t) => { notices.push(t); },
   });
   m.open();
   const modal = body.kids[0];
@@ -95,7 +97,7 @@ function open(verdicts: boolean[], o: { failure?: string | null; taken?: string[
   const type = (v: string) => { name.value = v; name.fire("input"); };
   const tick = (i: number) => { boxes[i].checked = !boxes[i].checked; boxes[i].fire("change"); };
   const answer = async () => { await flush(); release?.(); await flush(); };
-  return { m: m as unknown as FakeModal, modal, name, boxes, create, type, tick, calls, answer };
+  return { m: m as unknown as FakeModal, modal, name, boxes, create, type, tick, calls, notices, answer };
 }
 
 test("New group: a name gives an id; reserved ids and an agent's or a group's are refused with a reason; members from your agents; Create runs group new, waits, closes", async () => {
@@ -169,4 +171,31 @@ test("New group: a name gives an id; reserved ids and an agent's or a group's ar
   const empty = open([true], { agents: [] });
   assert.equal(empty.boxes.length, 0);
   assert.match(empty.modal.one("aos-ag-newmembers").text, /No agents of yours yet/);
+});
+
+test("a refusal that comes back after Escape closed the dialog is shown as the tab's notice, not lost (T7)", async () => {
+  const failure = "The group was not made: the runtime said no.";
+  // Closed while Creating…: no dialog to show the refusal in, so the notice carries it.
+  const d = open([false], { failure });
+  d.type("Crew Two");
+  d.create.fire("click");
+  d.m.close();
+  await d.answer();
+  assert.deepEqual(d.notices, [failure]);
+  assert.equal(d.m.closed, 1, "closed once, by the Escape");
+  // Closed and made: nothing to say, and it is not closed a second time.
+  const ok = open([true], { failure });
+  ok.type("Crew Two");
+  ok.create.fire("click");
+  ok.m.close();
+  await ok.answer();
+  assert.deepEqual(ok.notices, []);
+  assert.equal(ok.m.closed, 1);
+  // Still open: the refusal stays in the dialog and the notice stays quiet.
+  const still = open([false], { failure });
+  still.type("Crew Two");
+  still.create.fire("click");
+  await still.answer();
+  assert.deepEqual(still.notices, []);
+  assert.equal(still.modal.one("aos-ag-newerror").text, failure);
 });

@@ -35,6 +35,16 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 ### Removed
 - Agent Workspace's org tree and its filter, a team's Activity feed, the Needs you pane, **Seed the example team** (run `aos team init`), the header's counts and **sync now** (a stale agents list still syncs on its own), and the Items board view. Their work is in the Agents tab's list, chats and side panels.
 
+### Fixed
+- An approval card more than 200 messages back in a chat is no longer lost: it shows at the top of the chat under "Waiting from earlier" with its usual buttons, and still counts toward Needs you and the rail.
+- With a vault runtime newer than the app, the Agents tab says to update the app instead of showing every agent as idle.
+- **+ New agent** starts its host picker on the host `aos agent new` would use.
+- If you close **+ New agent** or **+ New group** while it is creating and the runtime then refuses, you now see the refusal as a notice instead of losing it.
+- When the app's Agents chat setting is off, every refused action (a message, stop, a card's answer, a working-folder change and the rest) names the `aos agent` command to run in a terminal, not only New agent, New group and Turn on.
+- Picking an **@** name with the caret in the middle of a word now replaces the whole name, not just the part before the caret.
+- A link to a group chat opened as the app starts now waits for the group list and opens that chat, instead of being dropped.
+- A gone agent's leftover control folder no longer shows as a dim "no agent" row in the Agents list.
+
 ### Security
 - An instructions card is approved against the exact text shown: the answer carries that text's SHA-256, and a different text is refused.
 - An agent's working folders can never be the runtime's own `persona/` folders (teams, agents, groups), the runtime, schedules or any instruction area.

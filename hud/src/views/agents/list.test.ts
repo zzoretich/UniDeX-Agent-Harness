@@ -2,12 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "fs";
 import * as path from "path";
-import { CHAT_WINDOW, PERSONA_ID, INK, ListInput, ListModel, ThreadRow, colourOf, groupInputs, listModel, needsYou, parseGroups, parseLive, parseThread, readPersona, readThread, threadIds } from "../../data/agentThreads";
+import { CHAT_WINDOW, PERSONA_ID, INK, ListInput, ListModel, ThreadRow, colourOf, groupInputs, listModel, needsYou, parseGroups, parseLive, parseThread, readPersona } from "../../data/agentThreads";
+import { readThread, threadIds } from "../../data/fixtures/threads";
 import { readAgents, parseAgents } from "../../data/agents";
 import { readTeams, diskAdapter } from "../../data/teams";
 import { agentsBadge, touchesBadges } from "../../data/badges";
 import { PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND } from "../../data/agentWriter";
-import { renderList, withMade, findRow, linkTarget, AgentsCtx, ListFilter } from "./List";
+import { renderList, withMade, findRow, linkPending, linkTarget, AgentsCtx, ListFilter } from "./List";
 
 // The Agents tab's list (spec 2026-11-29-agents-chat D4, D5, D17): the Chief of Staff's hero card, the All · Needs you ·
 // Working chips, a row per agent with its colour, its ring and its last line, and the keyboard; drawn into a small fake
@@ -472,6 +473,17 @@ test("GROUPS lists each group with stacked avatars and its last line", async () 
   // A link to a group selects it (H5): group:<id>.
   assert.deepEqual(linkTarget(m, { node: "group:pair", pane: null }), { key: "group:pair", open: [] });
   assert.deepEqual(linkTarget(m, { node: "group:nope", pane: null }), { key: null, open: [] });
+  // T11: a group link made at mount waits for the first `aos agent list --json` answer (the groups come from it), then
+  // resolves; with no such group in the answer it falls back to the Chief of Staff.
+  const gone = { node: "group:nope", pane: null };
+  assert.equal(linkPending({ node: "group:pair" }, false), true, "before the first answer");
+  assert.equal(linkPending({ node: "group:pair" }, true), false, "after it");
+  assert.equal(linkPending({ node: "agent:assistant" }, false), false, "only a group link waits");
+  assert.deepEqual(linkTarget(m, gone, { answered: true }), { key: PERSONA_ID, open: [] });
+  assert.deepEqual(linkTarget(m, { node: "group:pair", pane: null }, { answered: true }), { key: "group:pair", open: [] });
+  // Before any answer the model has no groups: the link names no row yet, so it must not be settled on.
+  const before = listModel({ ...(await input()), groups: [] });
+  assert.deepEqual(linkTarget(before, { node: "group:pair", pane: null }), { key: null, open: [] });
 });
 
 test("+ New group sits at the list's foot beside + New agent and + New team, under every chip; the tour's groups step finds it", async () => {

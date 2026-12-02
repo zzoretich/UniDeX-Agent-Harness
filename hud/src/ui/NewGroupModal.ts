@@ -22,6 +22,8 @@ export interface NewGroupOptions {
   taken: ReadonlySet<string>;
   /** The ids groups hold. */
   groups: ReadonlySet<string>;
+  /** Shows a refusal that came back after the dialog was closed (Escape while Creating…): the tab's notice. */
+  notice?(text: string): void;
   /** Runs the argv; true only when the group was made. */
   onCreate(args: string[], id: string): Promise<boolean>;
   /** Why the last Create was refused, as the tab recorded it. */
@@ -49,7 +51,11 @@ export function newGroupCheck(raw: string, taken: ReadonlySet<string>, groups: R
 export class NewGroupModal extends Modal {
   constructor(app: App, private o: NewGroupOptions) { super(app); }
 
+  /** Closed (by Create, Cancel or Escape): a refusal after that goes to the tab's notice (createFlow). */
+  private gone = false;
+
   onOpen(): void {
+    this.gone = false;
     const { contentEl, modalEl } = this;
     const ids = { title: dialogId("newgroup-title"), id: dialogId("newgroup-id"), why: dialogId("newgroup-why"), members: dialogId("newgroup-members") };
     modalEl.addClass("mod-ag-newgroup");
@@ -107,11 +113,13 @@ export class NewGroupModal extends Modal {
       onCreate: (args, id) => this.o.onCreate(args, id),
       failure: () => this.o.failure?.() ?? null,
       close: () => this.close(),
+      gone: () => this.gone,
+      notify: (text) => this.o.notice?.(text),
     });
     for (const b of boxes) b.addEventListener("change", flow.edited);
     cancel.addEventListener("click", () => this.close());
     name.focus();
   }
 
-  onClose(): void { this.contentEl.empty(); }
+  onClose(): void { this.gone = true; this.contentEl.empty(); }
 }

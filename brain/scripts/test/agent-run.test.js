@@ -1416,6 +1416,39 @@ test('list --json says a queue is stalled when no worker is live or starting, an
   assert.equal(one(await list(), 'assistant').stalled, false);
 });
 
+// T1: a gone agent that has only a control folder in the config home (no chat folder, no agent file) is a leftover, not a
+// row: list --json leaves it out unless something is in flight for it (running, starting, held or queued). An agent that
+// still exists is listed from its control folder alone (its working folders are set there).
+test('list --json leaves out a gone agent\'s control folder unless something is in flight for it (T1)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  const ids = async () => { const r = await cli(w, ['list', '--json']); assert.equal(r.code, 0, r.err); return JSON.parse(r.out).agents.map((a) => a.id); };
+  // a leftover: the folder exists, nothing in it that is in flight
+  fs.mkdirSync(w.ctl('ghost'), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl('ghost'), 'agent.json'), JSON.stringify({ workdirs: [] }));
+  assert.deepEqual(await ids(), []);
+  // each thing in flight lists it
+  AT.updateState(w.ctl('ghost'), (st) => { st.queue = [{ row: 'r_1', from: 'user', text: 'one' }]; });
+  assert.deepEqual(await ids(), ['ghost'], 'queued');
+  AT.updateState(w.ctl('ghost'), (st) => { st.queue = []; });
+  assert.deepEqual(await ids(), []);
+  AT.updateState(w.ctl('ghost'), (st) => { st.spawning = { at: Date.now() }; });
+  assert.deepEqual(await ids(), ['ghost'], 'starting');
+  AT.updateState(w.ctl('ghost'), (st) => { delete st.spawning; });
+  AT.updateState(w.ctl('ghost'), (st) => { st.held = { at: new Date().toISOString(), pid: process.pid, start: T.processStart(process.pid), host: 'claude', session: 's' }; });
+  assert.deepEqual(await ids(), ['ghost'], 'held');
+  AT.updateState(w.ctl('ghost'), (st) => { st.held = null; });
+  fs.writeFileSync(path.join(w.ctl('ghost'), 'running.json'), JSON.stringify({ pid: process.pid, start: T.processStart(process.pid), run: 'run_live', at: new Date().toISOString() }));
+  assert.deepEqual(await ids(), ['ghost'], 'running');
+  fs.rmSync(path.join(w.ctl('ghost'), 'running.json'));
+  assert.deepEqual(await ids(), []);
+  // a chat folder keeps it listed, as before (the thread stays readable); so does an agent that still exists
+  fs.mkdirSync(w.dir('ghost'), { recursive: true });
+  assert.deepEqual(await ids(), ['ghost'], 'its chat folder');
+  fs.rmSync(w.dir('ghost'), { recursive: true });
+  fs.mkdirSync(w.ctl('assistant'), { recursive: true });
+  assert.deepEqual(await ids(), ['assistant'], 'an agent file is there');
+});
+
 // Task 13 F3: the panel's spend is the runtime's, from runs.jsonl (outside the vault, where no turn writes), never the
 // thread an agent on Codex can write: list --json carries each agent's last 7 days, end rows only; no file reads 0 / 0.
 test('list --json carries each agent\'s last 7 days from its runs.jsonl: the end rows\' usd summed and counted', async () => {
