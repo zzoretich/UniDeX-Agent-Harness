@@ -218,8 +218,8 @@ test('past askTimeoutSec: started, then the late answer starts a report-back tur
   const h = harness(w);
   await AR.runWorker(w.vault, 'persona', { env: w.env, deps: h.deps });
   const back = w.log().filter((l) => l.env.id === 'persona').pop();
-  assert.match(back.args[1], new RegExp(`assistant answered your handoff \\(ref ${ref}\\) after agent_ask stopped waiting\\. Tell the user`));
-  assert.match(back.args[1], /\n\ndone$/);
+  assert.match(back.stdin, new RegExp(`assistant answered your handoff \\(ref ${ref}\\) after agent_ask stopped waiting\\. Tell the user`));
+  assert.match(back.stdin, /\n\ndone$/);
   const after = w.rows('persona');
   assert.deepEqual(after.map((r) => r.kind), ['ask', 'answer', 'run', 'step', 'text', 'run']);
   assert.equal(after[2].input, after[1].id);

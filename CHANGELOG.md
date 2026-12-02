@@ -58,6 +58,7 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - Open in Code sessions of your agents, the Chief of Staff's included, are no longer extracted into your memories at session end, nor summarized into Last Session.
 - The duty guard no longer puts back your own edits after a run died. A snapshot from before this release, or one older than its run could last, is set aside with a notice listing what differs, and nothing is restored; a recent one's restore says a run died.
 - `aos uninstall` removes each agent's control folder, its Always rules among them, with the config.
+- A turn's prompt is bounded: the Chief of Staff's state and an agent's memory go in at most 16 KB each and a group's recent messages at most 32 KB, cut at a line with a note of how much was cut, and a Claude Code turn now gets its prompt on stdin, so a long message no longer meets the 128 KB limit Linux puts on one command-line argument.
 
 ### Upgrading
 - **The Agents tab needs this release's runtime.** Run `aos upgrade` (the app offers it); until then the tab says the vault's runtime has no `aos agent` yet.

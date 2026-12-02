@@ -67,7 +67,7 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   const [one] = w.log();
   assert.equal(flag(one.args, '--session-id'), st.sessions.direct.id);
   assert.equal(one.args.includes('--resume'), false);
-  assert.equal(one.args[1], 'hi there');
+  assert.equal(one.stdin, 'hi there');
   assert.deepEqual([flag(one.args, '--agent'), flag(one.args, '--permission-mode'), flag(one.args, '--max-budget-usd')], ['assistant', 'default', '1.00']);
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
   // the thread, every dot-path under its chat folder (relative, and absolute through each form of the vault's path, as
@@ -110,7 +110,7 @@ test('two sends at once run in order with one worker, though the worker has not 
   const starts = rows.filter((r) => r.kind === 'run' && r.phase === 'start');
   assert.deepEqual(starts.map((r) => r.input), [a.row.id, b.row.id]);
   assert.deepEqual(rows.filter((r) => r.kind === 'run' && r.phase === 'end').map((r) => r.status), ['ok', 'ok']);
-  assert.deepEqual(w.log().map((l) => l.args[1]), ['first', 'second']);
+  assert.deepEqual(w.log().map((l) => l.stdin), ['first', 'second']);
   assert.equal(AT.lockInfo(w.ctl()), null);
   assert.equal(w.state().spawning, undefined);
   // a marker older than 10 s is a worker that never came up: the next send starts another
@@ -183,7 +183,7 @@ test('the spawn marker never outlives a worker that did not come up: an async sp
   const h = harness(w);
   assert.equal(h.send('assistant', 'two').started, true, 'the next send starts a worker at once');
   await h.settle();
-  assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two'], 'the queued input ran too');
+  assert.deepEqual(w.log().map((l) => l.stdin), ['one', 'two'], 'the queued input ran too');
   // a worker told to stop before it took an input (agent.js on a SIGTERM): its marker goes, the queue waits
   AR.startTurn(w.vault, 'assistant', { text: 'three' }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
   assert.ok(w.state().spawning);
@@ -194,7 +194,7 @@ test('the spawn marker never outlives a worker that did not come up: an async sp
   AT.updateState(w.ctl(), (s) => { s.spawning = { at: Date.now() + 60 * 60 * 1000 }; });
   assert.equal(h.send('assistant', 'four').started, true);
   await h.settle();
-  assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two', 'three', 'four']);
+  assert.deepEqual(w.log().map((l) => l.stdin), ['one', 'two', 'three', 'four']);
 });
 
 test('a lock with no start time is alive only while its pid is, and for the stale window; stop on a stuck queue says what it dropped (A3)', async () => {
@@ -442,7 +442,7 @@ test('persona: resolveChief picks the host, IDENTITY goes in --append-system-pro
   assert.deepEqual(probed, ['claude']);
   assert.equal(flag(one.args, '--append-system-prompt'), 'You are Chief, the Chief of Staff.\n');
   assert.equal(one.args.includes('--agent'), false);
-  assert.equal(one.args[1], '<context>\nSTATE:\nFocus: the launch.\n</context>\n\nwhat is on today?');
+  assert.equal(one.stdin, '<context>\nSTATE:\nFocus: the launch.\n</context>\n\nwhat is on today?');
   const denied = flag(one.args, '--disallowedTools').split(',');
   assert.deepEqual(denied.slice(0, 2), ['Edit(persona/agents/persona/thread.jsonl)', 'Write(persona/agents/persona/thread.jsonl)']);
   assert.equal(denied.some((r) => /agent_(ask|read)/.test(r)), false, 'its own handoff tools stay allowed');
@@ -1005,7 +1005,7 @@ test('a handoff input carries its chain and hops; a user message starts a fresh 
   await h.settle();
   const [one] = w.log();
   assert.deepEqual([one.env.chain, one.env.hops, one.env.from], ['persona,assistant', '1', 'agent:persona']);
-  assert.equal(one.args[1], 'From agent:persona (ref k1):\n\nsummarise the inbox');
+  assert.equal(one.stdin, 'From agent:persona (ref k1):\n\nsummarise the inbox');
   const user = w.rows()[0];
   assert.deepEqual([user.kind, user.from, user.ref], ['user', 'agent:persona', 'k1']);
   assert.throws(() => h.send('assistant', 'x', { from: 'boss' }), /bad --from/);
@@ -1025,8 +1025,8 @@ test('a handoff turn answers: an answer row in the receiver\'s thread and the as
   assert.deepEqual(w.state('persona').queue, [], 'an answer in time starts no turn');
   const [one] = w.log();
   assert.deepEqual([one.env.chain, one.env.hops, one.env.from], ['persona,assistant', '1', 'agent:persona'], 'the chain and hops ask() gave');
-  assert.match(one.args[1], /^From agent:persona \(ref h_1\)\. Your last message in this turn goes back as your answer/);
-  assert.match(one.args[1], /\n\nsummarise the inbox$/);
+  assert.match(one.stdin, /^From agent:persona \(ref h_1\)\. Your last message in this turn goes back as your answer/);
+  assert.match(one.stdin, /\n\nsummarise the inbox$/);
   // a turn that cannot run (its host is off) answers with the cap card's reason; one that breaks, with the worker's error
   const off = world({ hosts: { claude: { enabled: false } } });
   const ho = harness(off);
@@ -1065,8 +1065,8 @@ test('a late answer becomes a report-back turn for the asker: its answer row is 
   assert.deepEqual(Object.keys(w.state('persona').asks), ['h_other'], 'the late mark is cleared, the others kept');
   const back = w.log().find((l) => l.env.id === 'persona');
   assert.deepEqual([back.env.from, back.env.chain, back.env.hops], ['agent:assistant', 'persona,assistant,persona', '2'], 'the chain goes on: no loop past maxHops');
-  assert.match(back.args[1], /assistant answered your handoff \(ref h_9\) after agent_ask stopped waiting\. Tell the user/);
-  assert.match(back.args[1], /\n\nhello$/);
+  assert.match(back.stdin, /assistant answered your handoff \(ref h_9\) after agent_ask stopped waiting\. Tell the user/);
+  assert.match(back.stdin, /\n\nhello$/);
   assert.equal(w.rows().filter((r) => r.kind === 'answer').length, 1, 'the report-back turn answers nobody');
   // the Chief of Staff is off: the late answer still lands in its thread, and no turn starts
   const off = world({ agents: { assistant: 'claude' } });
@@ -1107,7 +1107,7 @@ test('a worker killed mid-turn answers its handoff once, `killed`, and a late ma
   assert.deepEqual(mine.map((r) => r.kind), ['answer', 'run', 'step', 'text', 'run']);
   assert.deepEqual([mine[0].ref, mine[0].status, mine[2 + 2].status], ['h_dead', 'killed', 'ok']);
   assert.equal(w.state('persona').asks.h_dead, undefined, 'the late mark is cleared');
-  assert.match(w.log().filter((l) => l.env.id === 'persona').pop().args[1], /assistant's turn on your handoff \(ref h_dead\) ended killed after agent_ask stopped waiting/);
+  assert.match(w.log().filter((l) => l.env.id === 'persona').pop().stdin, /assistant's turn on your handoff \(ref h_dead\) ended killed after agent_ask stopped waiting/);
   // a worker that wrote its answer, and the asker's copy, and died before it let go of the lock: the reaper owes nothing
   AT.appendRow(w.dir(), { kind: 'answer', from: 'agent:assistant', ref: 'h_once', text: 'done', status: 'ok' });
   AT.appendRow(w.dir('persona'), { kind: 'answer', from: 'agent:assistant', ref: 'h_once', text: 'done', status: 'ok' });
@@ -1403,6 +1403,24 @@ test('a message over 256 KB is refused, in a chat and a group; a send that meets
   fs.writeFileSync(path.join(w.ctl(), 'state.json'), JSON.stringify({ schema: 1, sessions: {}, queue: Array.from({ length: 16 }, (_, i) => ({ row: `r_${i}`, text: 'z'.repeat(250 * 1024) })), held: null }));
   assert.throws(() => h.send('assistant', 'z'.repeat(250 * 1024)), /assistant's queue is full/);
   assert.equal(fs.existsSync(w.dir()), false, 'still no row');
+});
+
+// R1: Linux caps one argv string at 128 KB and a message may be 256 KB, so a Claude turn's prompt goes on the host's
+// stdin (`claude -p` reads it there), as a Codex turn's always did; and each context part is capped.
+test('a 200 KB message reaches a Claude host whole on its stdin, no argument carries any of it, and a long MEMORY.md is cut (R1)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  fs.mkdirSync(w.dir(), { recursive: true });
+  fs.writeFileSync(path.join(w.dir(), 'MEMORY.md'), Array.from({ length: 2000 }, (_, i) => `note ${i}: ${'m'.repeat(40)}`).join('\n'));
+  const h = harness(w);
+  const big = Array.from({ length: 2048 }, () => 'y'.repeat(99)).join('\n'); // 200 KB
+  h.send('assistant', big);
+  await h.settle();
+  const one = w.log()[0];
+  assert.ok(one.stdin.endsWith(big), 'the whole message, on stdin');
+  assert.ok(one.args.every((a) => !a.includes('yyyy') && !a.includes('<context>')), 'no prompt text in argv');
+  const memory = /MEMORY:\n([\s\S]*?)\n<\/context>/.exec(one.stdin)[1];
+  assert.ok(Buffer.byteLength(memory) <= 16 * 1024 && /^note 0: m+\n[\s\S]*\n\(… \d+ bytes cut\)$/.test(memory), 'MEMORY is cut, with its marker');
+  assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'ok');
 });
 
 // Fix round 1 (I3): set rewrites agent.json through the checked reader, so a link there never hands it another file's keys

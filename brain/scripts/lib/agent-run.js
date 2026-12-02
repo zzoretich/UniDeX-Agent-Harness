@@ -1013,8 +1013,10 @@ function runHost(bin, argv, { cwd, env, stdin, spawn = nodeSpawn, onStdout, onSp
     const finish = () => { if (!settled) { settled = true; exited(); ctl.child = null; resolve(res); } };
     if (ctl.stopping) { res.signal = 'SIGTERM'; finish(); return; } // stopped before the host started: it never runs
     let child;
-    // Claude gets no stdin: `claude -p` waits 3 s for data on a pipe. Codex reads its prompt from stdin. The host leads its
-    // own process group (detached), so stop and the reaper reach what it starts too (its shell commands), never the worker.
+    // Both hosts read the turn's prompt from stdin, written and closed at once (R1: never argv, which Linux caps at 128 KB
+    // an argument; `claude -p` with no prompt on its command line reads stdin to its end); stdin null: none ('ignore'). The
+    // host leads its own process group (detached), so stop and the reaper reach what it starts too (its shell commands),
+    // never the worker.
     try { child = spawn(bin, argv, { cwd, env, detached: true, stdio: [stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] }); } catch (e) { res.error = e; finish(); return; }
     ctl.child = child;
     if (child.pid && onSpawn) onSpawn(child.pid);
@@ -1213,7 +1215,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   let host = null; // { pid, start }, once the host started
   let unrecorded = null; // K6: why the turn's snapshot could not record its host
   const res = await runHost(who.bin, built.argv, {
-    cwd: claude ? vault : P.thread, env: childEnv, stdin: claude ? null : built.stdin, spawn: deps.spawn, ctl, onStdout,
+    cwd: claude ? vault : P.thread, env: childEnv, stdin: built.stdin, spawn: deps.spawn, ctl, onStdout,
     onSpawn: (pid) => {
       const childStart = T.processStart(pid);
       host = { pid, start: childStart };

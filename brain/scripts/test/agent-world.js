@@ -17,7 +17,8 @@ const { main } = require('../agent.js');
 
 const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
 
-// FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff). FAKE_MODE approve: the turn asks the
+// `stdin` in the log: the prompt a headless turn read from stdin (null for an attach). FAKE_SLEEP_MS: the turn takes that
+// long after its session starts (a slow handoff). FAKE_MODE approve: the turn asks the
 // approve tool for one Bash call before it replies, and the reply says how the card was answered; FAKE_CARD_TTL_MS gives
 // that card a test's short lifetime (requestApproval's cardTtlMs) for a turn that is not the user's. `vars` in the log: the
 // agent variables its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS); `group`: the turn's
@@ -31,7 +32,9 @@ const args = process.argv.slice(2);
 const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i + 1]; };
 const e = process.env;
 const vars = Object.keys(e).filter((k) => /^AOS_(HEADLESS$|AGENT_)/.test(k)).sort();
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), vars, group: e.AOS_AGENT_GROUP, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR, host: e.AOS_AGENT_HOST } }) + '\\n');
+// a headless turn's prompt is on stdin, as \`claude -p\` reads it with none on the command line (R1); an attach is interactive
+const stdin = args.includes('-p') ? fs.readFileSync(0, 'utf8') : null;
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), stdin, vars, group: e.AOS_AGENT_GROUP, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR, host: e.AOS_AGENT_HOST } }) + '\\n');
 if (!args.includes('-p')) {
   const path = require('path');
   const id = at('--resume');
