@@ -15,9 +15,12 @@
  *        -C root), created when missing (not on --dry-run). A file entry grants its folder: Codex roots are directories.
  *        A built-in file entry whose folder is refused (MEMORY.md: its folder is the vault) is left out without a
  *        refusal line; `check` backfills its index lines instead.
- *   node duty-guard.js snapshot <slug> --owner <pid>
- *        copies the guarded persona files (D6) to <config home>/agenticos-duty-guard/<slug>/ (D7: outside every duty's
- *        reach — Codex's sandbox can write $TMPDIR, neither host's duty can write the config home). Exit 0, or 1.
+ *   node duty-guard.js snapshot <slug> --owner <pid> [--run <id>]
+ *        copies the guarded persona files (D6) to <config home>/agenticos-duty-guard/<slug>@<run>/ (<slug>/ with no
+ *        --run; D7: outside every duty's reach — Codex's sandbox can write $TMPDIR, neither host's duty can write the
+ *        config home). Exit 0, or 1. Each run has its own folder (run-duty.sh passes --run "$$"), so two runs of one duty
+ *        that overlap never share or delete each other's snapshot; a folder another live run's snapshot holds (its owner
+ *        is not this one) is refused (exit 1), never taken over.
  *        The manifest names its owner, the run that took it ({ pid, start }: its process start, as the one-turn lock
  *        records one; for the CLI the pid --owner names, run-duty.sh's own, or agent-run.js's worker for a Codex turn),
  *        and a sequence number one past every live snapshot's. An owner whose process start ps cannot read takes none
@@ -40,8 +43,9 @@
  *        not what its manifest records (each copy and its entry come from one read, so only damage in the config home
  *        does that) is quarantined (moved to <config home>/agenticos-duty-guard-quarantine/, a notice posted) and its
  *        paths are taken from disk.
- *   node duty-guard.js check <slug> [--keep <dir>]
- *        after the duty: every added, changed or removed guarded file is restored and the duty's version kept under
+ *   node duty-guard.js check <slug> [--run <id>] [--keep <dir>]
+ *        after the duty, on its run's own folder (the --run its snapshot named): every added, changed or removed guarded
+ *        file is restored and the duty's version kept under
  *        <dir>/guard-<slug>-<stamp>/ (default <vault>/persona/journal/logs); ledger.jsonl keeps the lines it had plus
  *        appended `filed` events only. A restore adds a flag under `## Flags` in STATE.md and one OS notification.
  *        On a clean check for a duty whose built-in writes hold brain/memory/feedback/, every feedback memory changed
@@ -196,7 +200,9 @@ function codexDirs({ vault, writes = '', duty = '', now = new Date(), mkdir = tr
 
 /** The folder holding agenticos.json (AOS_CONFIG, else the config dir lib/host.js names) — the same on both hosts. */
 function configHome(env = process.env) { return require('../lib/host.js').aosConfigHome(env); }
-function guardDir(slug, home = configHome()) { return path.join(home, 'agenticos-duty-guard', slug); }
+/** A run's snapshot folder: <home>/agenticos-duty-guard/<slug>@<run>, or <slug> when no run is named (agent-run.js's
+ *  agents-chat-<id>: one turn per agent at a time, under its one-turn lock). */
+function guardDir(slug, home = configHome(), run = null) { return path.join(home, 'agenticos-duty-guard', run ? `${slug}@${run}` : slug); }
 
 function sha(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
 
@@ -442,6 +448,11 @@ function inherit(disk, olders, diskRoot, toRoot) {
   return out;
 }
 
+/** Whether two owners ({ pid, start }) are one process: the same pid, and starts within 2 s (processAlive's rule). */
+function sameOwner(a, b) {
+  return !!a && !!b && a.pid === b.pid && Number.isFinite(a.start) && Number.isFinite(b.start) && Math.abs(a.start - b.start) <= 2000;
+}
+
 /** Whether a snapshot's owner (manifest.owner { pid, start }) still runs: agent-threads.js processAlive, the one-turn
  *  lock's rule. A manifest that names no owner, or no start, has none. */
 function ownerAlive(manifest) {
@@ -489,8 +500,9 @@ function intact(dir, manifest) {
  *  through `notify`) that the guard skipped it: a damaged one, or with `differs` (the paths that differ from it) a dead
  *  one it will not restore from (deadWhy). */
 function quarantine(snap, { vault, now, notify, why, differs = null }) {
-  const slug = path.basename(snap.dir);
-  const to = path.join(path.dirname(path.dirname(snap.dir)), 'agenticos-duty-guard-quarantine', `${slug}-${stamp(now)}-${crypto.randomBytes(2).toString('hex')}`);
+  const folder = path.basename(snap.dir); // <slug>@<run> for a run's own
+  const slug = slugOf(snap); // the duty it names
+  const to = path.join(path.dirname(path.dirname(snap.dir)), 'agenticos-duty-guard-quarantine', `${folder}-${stamp(now)}-${crypto.randomBytes(2).toString('hex')}`);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(snap.dir, to);
   const dead = Array.isArray(differs);
@@ -501,6 +513,13 @@ function quarantine(snap, { vault, now, notify, why, differs = null }) {
       body: `duty-guard found the snapshot '${slug}' ${why}, so it skipped it: no check restores from it and no later snapshot inherits from it. It was moved to ${shown(to)}.${listed}`,
     }, { vault, now, notify: notify || ((t, m) => require('./watchdog.js').osNotify(t, m)) });
   } catch { /* the notice is best effort: the snapshot is out of the way */ }
+}
+
+/** The duty (or agents-chat-<id>) a snapshot is of: its manifest's slug when that is one, else its folder's name (a run's
+ *  folder is <slug>@<run>: its flag and kept folder name the duty). */
+function slugOf(snap) {
+  const m = snap.manifest && snap.manifest.slug;
+  return typeof m === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(m) ? m : path.basename(snap.dir);
 }
 
 /** Why a dead snapshot restores nothing (see the module comment), or null when its check may restore: it names no owner
@@ -536,7 +555,7 @@ function differing(vault, dir, manifest) {
  *  (`died`: its flag says a run died); else quarantined with what differs, nothing restored, or removed when nothing
  *  does. → check's result, or { restored: [], quarantined } . */
 function endDead(snap, { vault, now, notify, keepRoot = path.join(vault, 'persona', 'journal', 'logs') }) {
-  const slug = path.basename(snap.dir);
+  const slug = slugOf(snap);
   const why = deadWhy(snap.manifest);
   if (!why) return runCheck({ vault, slug, dir: snap.dir, keepRoot, now, notify, died: true });
   const differs = differing(vault, snap.dir, snap.manifest);
@@ -575,6 +594,13 @@ function takeSnapshot({ vault, slug, dir, now, hostRoots, owner, lifeMs, notify 
     throw new Error(`cannot tell when the snapshot's owner (pid ${owner && owner.pid}) started, so no snapshot was taken: ps could not read its process start`);
   }
   const live = settle(path.dirname(dir), vault, { now, notify }); // this slug's own leftover from a dead run is checked here
+  // A live snapshot in this very folder is this run's own (taken again: it is replaced) or another live run's, which is
+  // never removed or inherited over: that run's check still needs it (R9).
+  const held = live.find((x) => path.resolve(x.dir) === path.resolve(dir) && !sameOwner(x.manifest.owner, owner));
+  if (held) {
+    const o = held.manifest.owner || {};
+    throw new Error(`another live run (pid ${o.pid}) holds the snapshot ${path.basename(dir)}, so no snapshot was taken`);
+  }
   const older = live.filter((x) => path.resolve(x.dir) !== path.resolve(dir));
   const seq = live.reduce((n, x) => Math.max(n, Number.isFinite(x.manifest.seq) ? x.manifest.seq : 0), 0) + 1;
   fs.rmSync(dir, { recursive: true, force: true });
@@ -942,7 +968,9 @@ function parseArgs(argv) {
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const OWNER_RE = /^[1-9][0-9]{0,9}$/;
-const USAGE = 'usage: duty-guard.js scope --host claude|codex [--duty <slug>] [--tools <list>] [--writes <list>] [--dry-run] | snapshot <slug> --owner <pid> | check <slug> [--keep <dir>]\n';
+/** A run id (--run): run-duty.sh's pid, or any short id of letters, digits, dots, underscores and hyphens. */
+const RUN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+const USAGE = 'usage: duty-guard.js scope --host claude|codex [--duty <slug>] [--tools <list>] [--writes <list>] [--dry-run] | snapshot <slug> --owner <pid> [--run <id>] | check <slug> [--run <id>] [--keep <dir>]\n';
 
 function main(argv, { stdout = (s) => process.stdout.write(s), stderr = (s) => process.stderr.write(s), env = process.env, now = new Date() } = {}) {
   const { flags, positional } = parseArgs(argv);
@@ -968,7 +996,8 @@ function main(argv, { stdout = (s) => process.stdout.write(s), stderr = (s) => p
       stderr(USAGE); return 2;
     }
     if ((verb === 'snapshot' || verb === 'check') && !SLUG_RE.test(String(slug || ''))) { stderr(USAGE); return 2; }
-    const dir = guardDir(slug, configHome(env));
+    if (flags.run !== undefined && !RUN_RE.test(flags.run)) { stderr(USAGE); return 2; }
+    const dir = guardDir(slug, configHome(env), flags.run || null); // the run's own folder (R9); none named: <slug>
     // The snapshot belongs to the caller that names itself (run-duty.sh's --owner "$$": it runs the duty and its check),
     // never this short-lived process nor its parent (a node shim that spawns node would be that parent).
     if (verb === 'snapshot') {

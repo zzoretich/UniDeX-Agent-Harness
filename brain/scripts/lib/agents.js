@@ -10,6 +10,8 @@
  *   sync({ vault, userCfg })   discover → plan → apply → brain/_index/agents.json (D7); the hook (skills-sync.js), the
  *                              CLI and the HUD all end up here. The writes go through duty-guard's accept: the user's,
  *                              never blamed on a duty or Codex turn running meanwhile
+ *   syncOne({ id, files })     the same plan's actions for one agent, applied (agent-manage.js newAgent, inside its own
+ *                              guarded write: a new agent's copy for the other host is there at once)
  *
  * A mirror is one file in the other host's agents folder: <claude config dir>/agents/<name>.md ↔
  * <codex home>/agents/<name>.toml, translated by lib/agent-translate.js, carrying `# aos-mirror: {…}` (D1). A file without
@@ -401,21 +403,34 @@ function sync({ vault, home, userCfg = null, env = process.env, roots: r, now = 
 }
 
 /**
- * One agent's row in brain/_index/agents.json, read from disk now and written without any mirror (agent-manage.js
- * newAgent, agents-chat final review F7: `group new`, `routines new` and the Agents tab see a new agent at once). A copy
- * for the other host the plan would write waits for the next sync, so the row says `pending` until then. The rest of the
- * cache stays as it was; with no cache yet, the whole list as a dry run reads it. → the row written, or null when no
- * agent has that id.
+ * sync()'s step for the one agent `id`: discover and plan as sync() does, then apply only that agent's actions whose
+ * files are among `files` (the paths the caller's guarded write records; any other waits for the next sync). The caller
+ * holds duty-guard's accept for those paths (agent-manage.js newAgent): this applies them as they are. With the other
+ * host off (or agents.sync false, or the agent excluded) the plan has none, and nothing is written. → apply()'s result.
+ */
+function syncOne({ vault, userCfg = null, env = process.env, roots: r, id, files = [] }) {
+  const R = r || roots({ userCfg, env });
+  const p = plan(discover(R), { roots: R, config: agentsConfig({ vault, userCfg }), hosts: hostsOf(userCfg) });
+  const allowed = new Set(files.map((f) => path.resolve(f)));
+  return apply(p.actions.filter((a) => a.id === id && allowed.has(path.resolve(a.file))));
+}
+
+/**
+ * One agent's row in brain/_index/agents.json, read from disk now (agent-manage.js newAgent, agents-chat final review F7:
+ * `group new`, `routines new` and the Agents tab see a new agent at once; newAgent has written its copy for the other
+ * host by then, syncOne). A copy for the other host the plan would write that is not on disk as the plan has it yet waits
+ * for the next sync, so the row says `pending` until then. The rest of the cache stays as it was; with no cache yet, the
+ * whole list as a dry run reads it. → the row written, or null when no agent has that id.
  */
 function refreshRow({ vault, userCfg = null, env = process.env, roots: r, id, now = new Date() }) {
   const R = r || roots({ userCfg, env });
   const found = discover(R);
   const hosts = hostsOf(userCfg);
   const p = plan(found, { roots: R, config: agentsConfig({ vault, userCfg }), hosts });
-  /** A row as it is before the plan's mirror for it is written. */
+  /** A row as it is before the plan's mirror for it is written (one already on disk as the plan has it is written). */
   const unapplied = (row) => {
     const mirror = p.actions.find((a) => a.type === 'mirror' && a.id === row.id);
-    if (!mirror) return row;
+    if (!mirror || readText(mirror.file) === mirror.content) return row;
     const out = { ...row, on: { ...row.on } };
     for (const h of HOSTS) if (out.on[h] && out.on[h].via === 'mirror' && path.resolve(out.on[h].path) === path.resolve(mirror.file)) out.on[h] = null;
     if (out.status === 'universal') { out.status = 'pending'; out.note = 'its copy for the other host is written at the next aos agents sync'; }
@@ -460,6 +475,6 @@ function isMirrorFile(file) {
 }
 
 module.exports = {
-  SCHEMA, agentsConfig, roots, discover, codexConfigRoles, plan, apply, sync, refreshRow, reset, isMirrorFile,
+  SCHEMA, agentsConfig, roots, discover, codexConfigRoles, plan, apply, sync, syncOne, refreshRow, reset, isMirrorFile,
   cacheFile, readCache, writeCache, side,
 };

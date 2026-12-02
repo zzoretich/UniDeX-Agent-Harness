@@ -342,26 +342,31 @@ this on purpose.
   before it (a path one of them recorded otherwise than the disk now has is recorded as the oldest one did, the ledger
   likewise): overlapping turns and duties cannot reinstate one another's tampering, whichever check ends first. A
   snapshot names its owner (the worker or `run-duty.sh`, by pid and process start, as the one-turn lock does), and a
-  Codex turn's also names its host once the host starts. A Codex turn whose snapshot cannot record its host (the guard
-  lock busy, a failed write, a process start that cannot be read) has its host's group killed at once and fails with a
-  card. So a snapshot a run that died left behind (a worker killed with `kill -9`, a reboot) is dead once its owner and
-  its host are both gone. Until then it stays live: no other run's snapshot or user write checks it away, they inherit
-  from it and record into it, so what an orphaned host writes meanwhile is still the turn's to restore. Only the reaper
-  that closes the dead worker's run kills a host that outlived the worker, with its group, and checks the snapshot once
-  the group has emptied (one still there after a two-second wait leaves the run and the snapshot to the next reap).
-  Otherwise the next snapshot or user write ends it, and no later snapshot inherits from it. A dead snapshot taken
-  within its run's longest life (recorded in it: a duty's `PERSONA_TIMEOUT` plus five minutes, a Codex chat turn's hour)
-  is checked, which restores its tamper (with the turn's card, a `STATE.md` flag saying a run died, and a notification)
-  and removes it; a change the user made after the run died may be among what it restores, which the flag says. One
-  older than that, or written before owners were recorded (`aos upgrade` meets those), cannot tell the run's writes from
-  the user's own made since (`/feedback`, a skill install, a hand edit), so nothing is restored: it is moved aside to the
-  quarantine folder below with a notice listing what differs, and simply removed when nothing does. A run whose process
-  start cannot be read takes none and does not start (its live snapshot would look dead). Inheritance never copies
-  beneath a path already recorded, nor through a link in the snapshot folder. Each stored copy and its recorded entry come from one read of the file, and that read is the one
-  compared with the earlier snapshots, so a write racing the snapshot can neither make them disagree nor slip in as its
-  baseline. A live snapshot whose stored copies or ledger copy are missing, unreadable or not what its manifest records
-  (which only damage in the config home causes) is moved aside to `<config home>/agenticos-duty-guard-quarantine/` with
-  a notice, and its paths are taken from disk, instead of stopping every later run.
+  Codex turn's also names its host once the host starts. Each run of a duty has a snapshot folder of its own
+  (`<slug>@<run>`, `run-duty.sh` naming its pid), and its check reads that folder, so two runs of one duty that overlap
+  never share a snapshot and the second never deletes the first's; a snapshot never takes over a folder that another
+  live run's snapshot holds (it is refused, and the run that asked does not start). A Codex chat turn's snapshot is the
+  agent's one folder (`agents-chat-<id>`): an agent runs one turn at a time. A Codex turn whose snapshot cannot record
+  its host (the guard lock busy, a failed write, a process start that cannot be read) has its host's group killed at
+  once and fails with a card. So a snapshot a run that died left behind (a worker killed with `kill -9`, a reboot) is
+  dead once its owner and its host are both gone. Until then it stays live: no other run's snapshot or user write checks
+  it away, they inherit from it and record into it, so what an orphaned host writes meanwhile is still the turn's to
+  restore. Only the reaper that closes the dead worker's run kills a host that outlived the worker, with its group, and
+  checks the snapshot once the group has emptied (one still there after a two-second wait leaves the run and the
+  snapshot to the next reap). Otherwise the next snapshot or user write ends it, and no later snapshot inherits from it.
+  A dead snapshot taken within its run's longest life (recorded in it: a duty's `PERSONA_TIMEOUT` plus five minutes, a
+  Codex chat turn's hour) is checked, which restores its tamper (with the turn's card, a `STATE.md` flag saying a run
+  died, and a notification) and removes it; a change the user made after the run died may be among what it restores,
+  which the flag says. One older than that, or written before owners were recorded (`aos upgrade` meets those), cannot
+  tell the run's writes from the user's own made since (`/feedback`, a skill install, a hand edit), so nothing is
+  restored: it is moved aside to the quarantine folder below with a notice listing what differs, and simply removed when
+  nothing does. A run whose process start cannot be read takes none and does not start (its live snapshot would look
+  dead). Inheritance never copies beneath a path already recorded, nor through a link in the snapshot folder. Each
+  stored copy and its recorded entry come from one read of the file, and that read is the one compared with the earlier
+  snapshots, so a write racing the snapshot can neither make them disagree nor slip in as its baseline. A live snapshot
+  whose stored copies or ledger copy are missing, unreadable or not what its manifest records (which only damage in the
+  config home causes) is moved aside to `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths
+  are taken from disk, instead of stopping every later run.
 - **What an Always rule may keep.** Always keeps one exact rule in the agent's `allow.json`, outside the vault: the exact
   Bash command the card showed (no wildcard, shell operator, interpreter, task runner or path word in it), one exact file
   path for a file tool (no glob), or an MCP tool's exact name. A file rule is refused for the session-feed files
@@ -376,15 +381,25 @@ this on purpose.
   0600, never read or written through a link; `aos agent stop` denies the stopped turn's open cards through that same
   once-only answer, and again once the turn's host has exited or the wait for it after SIGKILL has ended, so a card it
   posted until then is denied too; the reaper denies a dead worker's orphaned host's cards the same way after its wait,
-  whatever the turn served; an answered or expired card's two files are removed a week after the card was posted) and
-  the allow list (`allow.json`, mode 0600, written under a lock file that is 0600 too). `aos uninstall` removes the whole
-  folder with the config. No Claude Code turn can write there, and a Codex turn's sandbox does not reach it, so an agent
-  can neither answer its own card, nor widen its own scope, nor release another turn's lock; a Codex escalation that
-  Codex's own review approves runs outside the sandbox, and is the exception (see *The Codex gap*). `decide` reads only
-  the request file, never a thread row, and the user's answer names what the card showed: an Always answer the rule
-  (`--rule`), every Allow from the tab the SHA-256 of the body it rendered (`--expect`; an approval card's request keeps
-  its body for this). Either is refused, with the card left open, unless it is what the request holds. A plain `allow`
-  from a terminal still answers an approval card once.
+  whatever the turn served; once a turn's host has exited, however the turn ended, the worker denies that run's open
+  approval cards the same way, since the call that asked can no longer take an answer, each with a decision row saying
+  the turn ended (or that the user stopped it), while an instructions or routine card stays open for the user; an
+  answered or expired card's two files are removed a week after the card was posted) and the allow list (`allow.json`,
+  mode 0600, written under a lock file that is 0600 too). The runtime reads `state.json`, `agent.json` and a chat's
+  `thread.jsonl` only as a regular file with one name (not a symlink, a hard link, a FIFO or a device, checked before
+  and after it opens the file, and opened again when an atomic rename replaced it in between) under a size cap (4 MB for
+  `state.json`, 256 KB for `agent.json`, 32 MB for a whole thread); any other reads as absent, with a line on stderr,
+  and a `state.json` refused so is never written over: a send or turn that meets one fails, naming it, and leaves it as
+  it was. A message to an agent is at most 256 KB (each queued input keeps its text in `state.json`), and a send whose
+  queue `state.json` could not hold is refused before its row goes in. The run log is read from its end, a block at a
+  time, back to the week the Agents tab counts. `aos uninstall` removes the whole folder with the config. No Claude Code
+  turn can write there, and a Codex turn's sandbox does not reach it, so an agent can neither answer its own card, nor
+  widen its own scope, nor release another turn's lock; a Codex escalation that Codex's own review approves runs outside
+  the sandbox, and is the exception (see *The Codex gap*). `decide` reads only the request file, never a thread row, and
+  the user's answer names what the card showed: an Always answer the rule (`--rule`), every Allow from the tab the
+  SHA-256 of the body it rendered (`--expect`; an approval card's request keeps its body for this). Either is refused,
+  with the card left open, unless it is what the request holds. A plain `allow` from a terminal still answers an
+  approval card once.
 - **Headless vault writers.** Beside `wrap_session`, these are the only vault writes an agent turn makes without the user:
   the `approve` tool's card row (and its decision row when the card expires) in its own agent's thread (a group turn's
   in its group's thread); an `agent_instructions` or `routine_propose` card row in the caller's own thread (likewise;

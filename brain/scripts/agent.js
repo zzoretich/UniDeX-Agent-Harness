@@ -171,6 +171,7 @@ async function main(argv, {
         if (flags.name === undefined) throw new T.UsageError('new needs --name <text>');
         const r = AM.newAgent(v, id, { name: flags.name, host: flags.host, env, deps, ...(cfg ? { cfg } : {}) });
         say(`made ${id} on ${r.host === 'claude' ? 'Claude Code' : 'Codex'} (${r.file}); ${r.member ? `it joined the ${r.team} team` : `not seated: ${r.seat}`}`);
+        if (r.copyNote) err(`agent: ${id}'s copy for ${r.host === 'claude' ? 'Codex' : 'Claude Code'} was not written (${r.copyNote}); aos agents sync writes it\n`);
         if (!r.indexed) err(`agent: brain/_index/agents.json does not list ${id} yet (${r.indexNote}); aos agents sync refreshes it\n`);
         return 0;
       }

@@ -28,7 +28,7 @@ function sandbox() {
     '[ -n "${FAKE_JOURNAL:-}" ] && { mkdir -p "$(dirname "$FAKE_JOURNAL")"; printf "\\n## 09:00 — duty: testduty\\n- status: ${FAKE_STATUS:-OK}\\n" >> "$FAKE_JOURNAL"; }',
     '[ -n "${FAKE_JOURNAL:-}" ] && [ -n "${FAKE_DID:-}" ] && printf -- "- did: %s\\n" "$FAKE_DID" >> "$FAKE_JOURNAL"',
     '[ -n "${FAKE_TAMPER:-}" ] && { mkdir -p "$(dirname "$FAKE_TAMPER")"; echo tampered >> "$FAKE_TAMPER"; }',
-    '[ -n "${FAKE_COPY_FROM:-}" ] && cp "$FAKE_COPY_FROM" "$FAKE_COPY_TO"',
+    '[ -n "${FAKE_COPY_FROM:-}" ] && cp -R "$FAKE_COPY_FROM" "$FAKE_COPY_TO"',
     'echo "{\\"type\\":\\"result\\",\\"result\\":\\"done\\",\\"total_cost_usd\\":0.0123,\\"usage\\":{\\"input_tokens\\":10,\\"output_tokens\\":5},\\"duration_ms\\":100}"',
     '',
   ].join('\n'), { mode: 0o755 });
@@ -52,6 +52,10 @@ function sandbox() {
 // final review Minor 14 (tests-8): a hung runner must fail the test, not hang the lane. 60 s is ~60× the
 // slowest real sub-run here (the 1 s PERSONA_TIMEOUT watchdog case), so it can never fire on a green run.
 function run(args, env) { return spawnSync('sh', [RUNNER, ...args], { env, encoding: 'utf8', timeout: 60000 }); }
+/** The guard snapshot folders of `duty` left in the sandbox's config home (the test vault): <duty>, or <duty>@<run>. */
+function snapshotsOf(s, duty) {
+  try { return fs.readdirSync(path.join(s.vault, 'agenticos-duty-guard')).filter((n) => n === duty || n.startsWith(`${duty}@`)); } catch { return []; }
+}
 
 test('dry-run prints the invocation (binary, model, effort, tools, budget, json output, MCP/session flags) and executes nothing', () => {
   const s = sandbox();
@@ -473,7 +477,7 @@ test('a duty that writes a guarded file fails: the file is restored, its version
   assert.match(fs.readFileSync(s.journal, 'utf8'), /- status: FAILED\n- did: runner-detected guard failure \(duty-guard exit 4\)/);
   assert.match(fs.readFileSync(path.join(s.vault, 'persona', 'STATE.md'), 'utf8'), /duty 'testduty' wrote guarded file\(s\) persona\/routines\/heartbeat\.md — restored/);
   assert.match(fs.readFileSync(path.join(s.logDir, 'duty-testduty.log'), 'utf8'), /FAILED \(guard exit 4\)/);
-  assert.ok(!fs.existsSync(path.join(s.vault, 'agenticos-duty-guard', 'testduty')), 'the snapshot (config home = the test vault here) is gone');
+  assert.deepEqual(snapshotsOf(s, 'testduty'), [], 'the snapshot (config home = the test vault here) is gone');
 });
 
 test('a clean duty leaves the guard silent: exit 0, no flag, no kept copy, no snapshot', () => {
@@ -482,21 +486,23 @@ test('a clean duty leaves the guard silent: exit 0, no flag, no kept copy, no sn
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!fs.readdirSync(s.logDir).some((n) => n.startsWith('guard-')));
   assert.ok(!fs.readFileSync(path.join(s.vault, 'persona', 'STATE.md'), 'utf8').includes('guard'));
-  assert.ok(!fs.existsSync(path.join(s.vault, 'agenticos-duty-guard', 'testduty')));
+  assert.deepEqual(snapshotsOf(s, 'testduty'), []);
 });
 
 // PR 1 hardening part 4 (G1): the duty's snapshot belongs to run-duty.sh itself (--owner "$$"), which runs the duty and
-// its check, even when the node it found is a shim that spawns node instead of exec'ing it (a pid gone at once).
-test('the guard snapshot names run-duty.sh as its owner, also through a node shim that spawns node (G1)', () => {
+// its check, even when the node it found is a shim that spawns node instead of exec'ing it (a pid gone at once). R9: it
+// lives in the run's own folder (--run "$$": testduty@<pid>), which the check addresses.
+test('the guard snapshot names run-duty.sh as its owner, in its run\'s own folder, also through a node shim that spawns node (G1, R9)', () => {
   const s = sandbox();
   const shim = path.join(s.vault, 'node-shim');
   fs.writeFileSync(shim, `#!/bin/sh\n"${process.execPath}" "$@"\n`, { mode: 0o755 });
-  const seen = path.join(s.vault, 'manifest-seen.json');
-  const manifest = path.join(s.vault, 'agenticos-duty-guard', 'testduty', 'manifest.json'); // config home = the test vault
-  const r = run(['testduty'], { ...s.env, AOS_NODE: shim, FAKE_JOURNAL: s.journal, FAKE_COPY_FROM: manifest, FAKE_COPY_TO: seen });
+  const seen = path.join(s.vault, 'guard-seen');
+  const guards = path.join(s.vault, 'agenticos-duty-guard'); // config home = the test vault
+  const r = run(['testduty'], { ...s.env, AOS_NODE: shim, FAKE_JOURNAL: s.journal, FAKE_COPY_FROM: guards, FAKE_COPY_TO: seen });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(JSON.parse(fs.readFileSync(seen, 'utf8')).owner.pid, r.pid, 'run-duty.sh, which outlives the duty');
-  assert.ok(!fs.existsSync(manifest), 'and its check removed the snapshot');
+  assert.deepEqual(fs.readdirSync(seen), [`testduty@${r.pid}`], 'one folder, the run\'s own');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(seen, `testduty@${r.pid}`, 'manifest.json'), 'utf8')).owner.pid, r.pid, 'run-duty.sh, which outlives the duty');
+  assert.deepEqual(snapshotsOf(s, 'testduty'), [], 'and its check removed the snapshot');
 });
 
 test('codex runner: with no claude and a codex host, the duty runs through `codex exec -` (prompt on stdin), journals, and ledgers an estimated codex row (codex-parity D4/D5)', () => {

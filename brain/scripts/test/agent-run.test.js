@@ -1238,6 +1238,223 @@ test('a card the host posts after stop denied the open ones, before its SIGTERM 
   assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.choice, d.by, d.run]), [[card, 'deny', 'stopped', lock.run]]);
 });
 
+/** A host spawn (deps.spawn) whose host runs as it would, but whose exit its worker hears only once release() is called;
+ *  `exited` resolves once the host has really exited. A test acts between a host's end and its worker's look at it. */
+function heldExit() {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let exited;
+  const gone = new Promise((r) => { exited = r; });
+  const spawn = (bin, argv, opts) => {
+    const child = nodeSpawn(bin, argv, opts);
+    const seen = new (require('events').EventEmitter)();
+    Object.assign(seen, { pid: child.pid, stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, kill: (s) => child.kill(s) });
+    child.on('error', (e) => seen.emit('error', e));
+    child.on('exit', (...a) => { exited(); gate.then(() => seen.emit('exit', ...a)); });
+    child.on('close', (...a) => gate.then(() => seen.emit('close', ...a)));
+    return seen;
+  };
+  return { spawn, release, exited: gone };
+}
+
+// R2: a turn whose host has exited, however it ended, leaves no approval card open: the call that asked is gone, so no
+// answer can reach it. It is denied with a decision row saying the turn ended. An instructions card stays the user's.
+test('a turn that ends on its own closes its open approval cards, `ended`; its instructions card stays answerable (R2)', async () => {
+  const w = world();
+  const held = heldExit();
+  const h = harness(w, { spawn: held.spawn });
+  h.send('assistant', 'draft your instructions');
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child ? l : null; }, 'the host');
+  await held.exited; // the host is done; its worker has not heard yet
+  // what its calls left open: an approval card (the approve tool's) and an instructions card (agent_instructions')
+  // (a handoff's turn: its card's short life ends the wait should it never be closed)
+  const asked = AA.requestApproval({ vault: w.vault, id: 'assistant', run: lock.run, toolName: 'Bash', input: { command: 'npm test' }, from: 'agent:persona', env: w.env, cfg: w.cfg, pollMs: 5, cardTtlMs: 20000 });
+  const text = 'You are assistant. You keep the reading list.';
+  const drafted = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: { ...w.env, AOS_AGENT_RUN: lock.run }, cfg: w.cfg, dirs: w.dirs });
+  const approval = (await waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the approval card')).card;
+  held.release();
+  await h.settle();
+  assert.deepEqual(answerOf(w, approval), ['deny', 'ended']);
+  const rows = w.rows();
+  const decisions = rows.filter((x) => x.kind === 'decision');
+  assert.deepEqual(decisions.map((x) => [x.card, x.choice, x.by, x.run, x.type]), [[approval, 'deny', 'ended', lock.run, undefined]], 'the approval card alone');
+  assert.match(decisions[0].note, /turn ended/);
+  const end = rows.find((x) => x.kind === 'run' && x.phase === 'end');
+  assert.equal(end.status, 'ok');
+  assert.ok(rows.indexOf(decisions[0]) < rows.indexOf(end), 'closed before the run\'s end row');
+  const out = await asked;
+  assert.deepEqual([out.behavior, /turn ended/.test(out.message)], ['deny', true]);
+  assert.equal(answerOf(w, drafted.card), null, 'the instructions card is still open');
+  assert.equal(AA.decide(w.vault, 'assistant', drafted.card, 'allow', { env: w.env, cfg: w.cfg, dirs: w.dirs, expect: sha(text) }).choice, 'allow');
+  assert.match(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'), /You keep the reading list/);
+});
+
+// R3: a stop counts only when its signal reached the host while the host ran. One that lands after the host finished
+// (it marks the lock, then finds no host to signal) leaves the turn's own outcome: ok, and its handoff gets the reply.
+test('a stop whose signal reaches the running host stops the turn; one that lands after the host finished leaves its outcome (R3)', async () => {
+  const pick = (w) => [w.rows().find((r) => r.kind === 'run' && r.phase === 'end'), w.rows().filter((r) => r.kind === 'answer').map((r) => [r.ref, r.status, r.text])];
+  const ask = (h, text, ref) => h.send('assistant', text, { kind: 'asked', from: 'agent:persona', ref, chain: 'persona', hops: 1 });
+  // the host still runs: stop signals it, and the turn is the user's stop
+  const a = world();
+  const pidfile = path.join(a.root, 'fake.pid');
+  Object.assign(a.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+  const ha = harness(a);
+  ask(ha, 'a long job', 'h_run');
+  await waitFor(() => fs.existsSync(pidfile) && (AT.lockInfo(a.ctl()) || {}).child, 'the hanging host');
+  assert.equal((await AR.stopAgent(a.vault, 'assistant', { env: a.env, deps: ha.deps })).stopped, true);
+  await ha.settle();
+  let [end, answers] = pick(a);
+  assert.deepEqual([end.status, end.error], ['killed', 'stopped (SIGTERM)']);
+  assert.deepEqual(answers, [['h_run', 'stopped', 'The user stopped this agent before it answered.']]);
+  // the host finished first: stop marks the lock, finds no host to signal, and the turn stays as it ended
+  const b = world();
+  const held = heldExit();
+  const hb = harness(b, { spawn: held.spawn });
+  ask(hb, 'a quick one', 'h_done');
+  await waitFor(() => (AT.lockInfo(b.ctl()) || {}).child, 'the host');
+  await held.exited;
+  const r = await AR.stopAgent(b.vault, 'assistant', { env: b.env, graceMs: 100, pollMs: 10, deps: hb.deps });
+  assert.equal(r.stopped, false, 'the worker still held the turn while stop looked');
+  held.release();
+  await hb.settle();
+  [end, answers] = pick(b);
+  assert.deepEqual([end.status, end.error], ['ok', null]);
+  assert.deepEqual(answers, [['h_done', 'ok', 'hello']]);
+});
+
+// R4: a message sent while a worker the user's stop signalled winds down its turn is not stranded: the stopping worker
+// exits, and one successor starts for it through the spawn marker. A signal no stop sent (fix round 1, I2: a shutdown, a
+// hang-up) starts nothing, and what is queued waits for the next send.
+test('a message sent while stop\'s signal winds the worker down still runs: one successor; after a signal no stop sent, none (R4, I2)', async () => {
+  for (const by of ['stop', 'a shutdown']) {
+    const w = world();
+    const pidfile = path.join(w.root, 'fake.pid');
+    Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+    const ctl = { stopping: false, child: null, signal: null };
+    const successors = [];
+    const h = harness(w, {
+      ctl,
+      // a successor is a process of its own: its own ctl, and a host that answers (no FAKE_MODE)
+      workerSpawn: (bin, args, opts) => {
+        const env = { ...opts.env };
+        delete env.FAKE_MODE;
+        successors.push(new Promise((resolve) => setImmediate(() => resolve(AR.runWorker(w.vault, args[args.indexOf('--worker') + 1], { env, deps: { ...h.deps, ctl: { stopping: false, child: null } } })))));
+        return { unref() {}, on() {} };
+      },
+    });
+    h.send('assistant', 'a long job');
+    await waitFor(() => fs.existsSync(pidfile) && ctl.child, 'the hanging host');
+    if (by === 'stop') {
+      // what stop's critical section does (it drops the queue and marks the lock stopping) before it signals the worker
+      AT.updateState(w.ctl(), (st) => {
+        st.queue = [];
+        const lock = path.join(w.ctl(), 'running.json');
+        fs.writeFileSync(lock, JSON.stringify({ ...JSON.parse(fs.readFileSync(lock, 'utf8')), stopping: true }));
+      });
+    }
+    Object.assign(ctl, { stopping: true, signal: 'SIGTERM' }); // the worker is signalled (agent.js's handler) ...
+    const late = h.send('assistant', 'one more thing'); // ... and a message lands before it has ended its turn
+    assert.deepEqual([late.started, late.queued, h.spawns.length], [false, true, 1], `${by}: the lock is still held: queued, no worker started`);
+    AR.stopHost(ctl); // the handler's stop of the host
+    await h.settle();
+    await Promise.all(successors);
+    const runs = (phase) => w.rows().filter((r) => r.kind === 'run' && r.phase === phase);
+    if (by === 'stop') {
+      assert.equal(successors.length, 1, 'one successor');
+      assert.deepEqual(runs('end').map((r) => [r.status, r.error]), [['killed', 'stopped (SIGTERM)'], ['ok', null]]);
+      assert.equal(runs('start')[1].input, late.row.id, 'the late message ran');
+      assert.deepEqual(w.state().queue, []);
+    } else {
+      assert.equal(successors.length, 0, 'a signal no stop sent starts no worker');
+      assert.deepEqual(runs('end').map((r) => [r.status, r.error]), [['killed', 'ended by SIGTERM']]);
+      assert.deepEqual(w.state().queue.map((q) => q.row), [late.row.id], 'the message waits for the next send');
+    }
+    assert.equal(w.state().spawning, undefined, `${by}: no spawn marker left`);
+  }
+});
+
+// Fix round 1 (I1): every queued input carries its text in state.json, so one message is capped at 256 KB, and a send
+// that meets a state.json the runtime refuses fails, naming the file, which is left as it was (its queue and sessions).
+test('a message over 256 KB is refused, in a chat and a group; a send that meets a refused state.json fails and leaves it as it was (I1)', async () => {
+  const w = world({ agents: { assistant: 'claude', researcher: 'claude' } });
+  personaOn(w);
+  const h = harness(w);
+  const big = 'x'.repeat(256 * 1024 + 1024);
+  const r = await cli(w, ['send', 'assistant', '--', big]);
+  assert.deepEqual([r.code, /a message over 256 KB is refused/.test(r.err)], [1, true], r.err);
+  assert.throws(() => h.send('assistant', big), /a message over 256 KB is refused \(this one is 257 KB\)/);
+  assert.equal(fs.existsSync(w.dir()), false, 'no row was written');
+  assert.equal(h.spawns.length, 0, 'no worker started');
+  const groups = require('../lib/agent-groups.js');
+  fs.writeFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }, { id: 'researcher' }] }));
+  groups.newGroup(w.vault, 'crew', { name: 'The crew', members: ['researcher'], env: w.env, cfg: w.cfg, dirs: w.dirs });
+  const g = await cli(w, ['send', '--group', 'crew', '--', `@researcher ${big}`]);
+  assert.deepEqual([g.code, /a message over 256 KB is refused/.test(g.err)], [1, true], g.err);
+  assert.equal(AT.readRows(AT.threadDir(w.vault, 'crew', { group: true })).rows.filter((x) => x.kind === 'user').length, 0, 'no group row');
+  // a state.json over the runtime's cap (a hand edit, an older writer): the send fails and the file is untouched
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  const state = JSON.stringify({ schema: 1, sessions: { direct: { host: 'claude', id: 'kept-session' } }, queue: [{ row: 'r_q', text: 'y'.repeat(AT.STATE_MAX) }], held: null });
+  fs.writeFileSync(path.join(w.ctl(), 'state.json'), state);
+  const s = await cli(w, ['send', 'assistant', '--', 'are you there?']);
+  assert.equal(s.code, 1);
+  assert.ok(s.err.includes(path.join(w.ctl(), 'state.json')) && /so the runtime does not write over it/.test(s.err), s.err);
+  assert.equal(fs.readFileSync(path.join(w.ctl(), 'state.json'), 'utf8'), state, 'byte for byte as it was');
+  // a queue state.json could not hold: refused before any row goes in
+  fs.writeFileSync(path.join(w.ctl(), 'state.json'), JSON.stringify({ schema: 1, sessions: {}, queue: Array.from({ length: 16 }, (_, i) => ({ row: `r_${i}`, text: 'z'.repeat(250 * 1024) })), held: null }));
+  assert.throws(() => h.send('assistant', 'z'.repeat(250 * 1024)), /assistant's queue is full/);
+  assert.equal(fs.existsSync(w.dir()), false, 'still no row');
+});
+
+// Fix round 1 (I3): set rewrites agent.json through the checked reader, so a link there never hands it another file's keys
+// and is replaced, its target untouched.
+test('set reads agent.json through the checked reader: a symlinked one reads as absent, its target untouched (I3)', async () => {
+  const w = world();
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  const target = path.join(w.root, 'elsewhere.json');
+  fs.writeFileSync(target, JSON.stringify({ secret: 'not yours', workdirs: ['brain'] }));
+  fs.symlinkSync(target, path.join(w.ctl(), 'agent.json'));
+  const said = [];
+  const real = process.stderr.write;
+  process.stderr.write = (t) => { said.push(String(t)); return true; }; // the checked reader's one line goes to stderr
+  let r;
+  try { r = await cli(w, ['set', 'assistant', '--workdirs', 'notes']); } finally { process.stderr.write = real; }
+  assert.equal(r.code, 0, r.err);
+  assert.match(said.join(''), /agent\.json is a symlink, so it reads as absent/);
+  assert.equal(fs.lstatSync(path.join(w.ctl(), 'agent.json')).isFile(), true, 'a plain file now');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.ctl(), 'agent.json'), 'utf8')), { schema: 1, workdirs: ['notes'] }, 'none of the target\'s keys');
+  assert.equal(fs.readFileSync(target, 'utf8'), JSON.stringify({ secret: 'not yours', workdirs: ['brain'] }), 'the target untouched');
+});
+
+// Fix round 1 (M6): a routine turn that ends ok with an approval card its host left open has failed: its routine row
+// names the call, as for a card that expired or was passed over.
+test('a routine turn that ends with an approval card its host left open fails, its row naming the call (M6)', async () => {
+  const w = world();
+  const held = heldExit();
+  const h = harness(w, { spawn: held.spawn });
+  h.send('assistant', 'the morning digest', { from: 'routine:digest', ref: 'rt_m6' });
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child ? l : null; }, 'the host');
+  await held.exited;
+  const asked = AA.requestApproval({ vault: w.vault, id: 'assistant', run: lock.run, toolName: 'Bash', input: { command: 'npm test' }, from: 'routine:digest', env: w.env, cfg: w.cfg, pollMs: 5, cardTtlMs: 20000 });
+  await waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the approval card');
+  held.release();
+  await h.settle();
+  await asked;
+  const row = w.rows().find((r) => r.kind === 'routine' && r.ref === 'rt_m6');
+  assert.equal(row.status, 'failed');
+  assert.match(row.text, /^Bash was denied: its approval card was still open when the turn ended\. hello$/);
+});
+
+// Fix round 1 (M9): new says when the other host's copy could not be written (it is left for aos agents sync).
+test('new says when the other host\'s copy was not written (M9)', { skip: process.getuid && process.getuid() === 0 }, async () => {
+  const w = world({ agents: {} });
+  fs.chmodSync(path.join(w.codexDir, 'agents'), 0o555);
+  let r;
+  try { r = await cli(w, ['new', 'penny', '--name', 'Penny', '--host', 'claude']); } finally { fs.chmodSync(path.join(w.codexDir, 'agents'), 0o755); }
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /penny's copy for Codex was not written \(.+\); aos agents sync writes it/);
+  assert.equal(fs.existsSync(path.join(w.codexDir, 'agents', 'penny.toml')), false);
+});
+
 test('a turn ended by a signal the user did not send is `killed`, and its handoff hears the turn ended (A5)', async () => {
   const ended = 'The agent\'s turn ended before it answered.';
   const pick = (rows) => rows.filter((x) => x.kind === 'answer').map((x) => [x.ref, x.status, x.text]);
@@ -1475,6 +1692,48 @@ test('list --json carries each agent\'s last 7 days from its runs.jsonl: the end
   assert.deepEqual(AR.weekSpend(w.ctl('assistant'), Date.now() + 2 * 24 * 3600 * 1000), { usd: 0.25, runs: 1 }, 'the window moves with the clock');
 });
 
+// R5: runs.jsonl only grows, and list --json reads every agent's on each refresh: weekSpend reads it backwards from its
+// end and stops at the block that reaches past the window (rows go in in time order), with the sums a whole read gives.
+test('weekSpend reads runs.jsonl from its end and stops at the first block older than 7 days; its sums are a whole read\'s (R5)', () => {
+  const ctl = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-week-'));
+  const file = path.join(ctl, 'runs.jsonl');
+  const day = 24 * 3600 * 1000;
+  const now = Date.parse('2026-12-01T12:00:00.000Z');
+  const old = now - 400 * day;
+  const row = (at, o = {}) => JSON.stringify({ schema: 1, ts: new Date(at).toISOString(), run: 'run_x', agent: 'assistant', host: 'claude', model: null, session: null, usd: 0.01, status: 'ok', error: null, ms: 1, ...o });
+  const lines = [];
+  for (let n = 0; n < 30000; n++) lines.push(row(old + n * 1000)); // a long history, a second apart, more than a year ago
+  for (let n = 6; n >= 2; n--) lines.push(row(now - n * day, { usd: 0.5 })); // this week's five
+  lines.push(JSON.stringify({ schema: 1, ts: new Date(now - day).toISOString(), kind: 'worker-error', agent: 'assistant', run: null, error: 'boom' }));
+  fs.writeFileSync(file, `${lines.join('\n')}\n{"schema":1,"ts":"torn`);
+  const size = fs.statSync(file).size;
+  let bytes = 0;
+  const read = (fd, buf, off, len, pos) => { const n = fs.readSync(fd, buf, off, len, pos); bytes += n; return n; };
+  assert.deepEqual(AR.weekSpend(ctl, now, { read }), { usd: 2.5, runs: 5 });
+  assert.ok(bytes > 0 && bytes <= 2 * 64 * 1024, `read ${bytes} bytes of ${size}: the last block or two`);
+  // what the whole file gives, for windows that end this week, later, inside the history (many blocks, rows across their
+  // edges) and past all of it (a read to the start, its first line included)
+  const whole = (at) => {
+    let usd = 0;
+    let runs = 0;
+    for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
+      let r = null;
+      try { r = JSON.parse(l); } catch { continue; }
+      if (!r || typeof r !== 'object' || r.kind !== undefined || typeof r.status !== 'string') continue;
+      const t = Date.parse(r.ts);
+      if (!Number.isFinite(t) || t < at - 7 * day || t > at + 60 * 1000) continue;
+      runs++;
+      if (typeof r.usd === 'number') usd += r.usd;
+    }
+    return { usd: Math.round(usd * 1e6) / 1e6, runs };
+  };
+  for (const at of [now, now + 3 * day, old + 15000 * 1000 + 7 * day, now - 395 * day]) {
+    bytes = 0;
+    assert.deepEqual(AR.weekSpend(ctl, at, { read }), whole(at), new Date(at).toISOString());
+    if (at === old + 15000 * 1000 + 7 * day) assert.ok(bytes < size * 0.6, `stopped about halfway (${bytes} of ${size})`);
+  }
+});
+
 test('new writes the agent file on the picked host, seats it in the Chief of Staff\'s team, refuses headless and a taken id', async () => {
   const w = world({ agents: { assistant: 'claude' } });
   chiefTeam(w);
@@ -1487,19 +1746,19 @@ test('new writes the agent file on the picked host, seats it in the Chief of Sta
   assert.match(cx.instructions, /You are Penny/);
   assert.match(cx.instructions, /agent_instructions/, 'the stub asks for its job, then drafts its instructions as a card');
   assert.equal(A.readMarker(toml, 'toml'), null, 'its own file, never an aos agents sync mirror');
-  assert.equal(fs.existsSync(path.join(w.claudeDir, 'agents', 'penny.md')), false, 'one host: the one picked');
+  assert.ok(A.readMarker(fs.readFileSync(path.join(w.claudeDir, 'agents', 'penny.md'), 'utf8'), 'md'), 'the other host has an aos agents sync mirror of it (R13)');
   const seat = T.readTeam(T.teamsRoot(w.vault), 'office').members.find((m) => m.agent === 'penny');
   assert.deepEqual([seat.id, seat.provider, seat.role], ['penny', 'codex', 'Member']);
   assert.equal(seat.name, 'Penny', 'the seat goes by --name, not its id (final review F7)');
   assert.match(r.out, /penny/);
   assert.match(r.out, /office/);
   // final review F7: agents.json lists the agent at once (it had no cache yet: the whole list), so `group new`,
-  // `routines new` and the tab see it; its copy for the other host waits for the next sync, and its row says so
+  // `routines new` and the tab see it; its copy for the other host is written with it (R13), and its row says so
   const index = path.join(w.vault, 'brain', '_index', 'agents.json');
   const cache = () => JSON.parse(fs.readFileSync(index, 'utf8'));
   const row = cache().agents.find((a) => a.id === 'penny');
   assert.ok(row, 'penny is in agents.json');
-  assert.deepEqual([row.origin.host, row.origin.scope, row.status, row.on.claude], ['codex', 'user', 'pending', null]);
+  assert.deepEqual([row.origin.host, row.origin.scope, row.status, row.on.claude && row.on.claude.via], ['codex', 'user', 'universal', 'mirror']);
   assert.ok(cache().agents.some((a) => a.id === 'assistant'), 'the rest of the list too');
   const g = await cli(w, ['group', 'new', 'crew', '--name', 'The crew', '--members', 'penny']);
   assert.equal(g.code, 0, g.err);
@@ -1559,6 +1818,38 @@ test('new writes the agent file on the picked host, seats it in the Chief of Sta
   x = await cli(off, ['new', 'helper', '--name', 'Helper', '--host', 'codex']);
   assert.deepEqual([x.code, /not an enabled host/.test(x.err)], [1, true]);
   assert.equal(fs.existsSync(path.join(off.codexDir, 'agents', 'helper.toml')), false);
+});
+
+// R13: `new` runs the step `aos agents sync` would for the new agent, inside the same guarded write: with the other host
+// on, that host's copy (an aos agents sync mirror) is written at once and agents.json lists the agent synced, never
+// `pending`; with the other host off, nothing more is written.
+test('new writes the other host\'s copy with the agent when that host is on, so agents.json reads it synced; with it off, nothing more (R13)', async () => {
+  const AG = require('../lib/agents.js');
+  const listed = (w) => JSON.parse(fs.readFileSync(path.join(w.vault, 'brain', '_index', 'agents.json'), 'utf8')).agents.find((a) => a.id === 'penny');
+  const fileOf = (w, h) => path.join(h === 'claude' ? w.claudeDir : w.codexDir, 'agents', `penny.${h === 'claude' ? 'md' : 'toml'}`);
+  const kind = (h) => (h === 'claude' ? 'md' : 'toml');
+  for (const [host, other] of [['claude', 'codex'], ['codex', 'claude']]) {
+    const w = world({ agents: {} });
+    chiefTeam(w);
+    const r = await cli(w, ['new', 'penny', '--name', 'Penny', '--host', host]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(A.readMarker(fs.readFileSync(fileOf(w, host), 'utf8'), kind(host)), null, `${host}: its own file`);
+    const copy = fs.readFileSync(fileOf(w, other), 'utf8');
+    const marker = A.readMarker(copy, kind(other));
+    assert.deepEqual([!!marker, marker && marker.meta.from], [true, host], `${host} → ${other}: an aos agents sync mirror`);
+    const sync = AG.sync({ vault: w.vault, userCfg: w.cfg, env: w.env, dryRun: true });
+    assert.equal(sync.actions.find((a) => a.id === 'penny' && a.type === 'mirror').content, copy, `${host}: what aos agents sync writes`);
+    const row = listed(w);
+    assert.deepEqual([row.status, row.origin.host, row.on[host] && row.on[host].via, row.on[other] && row.on[other].via], ['universal', host, 'native', 'mirror'], `${host}: synced at once`);
+    assert.equal((await AR.resolveAgent(w.vault, 'penny', { cfg: w.cfg, env: w.env, dirs: w.dirs })).host, host, `${host}: it runs on its own host`);
+  }
+  // the other host off: the picked host's file alone
+  const off = world({ agents: {}, hosts: { codex: { enabled: false } } });
+  const r = await cli(off, ['new', 'penny', '--name', 'Penny', '--host', 'claude']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(fs.existsSync(fileOf(off, 'claude')));
+  assert.deepEqual(fs.readdirSync(path.join(off.codexDir, 'agents')), [], 'nothing in the other host\'s folder');
+  assert.equal(listed(off).on.codex, null);
 });
 
 test('the runtime\'s folder names are reserved ids, and no agent keeps a rule in a team\'s or a group\'s folder, one with that name included (B6)', async () => {

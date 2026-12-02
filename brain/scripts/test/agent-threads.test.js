@@ -187,3 +187,109 @@ test('readRows last: a torn last line does not use up one of the rows asked for'
   assert.equal(one.torn, 1);
   assert.deepEqual(T.readRows(d, { last: 3 }).rows.map((r) => r.n), [2, 3, 4]);
 });
+
+// R6: what a turn can reach (its own thread, and state.json or agent.json should a link or a hand edit put one there) is
+// read only as a regular file with one name and a size under its cap; anything else reads as absent, and one line says
+// so on stderr, never stdout (a hook's stdout is read).
+function quiet(fn) {
+  const real = { out: process.stdout.write, err: process.stderr.write };
+  const said = { out: [], err: [] };
+  process.stdout.write = (s) => { said.out.push(String(s)); return true; };
+  process.stderr.write = (s) => { said.err.push(String(s)); return true; };
+  try { fn(); } finally { process.stdout.write = real.out; process.stderr.write = real.err; }
+  return { out: said.out.join(''), err: said.err.join('') };
+}
+
+test('a symlink, a hard link and an oversized file each read as absent: the thread, state.json and agent.json, one stderr line each (R6)', () => {
+  const root = tmp();
+  const rows = [1, 2].map((n) => JSON.stringify({ schema: 1, id: `r_${n}`, kind: 'text', n })).join('\n') + '\n';
+  const state = JSON.stringify({ schema: 1, sessions: { direct: { host: 'claude', id: 's' } }, queue: [{ row: 'r' }], held: null });
+  const agent = JSON.stringify({ workdirs: ['notes'] });
+  // each file as it reads when it is a plain one, so a refusal is told from a parse that fails anyway
+  const plain = path.join(root, 'plain');
+  fs.mkdirSync(plain);
+  fs.writeFileSync(path.join(plain, 'thread.jsonl'), rows);
+  fs.writeFileSync(path.join(plain, 'state.json'), state);
+  fs.writeFileSync(path.join(plain, 'agent.json'), agent);
+  assert.equal(T.readRows(plain).rows.length, 2);
+  assert.equal(T.readState(plain).queue.length, 1);
+  assert.deepEqual(T.readAgentConfig(plain).workdirs, ['notes']);
+  for (const kind of ['symlink', 'hard-link', 'oversized']) {
+    const d = path.join(root, kind);
+    fs.mkdirSync(d);
+    const put = (name, text, cap) => {
+      const file = path.join(d, name);
+      if (kind === 'symlink') { fs.writeFileSync(path.join(root, `${kind}.${name}`), text); fs.symlinkSync(path.join(root, `${kind}.${name}`), file); }
+      else if (kind === 'hard-link') { fs.writeFileSync(file, text); fs.linkSync(file, path.join(root, `${kind}.${name}`)); }
+      else if (name === 'thread.jsonl') { fs.writeFileSync(file, rows); fs.truncateSync(file, cap + 1); } // sparse past the cap
+      else fs.writeFileSync(file, text + ' '.repeat(cap)); // still JSON, past the cap
+    };
+    put('thread.jsonl', rows, T.THREAD_MAX);
+    put('state.json', state, T.STATE_MAX);
+    put('agent.json', agent, T.AGENT_JSON_MAX);
+    const said = quiet(() => {
+      assert.deepEqual(T.readRows(d), { rows: [], torn: 0 }, `${kind}: the whole thread`);
+      if (kind !== 'oversized') assert.deepEqual(T.readRows(d, { last: 5 }), { rows: [], torn: 0 }, `${kind}: its tail`);
+      assert.deepEqual(T.readState(d), { schema: 1, sessions: {}, queue: [], held: null }, `${kind}: state.json`);
+      assert.deepEqual(T.readAgentConfig(d), { workdirs: [] }, `${kind}: agent.json`);
+    });
+    assert.equal(said.out, '', `${kind}: nothing on stdout`);
+    const lines = said.err.trim().split('\n');
+    assert.equal(lines.length, 3, `${kind}: one line per refused file: ${said.err}`);
+    for (const name of ['thread.jsonl', 'state.json', 'agent.json']) assert.ok(lines.some((l) => l.includes(path.join(d, name))), `${kind}: ${name} named`);
+  }
+});
+
+// Fix round 1 (I1): a state.json refused for its size or type is never written over (its queued inputs and saved
+// sessions would be lost): updateState refuses, naming the file, and leaves it as it was. Nor does it write a state past
+// the cap, which every later read would refuse.
+test('updateState never writes over a state.json it refused, nor writes one past STATE_MAX; the file is left as it was (I1)', () => {
+  const root = tmp();
+  // over the cap: byte for byte unchanged
+  const big = path.join(root, 'big');
+  fs.mkdirSync(big);
+  const text = JSON.stringify({ schema: 1, sessions: { direct: { host: 'claude', id: 's' } }, queue: [{ row: 'r_1', text: 'x'.repeat(T.STATE_MAX) }], held: null });
+  fs.writeFileSync(path.join(big, 'state.json'), text);
+  let ran = false;
+  quiet(() => assert.throws(() => T.updateState(big, () => { ran = true; }), (e) => e instanceof require('../lib/teams.js').Refusal && e.message.includes(path.join(big, 'state.json')) && /larger than/.test(e.message)));
+  assert.equal(ran, false, 'nothing was changed');
+  assert.equal(fs.readFileSync(path.join(big, 'state.json'), 'utf8'), text, 'byte for byte as it was');
+  // a symlink: neither the link nor its target is written
+  const linked = path.join(root, 'linked');
+  fs.mkdirSync(linked);
+  fs.writeFileSync(path.join(root, 'target.json'), '{"schema":1,"queue":[]}');
+  fs.symlinkSync(path.join(root, 'target.json'), path.join(linked, 'state.json'));
+  quiet(() => assert.throws(() => T.updateState(linked, () => {}), /is a symlink, so the runtime does not write over it/));
+  assert.ok(fs.lstatSync(path.join(linked, 'state.json')).isSymbolicLink());
+  assert.equal(fs.readFileSync(path.join(root, 'target.json'), 'utf8'), '{"schema":1,"queue":[]}');
+  // a change that would take it past the cap: refused, nothing written
+  const full = path.join(root, 'full');
+  T.updateState(full, (st) => { st.queue.push({ row: 'r_1', text: 'kept' }); });
+  const before = fs.readFileSync(path.join(full, 'state.json'), 'utf8');
+  assert.throws(() => T.updateState(full, (st) => { st.queue.push({ row: 'r_2', text: 'x'.repeat(T.STATE_MAX) }); }), /would pass \d+ bytes, so it was not written/);
+  assert.equal(fs.readFileSync(path.join(full, 'state.json'), 'utf8'), before);
+  // a corrupt one is still the default state, written over (as before)
+  fs.writeFileSync(path.join(full, 'state.json'), '{nope');
+  assert.deepEqual(T.updateState(full, (st) => { st.queue.push('a'); }).queue, ['a']);
+});
+
+// Fix round 1 (M4): a file replaced between the reader's lstat and its open (updateState's atomic rename, racing a
+// lock-free reader) is opened again, not read as absent; one replaced on every try is refused.
+test('a file replaced while it is opened is opened again; one replaced on every try is refused (M4)', () => {
+  const d = tmp();
+  const file = path.join(d, 'state.json');
+  fs.writeFileSync(file, '{"v":1}');
+  let n = 0;
+  const swap = (times) => () => {
+    if (n++ >= times) return;
+    const next = path.join(d, `next-${n}.json`);
+    fs.writeFileSync(next, `{"v":${n + 1}}`);
+    fs.renameSync(next, file); // a new inode in the old name's place, as fsx.writeAtomic does
+  };
+  const once = quiet(() => assert.equal(T.readChecked(file, 1024, { beforeOpen: swap(1) }), '{"v":2}', 'the new file, read'));
+  assert.equal(once.err, '', 'no refusal said');
+  n = 0;
+  const always = quiet(() => assert.equal(T.readChecked(file, 1024, { beforeOpen: swap(99) }), null));
+  assert.match(always.err, /was replaced while it was opened, so it reads as absent/);
+  assert.equal(n, 3, 'the first try and two more');
+});

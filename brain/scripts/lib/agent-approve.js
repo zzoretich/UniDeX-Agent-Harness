@@ -18,8 +18,9 @@
  *                        type: 'routine', run, slug, name, schedule, agent, prompt, rule: null, from, started, expiresAt }.
  *                        decide's only source of truth: a Codex agent can rewrite its own thread.jsonl, so a thread row is
  *                        never trusted.
- *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on|stopped, at }. Whoever creates it
- *                        first decides the card, so it is answered once; a waiting tool allows only `by: user` allow/always.
+ *   <card>.json          the answer { choice: allow|always|deny, by: user|expired|moved-on|stopped|ended, at }. Whoever
+ *                        creates it first decides the card, so it is answered once; a waiting tool allows only `by: user`
+ *                        allow/always.
  *
  *   requestApproval({ vault, id, run, toolName, input, toolUseId, from, started, env, now, pollMs, cfg, cardTtlMs })
  *     → Promise<{ behavior: 'allow', updatedInput } | { behavior: 'deny', message }>, Claude Code's prompt-tool answer.
@@ -85,10 +86,13 @@
  *     card, else null): D28, a new user message answers every open card `by: moved-on`, in whichever of the agent's
  *     threads it is (its decision row goes where the card is). startTurn calls it for a `user` input, and a group
  *     message's notes the cards it moved on from elsewhere (agent-groups.js movedOnNote).
- *   stopCards(vault, id, run, { now, env })  →  the card ids it denied: every open card of turn `run` answered `by:
- *     stopped`, with its decision row (agent-run stopAgent, for the turn the user stops, and again once its host has
+ *   stopCards(vault, id, run, { now, env, kinds, by })  →  the card ids it denied: every open card of turn `run` answered
+ *     `by: stopped`, with its decision row (agent-run stopAgent, for the turn the user stops, and again once its host has
  *     exited or the wait for it after SIGKILL ended). It answers through the same create-once answer file as decide, so
- *     a stop and a decide racing on one card resolve it once.
+ *     a stop and a decide racing on one card resolve it once. `kinds` limits it to those card types (an approval card's
+ *     request names none: `approval`); `by: ended` is the worker's, once a turn's host has exited however it ended: its
+ *     open approval cards, whose call can no longer take an answer, each get a decision row whose `note` says the turn
+ *     ended (an instructions or routine card is answered after its turn by design, and stays open).
  *   pruneCards(id, { now, env })  →  the card ids it removed: a card whose answer is recorded (an answer or expiry) and
  *     whose request is older than PRUNE_MS (its `started`, else the request file's mtime) loses both files, the request
  *     first. startTurn calls it.
@@ -296,10 +300,11 @@ function decisionRow(vault, id, row, req = null) {
   } catch (e) { return { error: e.message }; }
 }
 
-/** Answer a pending card deny `by` (expired, moved-on) unless an answer landed first; its decision row when it did not. */
-function closeCard(vault, id, dir, req, by, t) {
+/** Answer a pending card deny `by` (expired, moved-on, stopped, ended) unless an answer landed first; its decision row
+ *  (with `note`, when given) when it did not. */
+function closeCard(vault, id, dir, req, by, t, note = null) {
   if (!createOnce(answerFile(dir, req.card), `${JSON.stringify({ choice: 'deny', by, at: iso(t) })}\n`)) return false;
-  decisionRow(vault, id, { card: req.card, choice: 'deny', by, run: req.run || null, tool: req.toolName || null, ...(req.type ? { type: req.type } : {}) }, req);
+  decisionRow(vault, id, { card: req.card, choice: 'deny', by, run: req.run || null, tool: req.toolName || null, ...(req.type ? { type: req.type } : {}), ...(note ? { note } : {}) }, req);
   return true;
 }
 
@@ -532,6 +537,7 @@ function answerFor(a, req, input) {
   }
   if (a.by === 'moved-on') return deny(`The user moved on: a new message arrived before they answered the card for ${tool}, so this call was denied. Wrap up briefly; their new message runs next.`);
   if (a.by === 'stopped') return deny(`The user stopped this turn before they answered the card for ${tool}, so this call was denied.`);
+  if (a.by === 'ended') return deny(`The turn ended before the card for ${tool} was answered, so this call was denied.`);
   return deny(`The user denied this ${tool} call. Do not retry it or work around it; say in your reply what you needed it for.`);
 }
 
@@ -609,13 +615,20 @@ function moveOn(vault, id, { now, env = process.env } = {}) {
     .map((req) => ({ card: req.card, group: typeof req.group === 'string' && req.group ? req.group : null }));
 }
 
+/** The note on a decision row stopCards writes `by: ended`. */
+const ENDED_NOTE = 'The turn ended before it was answered.';
+
 /** See the module comment. */
-function stopCards(vault, id, run, { now, env = process.env } = {}) {
+function stopCards(vault, id, run, { now, env = process.env, kinds = null, by = 'stopped' } = {}) {
   checkId(id);
   if (typeof run !== 'string' || !run) return [];
+  if (by !== 'stopped' && by !== 'ended') throw new Error(`stopCards closes a card stopped or ended, not ${by}`);
   const t = clock(now);
   const dir = cardsDir(id, env);
-  return pending(id, env).filter((req) => req.run === run && closeCard(vault, id, dir, req, 'stopped', t)).map((req) => req.card);
+  const kindOf = (req) => (typeof req.type === 'string' && req.type ? req.type : 'approval');
+  return pending(id, env)
+    .filter((req) => req.run === run && (!kinds || kinds.includes(kindOf(req))) && closeCard(vault, id, dir, req, by, t, by === 'ended' ? ENDED_NOTE : null))
+    .map((req) => req.card);
 }
 
 /** See the module comment. */

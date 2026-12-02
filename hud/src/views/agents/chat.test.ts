@@ -287,6 +287,8 @@ test("an approval card's buttons run decide with the card id; an expired card sh
   }).one("aos-ag-card");
   assert.match(by("deny", "expired").one("aos-ag-cardout").text, /^Expired/);
   assert.match(by("deny", "moved-on").one("aos-ag-cardout").text, /^Moved on/);
+  // R2: a card its turn's end closed (the host that asked was gone) reads as closed, never as the user's deny
+  assert.equal(by("deny", "ended", { note: "The turn ended before it was answered." }).one("aos-ag-cardout").text, "Closed · the turn ended");
   assert.match(by("always", "user", { rule: "mcp__mail__archive", note: "The rule was not kept: no. This call was allowed once." }).one("aos-ag-cardout").text,
     /^Always allowed: mcp__mail__archive.*The rule was not kept/);
   assert.equal(by("deny", "user").buttons().length, 0);

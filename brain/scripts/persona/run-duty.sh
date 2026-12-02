@@ -314,8 +314,9 @@ if [ -n "$HELPER" ] && [ -f "$HELPER" ] && [ -n "$NODE" ] && [ -x "$NODE" ]; the
 fi
 
 # Guard (duty-write-scope D6/D7): snapshot the persona trust files outside the vault; no snapshot → no run. The snapshot
-# is this script's (--owner "$$": it runs the duty and the check), whatever process tree the node it found starts.
-if ! AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$GUARD" snapshot "$DUTY" --owner "$$" >> "$LOG" 2>> "$ERR"; then
+# is this script's (--owner "$$": it runs the duty and the check), whatever process tree the node it found starts, and
+# in a folder of this run's own (--run "$$"), so a run of the same duty that overlaps this one never shares or deletes it.
+if ! AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$GUARD" snapshot "$DUTY" --owner "$$" --run "$$" >> "$LOG" 2>> "$ERR"; then
   echo "[$(date)] duty=$DUTY not run: duty-guard.js snapshot failed — see $ERR" >> "$LOG"
   exit 1
 fi
@@ -362,7 +363,7 @@ kill "$KILLER_PID" 2>/dev/null; wait "$KILLER_PID" 2>/dev/null
 # and kept the duty's version); any other non-zero = the check itself failed. A clean check that backfilled MEMORY.md
 # lines for the duty's new feedback memories (reflect-memory-writes D3) is logged too.
 GUARD_RC=0
-GUARD_OUT="$(AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$GUARD" check "$DUTY" --keep "$PERSONA_LOG_DIR" 2>> "$ERR")" || GUARD_RC=$?
+GUARD_OUT="$(AOS_VAULT="$VAULT" AOS_CONFIG="$CONFIG" "$NODE" "$GUARD" check "$DUTY" --run "$$" --keep "$PERSONA_LOG_DIR" 2>> "$ERR")" || GUARD_RC=$?
 if [ "$GUARD_RC" -ne 0 ]; then
   echo "[$(date)] duty=$DUTY guard exit $GUARD_RC $GUARD_OUT" >> "$LOG"
 else
