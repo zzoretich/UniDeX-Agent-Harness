@@ -4,14 +4,16 @@
  * actions, all refused headless (spec 2026-11-29-agents-chat-design §4.8, D18, D24, D29, D30). Split out of agent-run.js,
  * which runs the turns; this file only reads what that one exports.
  *
- *   newAgent(vault, id, { name, host, env, cfg, dirs })  →  { id, host, file, team, member, seat } (§4.8, D18, D30): refused
+ *   newAgent(vault, id, { name, host, env, cfg, dirs })  →  { id, host, file, team, member, seat, indexed, indexNote } (§4.8, D18, D30): refused
  *     headless, for a malformed id (both hosts load an agent by its name: lowercase letters, digits and hyphens), a
  *     RESERVED_IDS one, a host's built-in agent's, a name either host's agents folder has, one with a chat or control
  *     folder left over, or a group chat's (agent-groups.js). The host is the one given, else the configured default (lib/host.js resolveHost on the config:
  *     the one enabled host, else Claude Code); one that is off or has no CLI is refused with the reason. Writes that host's
  *     agent file (agent-translate.js agentFile) with a stub that asks the user for its job and drafts its instructions with
  *     agent_instructions, and seats it in the Chief of Staff's team (teams.js chiefTeam, addMember) when there is one
- *     (`seat` says why not otherwise). Both writes go through duty-guard's accept.
+ *     (`seat` says why not otherwise), its seat named `name`. Both writes go through duty-guard's accept. Then
+ *     brain/_index/agents.json gets its row (agents.js refreshRow: no mirror written; `indexed`, else `indexNote` says
+ *     why not), so `group new`, `routines new` and the Agents tab see it at once.
  *   setWorkdirs(vault, id, list, { env, cfg, dirs })  →  the workdirs written to agent.json (D24): `list` is comma-separated
  *     and vault-relative, each through write-areas vaultRel and workdirRefusal, normalized, each once; an empty list clears
  *     them. Refused headless, for the Chief of Staff (it writes the duties' scope), for an agent that does not exist, and
@@ -21,7 +23,8 @@
  *     a session whose transcript cannot be read (before the hold: nothing could tell its new turns from the chat's), a
  *     session held already, and an agent with a turn running or starting. Holds the session (state.held: this process's
  *     pid and start), runs the host in this terminal (headless.js attachArgs; stdio inherited, the agent's id in
- *     AOS_AGENT_ID for its tools), and when it exits copies the turns it added to the transcript (code-mirror.js mirrorOnce,
+ *     AOS_AGENT_ID, `persona` for the Chief of Staff: its tools know whose session it is, and auto-wrap and the Stop
+ *     hook's summary skip it), and when it exits copies the turns it added to the transcript (code-mirror.js mirrorOnce,
  *     the turns past the last one before it started) in as `user`, `text` and `step` rows marked `via: code`, then
  *     releaseHold. A hold whose process is gone is let go by the next startTurn, runWorker or attach (liveHold).
  */
@@ -83,14 +86,24 @@ function newAgent(vault, id, { name, host: wanted, env = process.env, cfg, dirs,
   const text = A.agentFile(host, { name: id, description: `${title}, an agent you chat with in the Agents tab`, body: stubBody(title) });
   const team = T.chiefTeam(T.teamsRoot(vault));
   const G = require('../persona/duty-guard.js');
-  return G.accept({ vault, home: G.configHome(env), paths: [file, ...(team ? [path.join(team.dir, 'TEAM.md')] : [])] }, () => {
+  const made = G.accept({ vault, home: G.configHome(env), paths: [file, ...(team ? [path.join(team.dir, 'TEAM.md')] : [])] }, () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { flag: 'wx' }); // never over a file made since the check above
     if (!team) return { id, host, file, team: null, member: null, seat: 'no team is led by the Chief of Staff' };
     try {
-      return { id, host, file, team: team.id, member: T.addMember(team, { agent: id, env, ...d }).member, seat: null };
+      return { id, host, file, team: team.id, member: T.addMember(team, { agent: id, name: title, env, ...d }).member, seat: null };
     } catch (e) { return { id, host, file, team: team.id, member: null, seat: e.message }; }
   });
+  // agents.json lists it at once (final review F7): `group new`, `routines new` and the tab read that list
+  let indexNote = null;
+  try {
+    const roots = {
+      claudeAgents: path.join(d.claudeDir, 'agents'), claudePlugins: path.join(d.claudeDir, 'plugins', 'installed_plugins.json'),
+      claudeSettings: path.join(d.claudeDir, 'settings.json'), codexAgents: path.join(d.codexDir, 'agents'), codexConfig: path.join(d.codexDir, 'config.toml'),
+    };
+    if (!require('./agents.js').refreshRow({ vault, userCfg: c, env, roots, id })) indexNote = 'its file was not found again';
+  } catch (e) { indexNote = e.message; }
+  return { ...made, indexed: !indexNote, indexNote };
 }
 
 /** See the module comment. */
@@ -231,7 +244,9 @@ async function attachAgent(vault, id, { env = process.env, cfg, dirs, spawn = no
   let copied = 0;
   let note = null;
   try { // everything after the hold is set is in here, so the hold is always let go
-    const childEnv = { ...env, ...(r.home && !env.CODEX_HOME ? { CODEX_HOME: r.home } : {}), ...(persona ? {} : { AOS_AGENT_ID: id }) };
+    // AOS_AGENT_ID, the Chief of Staff's included: its tools know whose session it is, and the hooks that feed the user's
+    // brain (auto-wrap, the Stop hook's summary) skip it (hook-entry agentSession, final review F4).
+    const childEnv = { ...env, ...(r.home && !env.CODEX_HOME ? { CODEX_HOME: r.home } : {}), AOS_AGENT_ID: id };
     const cwd = host === 'claude' ? vault : P.thread;
     fs.mkdirSync(cwd, { recursive: true });
     res = await runInteractive(r.bin, H.attachArgs(host, { session: saved.id, agent: persona ? null : id }), { cwd, env: childEnv, spawn: deps.hostSpawn });

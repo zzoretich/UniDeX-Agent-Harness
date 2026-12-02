@@ -98,10 +98,11 @@ export function renderChat(host: HTMLElement, ctx: ChatCtx): void {
   const r = ctx.row;
   host.setAttr("aria-label", r.name);
   head(host, ctx);
-  // The tour's cards step spotlights the log the cards land in (agents-chat §4.7).
-  const log = host.createDiv({ cls: "aos-ag-log", attr: { role: "log", "aria-label": `Chat with ${r.name}`, "data-tour": "agents-cards" } });
+  // The tour's cards step spotlights the log the cards land in (agents-chat §4.7). It is redrawn whole, so it is no live
+  // region: the tab's one persistent region announces each new reply (final review F11), and takes the keyboard last.
+  const log = host.createDiv({ cls: "aos-ag-log", attr: { role: "region", "aria-label": `Chat with ${r.name}`, "data-tour": "agents-cards", tabindex: "-1" } });
   if (ctx.more) {
-    const b = log.createEl("button", { cls: "aos-ag-older", text: "Show older messages", attr: { type: "button" } });
+    const b = log.createEl("button", { cls: "aos-ag-older", text: "Show older messages", attr: { type: "button", "data-focus": "older" } });
     b.addEventListener("click", () => ctx.older());
   }
   const items = chatItems(ctx.rows, ctx.gates);
@@ -115,7 +116,7 @@ export function renderChat(host: HTMLElement, ctx: ChatCtx): void {
   const cards: CardCtx = { ...ctx, openCards: new Set(openCards(ctx.rows, ctx.now.getTime()).map((c) => c.card ?? c.id)), decided: decisions(ctx.rows) };
   for (const it of items) {
     if (it.kind === "gate") {
-      const box = log.createDiv({ cls: "aos-ag-gate", attr: { "data-item": "gate" } });
+      const box = log.createDiv({ cls: "aos-ag-gate", attr: { "data-item": "gate", "data-gate": `${it.card.team.id}:${it.card.item.id}`, tabindex: "-1" } });
       renderGateCard(box, ctx.teamsCtx(it.card.team), it.card, { showTeam: true });
     } else if (it.kind === "steps") drawSteps(log, ctx, it.rows);
     else drawRow(log, ctx, it.row, cards);
@@ -140,7 +141,7 @@ function head(host: HTMLElement, ctx: ChatCtx): void {
   const why = openWhy(ctx);
   const b = acts.createEl("button", {
     cls: "aos-ag-btn aos-ag-opencode", text: "Open in Code",
-    attr: { type: "button", title: why ?? "Its session in a Code terminal: its turns come into this chat when the terminal closes, and messages sent meanwhile wait" },
+    attr: { type: "button", title: why ?? "Its session in a Code terminal: its turns come into this chat when the terminal closes, and messages sent meanwhile wait", "data-focus": "opencode" },
   });
   b.disabled = !!why;
   b.addEventListener("click", () => { if (!why && ctx.live?.sessionHost) openInCode(ctx, ctx.live.sessionHost, `attach:${ctx.id}`); });
@@ -171,7 +172,7 @@ function handoff(log: HTMLElement, ctx: ChatCtx, r: ThreadRow): void {
   const label = r.kind === "ask" ? `Asked ${ctx.name(other)}` : r.kind === "asked" ? `${ctx.name(other)} asked` : `${ctx.name(other)} answered`;
   const pill = meta.createEl("button", {
     cls: "aos-ag-pill", text: label,
-    attr: { type: "button", title: other ? `Open ${ctx.name(other)}'s chat at this exchange` : "The other side is unknown" },
+    attr: { type: "button", title: other ? `Open ${ctx.name(other)}'s chat at this exchange` : "The other side is unknown", "data-focus": `pill:${r.id}` },
   });
   pill.disabled = !other;
   pill.addEventListener("click", () => { if (other) ctx.open(other, r.ref ?? null); });
@@ -231,7 +232,7 @@ export function drawSteps(log: HTMLElement, ctx: ChatCtx, list: ThreadRow[]): vo
   const open = ctx.expanded.has(key);
   const el = log.createDiv({ cls: `aos-ag-steps${open ? " is-open" : ""}`, attr: { "data-item": "steps", "data-row": list[0].id } });
   const last = list[list.length - 1];
-  const fold = el.createEl("button", { cls: "aos-ag-stepfold", attr: { type: "button", "aria-expanded": String(open) } });
+  const fold = el.createEl("button", { cls: "aos-ag-stepfold", attr: { type: "button", "aria-expanded": String(open), "data-focus": key } });
   if (ctx.speaker) fold.createSpan({ cls: "aos-ag-stepwho", text: `${who(ctx, list[0].from)} · ` });
   fold.createSpan({ cls: "aos-ag-stepcount", text: `${list.length} step${list.length === 1 ? "" : "s"}` });
   if (!open && last.tool) fold.createSpan({ cls: "aos-ag-steplast", text: ` · ${last.tool}` });
@@ -245,21 +246,27 @@ export function drawSteps(log: HTMLElement, ctx: ChatCtx, list: ThreadRow[]): vo
   }
 }
 
+/** What a queue with no worker to run it says (final review F9: never Working), in an agent's chat and a group's. */
+export const stalledText = (n: number): string => `${n} waiting: send a message to run ${n === 1 ? "it" : "them"}, or Stop`;
+
 /** While a turn runs: Working… with Stop (Working in <group>… when the turn is a group's: fix F1, never as its own); its
- *  own inputs waiting (a group's wait in the group's chat); its session held in Code (D29). */
+ *  own inputs waiting (a group's wait in the group's chat), or with no worker to run them (stalled, F9) how to get them
+ *  going, with Stop to drop them; its session held in Code (D29). */
 function working(host: HTMLElement, ctx: ChatCtx): void {
   const l = ctx.live;
   const waiting = l?.queuedDirect ?? 0;
-  const running = !!l?.running || ctx.row.status === "working";
+  const stalled = !!ctx.row.stalled && waiting > 0;
+  const running = !stalled && (!!l?.running || ctx.row.status === "working");
   if (!running && !l?.held && !waiting) return;
   const el = host.createDiv({ cls: "aos-ag-working", attr: { role: "status" } });
   if (l?.held) el.createSpan({ cls: "aos-ag-workingtext", text: "Open in Code: its turns come into this chat when that terminal closes" });
   else if (running) el.createSpan({ cls: "aos-ag-workingtext", text: ctx.workingIn ? `Working in ${ctx.workingIn}…` : "Working…" });
-  if (waiting) el.createSpan({ cls: "aos-ag-queued", text: `${waiting} message${waiting === 1 ? "" : "s"} waiting` });
-  if (running && !l?.held) {
+  if (stalled) el.createSpan({ cls: "aos-ag-queued is-stalled", text: stalledText(waiting) });
+  else if (waiting) el.createSpan({ cls: "aos-ag-queued", text: `${waiting} message${waiting === 1 ? "" : "s"} waiting` });
+  if ((running || stalled) && !l?.held) {
     const key = `stop:${ctx.id}`;
-    const title = ctx.workingIn ? `Stop ${ctx.row.name}'s turn in ${ctx.workingIn} and drop the messages waiting for it` : "Stop this turn and drop the messages waiting";
-    const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: ctx.busy(key) ? "Stopping…" : "Stop", attr: { type: "button", title } });
+    const title = stalled ? "Drop the messages waiting" : ctx.workingIn ? `Stop ${ctx.row.name}'s turn in ${ctx.workingIn} and drop the messages waiting for it` : "Stop this turn and drop the messages waiting";
+    const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: ctx.busy(key) ? "Stopping…" : "Stop", attr: { type: "button", title, "data-focus": "stop" } });
     b.disabled = ctx.busy(key);
     b.addEventListener("click", () => {
       let args: string[];

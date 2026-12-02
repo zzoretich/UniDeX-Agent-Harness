@@ -122,7 +122,10 @@ test('validate: agent must be a known agent id or persona, only on prompt routin
   const dir = path.join(vault, 'brain', 'routines');
   const index = path.join(vault, 'brain', '_index', 'agents.json');
   const r = { ...base, slug: 'brief', agent: 'assistant' };
-  assert.throws(() => store.write(r, { dir }), (e) => e.message === `invalid routine: ${unknown('assistant')}`, 'no agents.json yet: only persona');
+  // final review F6: brain/_index is a per-machine cache; with no agents.json the shape alone is checked, so a missing
+  // cache never makes an agent routine invalid (and `routines sync` never unschedules it for that)
+  store.write(r, { dir });
+  assert.deepEqual(store.read('brief', { dir }).errors, [], 'no agents.json yet: the shape alone');
   fs.mkdirSync(path.dirname(index), { recursive: true });
   fs.writeFileSync(index, JSON.stringify({ schema: 1, agents: [{ id: 'assistant', name: 'assistant' }] }));
   store.write(r, { dir });
@@ -132,8 +135,15 @@ test('validate: agent must be a known agent id or persona, only on prompt routin
   assert.deepEqual(store.read('brief', { dir }).errors, [unknown('assistant')]);
   assert.deepEqual(store.list({ dir })[0].errors, [unknown('assistant')]);
   fs.writeFileSync(index, '{ torn');
-  assert.deepEqual(store.read('brief', { dir }).errors, [unknown('assistant')], 'an unreadable agents.json lists no agent');
+  assert.deepEqual(store.read('brief', { dir }).errors, [], 'an unreadable agents.json checks nothing but the shape (F6)');
+  assert.deepEqual(store.list({ dir })[0].errors, []);
+  fs.writeFileSync(index, JSON.stringify({ schema: 2, agents: [] }));
+  assert.deepEqual(store.read('brief', { dir }).errors, [], 'nor one from a newer runtime');
+  fs.rmSync(index);
+  assert.deepEqual(store.read('brief', { dir }).errors, [], 'nor a missing one');
+  assert.deepEqual(store.agentIds(index), [], 'agentIds still reads as no agent (group rosters check membership with it)');
   fs.writeFileSync(index, JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }] }));
+  fs.writeFileSync(path.join(vault, 'elsewhere.json'), JSON.stringify({ schema: 1, agents: [{ id: 'researcher' }] }));
   assert.deepEqual(store.read('brief', { dir, agentsFile: path.join(vault, 'elsewhere.json') }).errors, [unknown('assistant')], 'agentsFile names another list');
 });
 

@@ -72,8 +72,8 @@ New setup offers the [Superpowers](https://github.com/obra/superpowers) third-pa
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/icon-dev.svg" width="40" alt="" /><br />
-      <b>Agent Workspace</b><br />
-      Your agents and your teams in one tab. A lead moves work across a board and dispatches seats into git worktrees on Claude Code or Codex, with reviewers on the other provider. You decide the gates.
+      <b>Agents</b><br />
+      A chat with each of your agents and your Chief of Staff on top, for routines and productivity work (development stays in Code), plus group chats the Chief of Staff leads. Teams are still here: a lead moves work across a board and dispatches seats into git worktrees on Claude Code or Codex, with reviewers on the other provider. You decide the gates.
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/icon-brain.svg" width="40" alt="" /><br />
@@ -109,7 +109,7 @@ New setup offers the [Superpowers](https://github.com/obra/superpowers) third-pa
     <td width="50%" valign="top">
       <img src="docs/assets/icon-hud.svg" width="40" alt="" /><br />
       <b>The UniDeX app</b><br />
-      A macOS app over all of it: Pulse, Spaces, Code on either host (terminals with a chat view, and History), Brain, Agent Workspace, Proposals, Skills, Routines, Files and more, with one Settings panel where every setting is a toggle or a picker. Its Computer pane is a browser a session's agent drives beside you, asking first before it acts on a site you haven't marked.
+      A macOS app over all of it: Pulse, Spaces, Code on either host (terminals with a chat view, and History), Brain, Agents, Proposals, Skills, Routines, Files and more, with one Settings panel where every setting is a toggle or a picker. Its Computer pane is a browser a session's agent drives beside you, asking first before it acts on a site you haven't marked.
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/icon-cost.svg" width="40" alt="" /><br />
@@ -133,7 +133,7 @@ On the app's Code tab, a Claude Code or Codex session opens as a chat over the l
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/screens/agents.png" width="100%" alt="Agents: the Chief of Staff on top of the list, its chat with two team gates waiting, and its side panel" />
-      <br /><sub><b>Agents.</b> A chat with each of your agents, your Chief of Staff on top: messages run in the background, anything outside an agent's folders asks first on a card, team gates wait in the Chief of Staff's chat, and each agent has a side panel.</sub>
+      <br /><sub><b>Agents.</b> A chat with each of your agents, your Chief of Staff on top, and group chats it leads: messages run in the background, a Claude Code agent asks first on a card before it writes or runs a command outside its folders (Codex's own review decides instead), team gates wait in the Chief of Staff's chat, and each agent has a side panel.</sub>
     </td>
   </tr>
   <tr>
@@ -266,6 +266,7 @@ The ones you will use most. Every command, with every flag, is in [docs/commands
 | `aos hosts add claude\|codex` | Wire one more host into this install. |
 | `aos import` | Bring your Claude Code and Codex history into the vault, on the local model. |
 | `aos routines list\|run <slug>\|new <slug>` | Your recurring routines: when they run next, run one now, or make one that runs as one of your agents. |
+| `aos agent send <id> -- <text>` · `aos agent group new <g>` · `aos agent list` | Message one of your agents (it answers in the background), make a group chat the Chief of Staff leads, or see every agent's chat. |
 | `aos statusline install` | An opt-in status line: three lines in Claude Code, a footer in Codex. |
 
 **Staying up to date.** The app updates itself and installs the new version when you quit, or at once from **Restart to Update**, then offers to update the runtime in your vault (`aos upgrade` does the same from a terminal). What each version changed is in [CHANGELOG.md](CHANGELOG.md) and on its release page.

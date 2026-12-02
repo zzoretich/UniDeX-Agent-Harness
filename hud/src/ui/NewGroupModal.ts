@@ -13,6 +13,9 @@ import { createFlow } from "./createFlow";
  * is off) and Create on again. The Chief of Staff leads every group: it is never a member to pick.
  */
 export interface NewGroupOptions {
+  /** The Chief of Staff's name when it is set up, else null: a group made before it is set up answers only @names
+   *  (final review F12). */
+  chief?: string | null;
   /** Your agents agents.json lists: the members to pick from. */
   agents: readonly { id: string; name: string }[];
   /** The ids agents hold: every agent agents.json lists, every chat's id. `group new` refuses them again. */
@@ -59,7 +62,9 @@ export class NewGroupModal extends Modal {
     contentEl.createEl("h3", { cls: "aos-ag-newtitle", text: "New group", attr: { id: ids.title } });
     contentEl.createEl("p", {
       cls: "aos-ag-newsub",
-      text: "A group chat of your agents. Your Chief of Staff leads it: a message naming nobody goes to it, and @name goes to that member only.",
+      text: this.o.chief === null
+        ? "A group chat of your agents. Your Chief of Staff will lead it once it is set up; until then a message naming nobody gets no answer, and @name goes to that member only."
+        : "A group chat of your agents. Your Chief of Staff leads it: a message naming nobody goes to it, and @name goes to that member only.",
     });
 
     const nameField = contentEl.createEl("label", { cls: "aos-ag-newfield" });

@@ -40,7 +40,15 @@ export interface ComposerCtx {
   mentions?: readonly Mention[];
   /** The group whose turn this agent's live turn is (fix F1): its own chat says it works there, never as its own. */
   workingIn?: string | null;
+  /** Whether the Chief of Staff was ever set up (persona/IDENTITY.md): off and never set up, there is nothing to turn on. */
+  personaSetUp?: boolean;
+  /** The @ list's state, kept by the tab per chat as the draft is: a list closed with Escape stays closed, and the option
+   *  picked stays picked, across redraws (final review F12). */
+  mentionUi?: MentionUi;
 }
+
+/** A chat's @ list across redraws: the @ the user closed (its position in the text), and the option picked for a query. */
+export interface MentionUi { dismissed: number | null; open: { start: number; query: string; index: number } | null }
 
 /** A name the composer's @ completes: the id it puts in, the name it shows and matches, and a word on it (not matched). */
 export interface Mention { id: string; label: string; hint?: string }
@@ -97,7 +105,10 @@ export function composerState(ctx: ComposerCtx): ComposerState {
   const off = (why: string): ComposerState => ({ why, note: null, hint: null });
   if (r.readOnly) return off("A plugin agent or a config.toml role: listed here, with no chat");
   if (r.noAgent) return off("No agent file has this name any more: its chat stays readable, and it takes no messages");
-  if (ctx.id === PERSONA_ID && ctx.personaOff) return off("The Chief of Staff is off: turn it on to chat with it here; your other agents still chat");
+  if (ctx.id === PERSONA_ID && ctx.personaOff) {
+    return off(ctx.personaSetUp === false ? "The Chief of Staff is not set up yet: Set up… on its card starts it; your other agents still chat"
+      : "The Chief of Staff is off: turn it on to chat with it here; your other agents still chat");
+  }
   if (!ctx.hosts.length) return off("No host is on. Turn on Claude Code or Codex (aos hosts add) to chat");
   const h = ctx.live?.sessionHost ?? null;
   if (h && !ctx.hosts.includes(h)) {
@@ -109,7 +120,8 @@ export function composerState(ctx: ComposerCtx): ComposerState {
   const hint = live?.held ? "Its session is open in Code: your message waits until that terminal closes"
     : openCards(ctx.rows, ctx.now.getTime()).length ? "Sending moves on from its open card, which is then denied"
       : live?.running || r.status === "working" ? (ctx.workingIn ? `It is working in ${ctx.workingIn}: your message runs next` : "It is working: your message runs next")
-        : null;
+        : r.stalled ? "Its worker stopped with messages waiting: sending starts it again, and those run first"
+          : null;
   return { why: null, note, hint };
 }
 
@@ -152,7 +164,7 @@ export function renderComposer(host: HTMLElement, ctx: ComposerCtx): void {
     try { args = ctx.argsFor ? ctx.argsFor(box.value) : sendArgs(ctx.id, box.value); } catch (e) { ctx.fail(key, e instanceof Error ? e.message : String(e)); return; }
     void ctx.run(key, args, { onDone: (ok) => { if (ok) ctx.setDraft(""); } });
   };
-  const mention = pop && ctx.mentions ? mentions(pop, box, ctx.mentions, (v) => { ctx.setDraft(v); send.disabled = !ready(v); }) : null;
+  const mention = pop && ctx.mentions ? mentions(pop, box, ctx.mentions, (v) => { ctx.setDraft(v); send.disabled = !ready(v); }, ctx.mentionUi) : null;
   box.addEventListener("keydown", (e: KeyboardEvent) => {
     if (mention?.key(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
@@ -165,17 +177,19 @@ export function renderComposer(host: HTMLElement, ctx: ComposerCtx): void {
 /** The @ list of a group's composer (`pop`, the listbox above the box): what the caret's mention completes, kept in step
  *  with the box (its input, its caret moving, a redraw putting the caret back: the tab's `aos-ag-caret`). `key` takes the
  *  keys the open list answers and says whether it took one; `changed` hears the box's new text after a pick. */
-function mentions(pop: HTMLElement, box: HTMLTextAreaElement, list: readonly Mention[], changed: (text: string) => void): { key(e: KeyboardEvent): boolean } {
+function mentions(pop: HTMLElement, box: HTMLTextAreaElement, list: readonly Mention[], changed: (text: string) => void, ui: MentionUi = { dismissed: null, open: null }): { key(e: KeyboardEvent): boolean } {
   const id = pop.getAttribute("id") ?? "";
   box.setAttr("aria-autocomplete", "list");
   let open: { start: number; query: string; matches: Mention[]; index: number } | null = null;
-  /** The @ the user closed with Escape: it stays closed while the caret is in that mention. */
-  let dismissed: number | null = null;
+  // The @ the user closed with Escape stays closed while the caret is in that mention, and the option picked stays
+  // picked: both live in `ui`, which the tab keeps across redraws.
+  const remember = (): void => { ui.open = open ? { start: open.start, query: open.query, index: open.index } : null; };
   // A press anywhere in the list (its scrollbar too) keeps the keyboard in the box.
   pop.addEventListener("mousedown", (e: MouseEvent) => e.preventDefault());
 
   const close = (): void => {
     open = null;
+    remember();
     pop.empty();
     pop.toggleClass("is-hidden", true);
     box.removeAttribute("aria-controls");
@@ -197,16 +211,18 @@ function mentions(pop: HTMLElement, box: HTMLTextAreaElement, list: readonly Men
     });
     box.setAttr("aria-controls", id);
     box.setAttr("aria-activedescendant", `${id}-${o.index}`);
+    remember();
   };
   const refresh = (): void => {
     const caret = box.selectionStart ?? box.value.length;
     const at = box.selectionStart === box.selectionEnd ? mentionAt(box.value, caret) : null;
-    if (!at) { dismissed = null; close(); return; }
-    if (dismissed === at.start) { close(); return; }
-    dismissed = null;
+    if (!at) { ui.dismissed = null; close(); return; }
+    if (ui.dismissed === at.start) { close(); return; }
+    ui.dismissed = null;
     const matches = mentionMatches(at.query, list);
     if (!matches.length) { close(); return; }
-    const index = open && open.start === at.start && open.query === at.query ? Math.min(open.index, matches.length - 1) : 0;
+    const was = open ?? ui.open;
+    const index = was && was.start === at.start && was.query === at.query ? Math.min(was.index, matches.length - 1) : 0;
     open = { ...at, matches, index };
     draw();
   };
@@ -236,7 +252,7 @@ function mentions(pop: HTMLElement, box: HTMLTextAreaElement, list: readonly Men
       const n = o.matches.length;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { o.index = (o.index + (e.key === "ArrowDown" ? 1 : n - 1)) % n; draw(); }
       else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") pick(o.index);
-      else if (e.key === "Escape") { dismissed = o.start; close(); e.stopPropagation(); }
+      else if (e.key === "Escape") { ui.dismissed = o.start; close(); e.stopPropagation(); }
       else return false;
       e.preventDefault();
       return true;

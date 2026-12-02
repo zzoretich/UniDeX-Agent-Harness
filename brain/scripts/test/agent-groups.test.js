@@ -342,7 +342,7 @@ test('list --json reports each group: id, name, members, last row and running me
   await makeCrew(w);
   let r = await cli(w, ['list', '--json']);
   let out = JSON.parse(r.out);
-  assert.deepEqual(out.groups, [{ id: 'crew', name: 'The crew', members: ['assistant', 'researcher'], last: null, running: [], queued: 0 }]);
+  assert.deepEqual(out.groups, [{ id: 'crew', name: 'The crew', members: ['assistant', 'researcher'], last: null, running: [], queued: 0, stalled: false, stalledOn: [] }]);
   const h = harness(w);
   await post(w, h, '@assistant hi');
   await h.settle();

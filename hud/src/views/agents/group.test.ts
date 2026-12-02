@@ -87,11 +87,11 @@ const html = (e: El) => e as unknown as HTMLElement;
 const rows = (...lines: Record<string, unknown>[]): ThreadRow[] => parseThread(lines.map((l) => JSON.stringify({ schema: 1, ...l })).join("\n")).rows;
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
-const CREW: GroupLive = { id: "crew", name: "The crew", members: ["assistant", "researcher"], last: null, running: [], queued: 0, error: null };
+const CREW: GroupLive = { id: "crew", name: "The crew", members: ["assistant", "researcher"], last: null, running: [], queued: 0, stalledOn: [], error: null };
 const NAMES: Record<string, string> = { persona: "Chief", assistant: "Assistant", researcher: "researcher" };
 const groupRow = (over: Partial<ListRow> = {}): ListRow => ({
   id: "crew", name: "The crew", about: "", colour: INK, status: "idle", needs: null, since: null, last: null, lastKind: null, lastTs: null, cards: 0, gates: 0,
-  host: null, held: false, queued: 0, readOnly: false, noAgent: false, lead: false, faces: [], broken: null, ...over,
+  host: null, held: false, queued: 0, stalled: false, readOnly: false, noAgent: false, lead: false, faces: [], broken: null, ...over,
 });
 
 /** A group's thread as the runtime writes one (Task 15): the user's message, the lead's reply, its handoff to a member and
@@ -271,7 +271,7 @@ test("a member's card in the group is answered through the member's id: Allow on
   assert.deepEqual(card.buttons().map((b) => b.text), ["Allow once", "Always allow", "Deny"]);
   card.button("Allow once").fire("click");
   await ran;
-  assert.deepEqual(calls.runs.at(-1)!.args, ["decide", "researcher", "c_grp00001", "allow"]);
+  assert.deepEqual(calls.runs.at(-1)!.args, ["decide", "researcher", "c_grp00001", "allow", "--expect", sha256("https://example.com/releases")], "Allow names the body it showed (F1)");
   assert.equal(calls.runs.at(-1)!.key, "card:c_grp00001");
   // Answered (its decision row in the group's thread): the outcome, no buttons.
   const done = draw({ ...ctx, rows: [...THREAD, ...rows({ id: "d1", ts: "2026-11-27T10:05:30.000Z", kind: "decision", from: "user", agent: "researcher", card: "c_grp00001", choice: "allow", by: "user" })] });
@@ -299,7 +299,7 @@ test("the group chat's Stop runs stop <id> for each running member through the t
   assert.equal(line.one("aos-ag-queued").text, "2 messages waiting");
   const stop = line.one("aos-ag-stop");
   assert.equal(stop.text, "Stop");
-  assert.equal(stop.attrs.get("title"), "Stop the turns of Chief and Assistant and drop the messages waiting for them");
+  assert.equal(stop.attrs.get("title"), "Stop the turns of Chief and Assistant and drop the messages waiting for them (all of their queued messages, from their own chats and other groups too)");
   stop.fire("click");
   await h.ran;
   assert.deepEqual(h.calls.runs.map((r) => [r.key, r.args]), [["stop:persona", ["stop", "persona"]], ["stop:assistant", ["stop", "assistant"]]]);
@@ -334,6 +334,47 @@ test("the group composer: Working names who runs; the Chief of Staff off says a 
   const broken = harness({ group: { ...CREW, error: "group crew's GROUP.md does not parse (bad line 2)" }, row: groupRow({ broken: "group crew's GROUP.md does not parse (bad line 2)" }) });
   assert.match(groupComposerState(broken.ctx).why ?? "", /GROUP\.md does not parse/);
   assert.equal(draw(broken.ctx).one("aos-ag-msgbox").disabled, true);
+});
+
+// Final review F9: a group's inputs waiting on members with no worker (stalledOn) never read Working: the count says how
+// to run them, and Stop drops what waits for those members.
+test("a group's stalled inputs read N waiting: send a message to run them, or Stop; Stop names the members they wait on (F9)", async () => {
+  const h = harness({ group: { ...CREW, running: [], queued: 2, stalledOn: ["researcher"] } });
+  const line = draw(h.ctx).one("aos-ag-working");
+  assert.equal(line.find("aos-ag-workingtext").length, 0);
+  assert.equal(line.one("aos-ag-queued").text, "2 waiting: send a message to run them, or Stop");
+  const stop = line.one("aos-ag-stop");
+  assert.equal(stop.attrs.get("title"), "Drop the messages waiting for researcher (all of its queued messages, from its own chat and other groups too)");
+  stop.fire("click");
+  await h.ran;
+  assert.deepEqual(h.calls.runs.map((r) => r.args), [["stop", "researcher"]]);
+  // a member running in it: Working, as before, whatever else waits
+  const busy = draw(harness({ group: { ...CREW, running: ["assistant"], queued: 1, stalledOn: ["researcher"] } }).ctx).one("aos-ag-working");
+  assert.equal(busy.one("aos-ag-workingtext").text, "Assistant is working…");
+  assert.equal(busy.one("aos-ag-queued").text, "1 message waiting");
+});
+
+// Final review F12: the @ list closed with Escape stays closed across a redraw (the tab keeps its state per chat, as the
+// draft), and a Chief of Staff never set up is named so in the group's note.
+test("the @ list closed with Escape stays closed across a redraw; a Chief of Staff never set up is named so (F12)", async () => {
+  const ui = { dismissed: null, open: null };
+  const h = harness({ mentionUi: ui });
+  const one = draw(h.ctx);
+  const box = one.one("aos-ag-msgbox");
+  box.type("hi @as");
+  assert.equal(one.find("aos-ag-mentions").filter((e) => !e.cls.has("is-hidden")).length, 1, "open");
+  box.fire("keydown", { key: "Escape" });
+  // a row lands: the tab draws the chat again, puts the caret back and tells the box (aos-ag-caret)
+  const two = draw({ ...h.ctx, draft: "hi @as" });
+  const again = two.one("aos-ag-msgbox");
+  again.setSelectionRange(6, 6);
+  again.fire("aos-ag-caret");
+  assert.equal(two.find("aos-ag-mentions").filter((e) => !e.cls.has("is-hidden")).length, 0, "still closed");
+  // a new @ opens it again
+  again.type("hi @as @re");
+  assert.equal(two.find("aos-ag-mentions").filter((e) => !e.cls.has("is-hidden")).length, 1);
+  assert.equal(groupComposerState(harness({ personaOff: true, personaSetUp: false }).ctx).note,
+    "The Chief of Staff is not set up yet: a message naming nobody gets no answer until it is (Set up… on its card). @name still reaches a member.");
 });
 
 // ── the group panel (H3) ──

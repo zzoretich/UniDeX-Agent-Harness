@@ -45,7 +45,9 @@ export function renderInteract(host: HTMLElement, ctx: TeamsCtx): void {
   });
   const draft = ctx.ui.drafts.get(t.id) ?? "";
   box.value = draft;
-  box.disabled = busy;
+  // Read-only, never disabled, while a post runs: it keeps the keyboard, which a redraw puts back only into a box that is
+  // not disabled (the Agents tab's side panel, final review F11).
+  box.readOnly = busy;
   const send = form.createEl("button", { cls: "mod-cta aos-at-send", text: busy ? "Posting…" : "Send", attr: { type: "submit" } });
   send.disabled = busy || !draft.trim();
   box.addEventListener("input", () => { ctx.ui.drafts.set(t.id, box.value); send.disabled = busy || !box.value.trim(); });

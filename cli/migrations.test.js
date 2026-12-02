@@ -467,6 +467,50 @@ test('repairDutyNode while a duty runs: its repair is the user\'s write; a duty 
   assert.throws(() => M.repairDutyNode({ vault: w.v, node: stable }), /config home/, 'never without the config home');
 });
 
+// Final review F5: `aos upgrade`'s first accept() (repairDutyNode here; installCodexHost too) settles every snapshot. One
+// left by a duty killed before this release names no owner, and its run cannot be told from the user's own work since:
+// a feedback rule captured and a hand edit made days later stay as they are, the leftover is quarantined, and a notice
+// lists what differs. Nothing is restored.
+test('repairDutyNode meets an owner-less snapshot from before this release: nothing is restored, a notice lists what differs (F5)', () => {
+  const G = require('../brain/scripts/persona/duty-guard.js');
+  const W = require('../brain/scripts/persona/watchdog.js');
+  const banner = W.osNotify;
+  const banners = [];
+  W.osNotify = (t, m) => { banners.push(m); return true; }; // no real banner from a test
+  try {
+    const w = world();
+    const duties = path.join(w.v, 'persona', 'duties');
+    fs.mkdirSync(duties, { recursive: true });
+    const cellar = '/opt/homebrew/Cellar/node/25.1.0/bin/node';
+    const stable = '/opt/homebrew/opt/node/bin/node';
+    fs.writeFileSync(path.join(duties, 'tick.md'), `# Duty: tick\n\n1. Run \`${cellar} ${w.v}/brain/scripts/persona/tick.js signals\`.\n`);
+    fs.writeFileSync(path.join(w.v, 'persona', 'IDENTITY.md'), '# Atlas\n');
+    const dir = G.guardDir('sitrep', w.cfgDir);
+    G.snapshot({ vault: w.v, slug: 'sitrep', dir });
+    const m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    delete m.owner; delete m.seq; delete m.lifeMs; // as a 2.10 run-duty.sh left it
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(m));
+    // the user's own work since, outside accept(): a feedback rule (/feedback) and a hand edit
+    const rule = path.join(w.v, 'brain', 'memory', 'feedback', 'no-mondays.md');
+    fs.mkdirSync(path.dirname(rule), { recursive: true });
+    fs.writeFileSync(rule, '# No meetings on Mondays\n');
+    fs.writeFileSync(path.join(w.v, 'persona', 'IDENTITY.md'), '# Atlas, edited by hand\n');
+    assert.deepEqual(M.repairDutyNode({ vault: w.v, node: stable, home: w.cfgDir }), [{ file: 'persona/duties/tick.md', paths: [cellar] }]);
+    assert.equal(w.read('brain/memory/feedback/no-mondays.md'), '# No meetings on Mondays\n', 'the rule stays');
+    assert.equal(w.read('persona/IDENTITY.md'), '# Atlas, edited by hand\n', 'the edit stays');
+    assert.ok(w.read('persona/duties/tick.md').includes(stable), 'the repair went in');
+    assert.equal(fs.existsSync(dir), false);
+    assert.equal(fs.readdirSync(path.join(w.cfgDir, 'agenticos-duty-guard-quarantine')).length, 1);
+    const year = path.join(w.v, 'brain', 'notifications', String(new Date().getFullYear()));
+    const notice = fs.readdirSync(year).map((n) => fs.readFileSync(path.join(year, n), 'utf8')).join('\n');
+    assert.match(notice, /Nothing was put back/);
+    assert.match(notice, /brain\/memory\/feedback\/no-mondays\.md/);
+    assert.match(notice, /persona\/IDENTITY\.md/);
+    assert.equal(banners.length, 1);
+    assert.equal(fs.existsSync(path.join(w.v, 'persona', 'journal', 'logs')), false, 'no duty\'s version kept: nothing was moved aside');
+  } finally { W.osNotify = banner; }
+});
+
 // PR 1 hardening part 4 (G6): each duty file is read, and its repair built, inside accept's callback, under the guard
 // lock: a duty's check that put the file back while the repair waited for that lock is never undone by a text built from
 // the read before it, and a file the check left with no Cellar path is not written at all.

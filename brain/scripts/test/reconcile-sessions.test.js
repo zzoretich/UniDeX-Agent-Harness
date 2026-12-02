@@ -183,3 +183,34 @@ test('inline: the hosts\' sign-in is refreshed before the throttle and the telem
     if (!telemetry) assert.ok(!fs.existsSync(runs), 'telemetry off: nothing under agent-runs/');
   }
 });
+
+test('reconcile gives its workers no AOS_AGENT_* variable (final fix 2 N1)', () => {
+  const liveDir = liveDirWith([{ session_id: 'env1', host: 'claude', started_at: new Date(NOW - 90 * MIN).toISOString(), idleMin: 60 }]);
+  const spawned = [];
+  const keep = { id: process.env.AOS_AGENT_ID, host: process.env.AOS_AGENT_HOST };
+  process.env.AOS_AGENT_ID = 'researcher';
+  process.env.AOS_AGENT_HOST = 'claude';
+  try {
+    R.reconcile({ deps: { liveDir, staleMs: 30 * MIN, now: NOW, findTranscript: () => null, endRun: () => true, peek: () => [{ id: 'q' }], spawn: (bin, args, opts) => { spawned.push({ args: args.map((a) => path.basename(a)), env: opts.env }); } } });
+  } finally {
+    for (const [k, v] of [['AOS_AGENT_ID', keep.id], ['AOS_AGENT_HOST', keep.host]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+  assert.deepEqual(spawned.map((s) => s.args[0]), ['auto-cost.js', 'auto-wrap.js', 'auto-wrap.js'], 'cost, wrap and the drain worker');
+  for (const s of spawned) assert.deepEqual(Object.keys(s.env).filter((k) => k.startsWith('AOS_AGENT_')), [], `${s.args.join(' ')} carries none`);
+});
+
+test('reconcile ends an agent session\'s run and costs it but starts no auto-wrap for it (final fix 2 N1)', () => {
+  const liveDir = liveDirWith([
+    { session_id: 'ag1', host: 'claude', agent: 'researcher', started_at: new Date(NOW - 90 * MIN).toISOString(), idleMin: 60 },
+    { session_id: 'us1', host: 'claude', started_at: new Date(NOW - 90 * MIN).toISOString(), idleMin: 60 },
+  ]);
+  const stale = R.findStale({ liveDir, staleMs: 30 * MIN, now: NOW, findTranscript: () => null });
+  assert.equal(stale.find((s) => s.sessionId === 'ag1').agent, 'researcher');
+  assert.equal(stale.find((s) => s.sessionId === 'us1').agent, null);
+  const ended = [];
+  const spawned = [];
+  R.reconcile({ deps: { liveDir, staleMs: 30 * MIN, now: NOW, findTranscript: () => null, endRun: (id) => { ended.push(id); return true; }, peek: () => [], spawn: (bin, args, opts) => { spawned.push({ script: path.basename(args[0]), session: opts.env.BRAIN_SESSION_ID || args[2] }); } } });
+  assert.deepEqual(ended.sort(), ['ag1', 'us1']);
+  assert.deepEqual(spawned.filter((s) => s.session === 'ag1').map((s) => s.script), ['auto-cost.js'], 'cost only, no wrap');
+  assert.deepEqual(spawned.filter((s) => s.session === 'us1').map((s) => s.script), ['auto-cost.js', 'auto-wrap.js'], 'a user session gets both');
+});

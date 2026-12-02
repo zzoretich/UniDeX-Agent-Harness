@@ -10,8 +10,9 @@
  * temp file hard-linked into place: never seen half written, never written through a symlink) and read without following
  * one:
  *
- *   <card>.request.json  { schema, card, run, toolName, input, toolUseId, rule, from, started, expiresAt }, written once by
- *                        requestApproval; `rule` is the exact rule Always would keep, or null when none may be kept. An
+ *   <card>.request.json  { schema, card, run, toolName, input, toolUseId, body, rule, from, started, expiresAt }, written once
+ *                        by requestApproval; `body` is the card's body as its row shows it (an Allow's --expect is its
+ *                        SHA-256), `rule` the exact rule Always would keep, or null when none may be kept. An
  *                        instructions card's (requestInstructions) is { schema, card, type: 'instructions', run, target,
  *                        text, rule: null, from, started, expiresAt }, a routine card's (requestRoutine) { schema, card,
  *                        type: 'routine', run, slug, name, schedule, agent, prompt, rule: null, from, started, expiresAt }.
@@ -37,7 +38,11 @@
  *     `always` whose `rule` (the one the card showed, `--rule`) is not the request's (the card stays open); T.UsageError
  *     for a bad card id or choice, and
  *     `rule` with another choice. `always` keeps the request's rule in allow.json when ruleRefusal still passes it; when it
- *     no longer does, the card resolves as a one-time allow and its decision row says the rule was not kept. An
+ *     no longer does, the card resolves as a one-time allow and its decision row says the rule was not kept. An approval
+ *     card's allow may name the body the card showed (`expect`, `--expect`: its SHA-256, which the HUD always sends) and is
+ *     then refused unless that is the request's body (a request written before it kept one: the body summary() builds from
+ *     its call), so a row rewritten to show another call never gets the real one allowed; a plain allow (a user at a
+ *     terminal) is the one-time allow it always was; `expect` with another choice is T.UsageError. An
  *     instructions card takes allow or deny. Its allow names the text the card showed (`expect`, `--expect`: the
  *     lowercase hex SHA-256 of the row's body, as the HUD renders it) and is refused unless that is the request's text, as
  *     `--rule` is for always; `expect` with another choice or card is T.UsageError. It writes the request's text through
@@ -98,7 +103,9 @@
  *     them); and a file rule whose path is a glob (* ? [), a name with no folder (Claude reads it as gitignore does, so it
  *     matches at any depth), has a .., a ~ or a dot-segment, is, holds or sits in a guarded area (agent-run
  *     areaRefusal: write-areas refusal(), the guarded, executable and instruction areas; write-areas instructionKind;
- *     brain/memory/feedback), another agent's folder (its chat folder or persona/<name>/), a group chat, a team's folder
+ *     brain/memory/feedback), what feeds every session (agent-run feedRefusal: brain/_index/, brain/memory/, and a file
+ *     named CLAUDE.md, AGENTS.md, AGENTICOS.md or MEMORY.md at any depth, as no working folder may hold them), another
+ *     agent's folder (its chat folder or persona/<name>/), a group chat, a team's folder
  *     (persona/teams/, for every agent, one named teams included), its own thread.jsonl, or outside the vault: the
  *     agenticos config, the approval state, duty-guard's snapshots, either host's config folder, or a folder holding the
  *     vault. A bare MCP tool name is fine.
@@ -394,6 +401,8 @@ function relRefusal(raw, id) {
   if (kind) return `a guarded instruction file (${kind})`;
   const ff = WA.fold(f).split('/');
   if (['brain', 'memory', 'feedback'].every((s, i) => i >= ff.length || ff[i] === s)) return 'it holds the feedback rules';
+  const feed = AR.feedRefusal(f, { names: true }); // brain/_index, brain/memory, a nested CLAUDE.md…: as a working folder is
+  if (feed) return feed;
   if (ff[0] !== 'persona') return null;
   const me = WA.fold(id);
   if (ff[1] === 'groups') return 'a group chat, which only the runtime writes';
@@ -547,7 +556,7 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   try { where = cardThread(vault, id, env); } catch (e) { return deny(`The approval card for ${tool} has nowhere to go (${e.message}), so this call was denied.`); }
   const req = {
     schema: 1, card, run: typeof run === 'string' ? run : null, toolName: tool, input: inp,
-    toolUseId: typeof toolUseId === 'string' && toolUseId.length <= 200 ? toolUseId : null, rule, from: turnFrom, started: iso(t0), expiresAt: iso(expiresAt),
+    toolUseId: typeof toolUseId === 'string' && toolUseId.length <= 200 ? toolUseId : null, body, rule, from: turnFrom, started: iso(t0), expiresAt: iso(expiresAt),
     ...(where.group ? { group: where.group } : {}),
   };
   let dir;
@@ -856,7 +865,7 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: sh
   const given = shown !== undefined && shown !== null;
   if (given && choice !== 'always') throw new T.UsageError('--rule goes with always only');
   const expecting = expect !== undefined && expect !== null;
-  if (expecting && choice !== 'allow') throw new T.UsageError('--expect goes with allow on an instructions or routine card only');
+  if (expecting && choice !== 'allow') throw new T.UsageError('--expect goes with allow only');
   if (env.AOS_HEADLESS === '1') throw new T.Refusal('decide is refused headless: only the user answers a card (the Agents tab)');
   const t = clock(now);
   expireCards(vault, id, { now: t, cfg, env });
@@ -872,7 +881,11 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: sh
   }
   if (req.type === 'instructions') return decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs, expect });
   if (req.type === 'routine') return decideRoutine(vault, id, dir, req, choice, { env, t, expect, routines });
-  if (expecting) throw new T.UsageError('--expect goes with allow on an instructions or routine card only');
+  // The HUD hashes the body it shows; a Codex Chief of Staff can rewrite any thread, rows included, to show another call.
+  if (expecting) {
+    const body = typeof req.body === 'string' ? req.body : summary(req.toolName, req.input && typeof req.input === 'object' ? req.input : {}, vault);
+    if (expect !== textHash(body)) throw new T.Refusal(`the call shown is not the call requested: card ${card} would allow another ${req.toolName || 'call'}. Reload the chat and read the card again`);
+  }
   const rule = typeof req.rule === 'string' ? req.rule : null;
   if (choice === 'always' && !rule) throw new T.Refusal(`card ${card} has no rule Always could keep: allow it once or deny it`);
   // The HUD sends the rule the card showed; a Codex agent can rewrite its own thread, rows included.

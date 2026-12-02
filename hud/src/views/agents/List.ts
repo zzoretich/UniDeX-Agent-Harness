@@ -77,7 +77,7 @@ export function withMade(m: ListModel, made: ReadonlySet<string>): void {
     if (rows.some((r) => r.id === id)) continue;
     m.agents.push({
       id, name: id, about: "", colour: colourOf({ id }), status: "idle", needs: null, since: null, last: null, lastKind: null, lastTs: null,
-      cards: 0, gates: 0, host: null, held: false, queued: 0, readOnly: false, noAgent: false, lead: false,
+      cards: 0, gates: 0, host: null, held: false, queued: 0, stalled: false, readOnly: false, noAgent: false, lead: false,
     });
   }
 }

@@ -400,6 +400,49 @@ function sync({ vault, home, userCfg = null, env = process.env, roots: r, now = 
   return { cache, actions: p.actions, result };
 }
 
+/**
+ * One agent's row in brain/_index/agents.json, read from disk now and written without any mirror (agent-manage.js
+ * newAgent, agents-chat final review F7: `group new`, `routines new` and the Agents tab see a new agent at once). A copy
+ * for the other host the plan would write waits for the next sync, so the row says `pending` until then. The rest of the
+ * cache stays as it was; with no cache yet, the whole list as a dry run reads it. → the row written, or null when no
+ * agent has that id.
+ */
+function refreshRow({ vault, userCfg = null, env = process.env, roots: r, id, now = new Date() }) {
+  const R = r || roots({ userCfg, env });
+  const found = discover(R);
+  const hosts = hostsOf(userCfg);
+  const p = plan(found, { roots: R, config: agentsConfig({ vault, userCfg }), hosts });
+  /** A row as it is before the plan's mirror for it is written. */
+  const unapplied = (row) => {
+    const mirror = p.actions.find((a) => a.type === 'mirror' && a.id === row.id);
+    if (!mirror) return row;
+    const out = { ...row, on: { ...row.on } };
+    for (const h of HOSTS) if (out.on[h] && out.on[h].via === 'mirror' && path.resolve(out.on[h].path) === path.resolve(mirror.file)) out.on[h] = null;
+    if (out.status === 'universal') { out.status = 'pending'; out.note = 'its copy for the other host is written at the next aos agents sync'; }
+    return out;
+  };
+  const row = p.rows.find((x) => x.id === id);
+  if (!row) return null;
+  const mine = unapplied(row);
+  const file = cacheFile(vault);
+  let cache = readCache(file);
+  if (!cache) {
+    cache = {
+      schema: SCHEMA, scannedAt: now.toISOString(), hosts: { claude: hosts.includes('claude'), codex: hosts.includes('codex') },
+      codexAgents: { on: !found.codexOff, reason: found.codexOff },
+      sync: { on: p.sync.on, reason: p.sync.reason, at: null, written: [], removed: [], errors: [] }, agents: p.rows.map(unapplied),
+    };
+  } else {
+    const rest = cache.agents.filter((a) => a && a.id !== id);
+    const yours = (a) => a.origin && (a.origin.scope === 'user' || a.origin.scope === 'mirror');
+    const at = rest.findIndex((a) => !yours(a) || String(a.id).localeCompare(id) > 0);
+    rest.splice(at === -1 ? rest.length : at, 0, mine);
+    cache.agents = rest;
+  }
+  writeCache(file, cache);
+  return mine;
+}
+
 /** Delete an edited mirror so the next sync writes it fresh (`aos agents reset <name>`), as the user's write: with a
  *  vault, the removal is recorded in every running duty's snapshot, and a mirror one of them changed refuses it whole. */
 function reset({ vault, home, userCfg = null, env = process.env, roots: r, id }) {
@@ -417,6 +460,6 @@ function isMirrorFile(file) {
 }
 
 module.exports = {
-  SCHEMA, agentsConfig, roots, discover, codexConfigRoles, plan, apply, sync, reset, isMirrorFile,
+  SCHEMA, agentsConfig, roots, discover, codexConfigRoles, plan, apply, sync, refreshRow, reset, isMirrorFile,
   cacheFile, readCache, writeCache, side,
 };

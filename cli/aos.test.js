@@ -1280,6 +1280,25 @@ test('uninstall --keep-vault removes config, plugin, launcher link, duty schedul
   assert.match(r.stdout, /removed .*agenticos\/graphify$/m);
 });
 
+// Final review F8: each agent's control folder (its allow.json "Always" rules, cards, queue) lives in the config home, out
+// of the vault (agents-chat D21). Uninstall removes it with the config, so a reinstall never inherits an old agent's rules.
+test('uninstall removes <config home>/agenticos-agents with the config, --keep-vault or not (F8)', () => {
+  const sb = initialized();
+  const ctl = path.join(sb.cfg, 'agenticos-agents', 'assistant');
+  fs.mkdirSync(path.join(ctl, 'cards'), { recursive: true });
+  fs.writeFileSync(path.join(ctl, 'allow.json'), '["Bash(git status --short)"]\n');
+  const r = aos(sb, ['uninstall', '--keep-vault', '--yes']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.existsSync(path.join(sb.cfg, 'agenticos-agents')), false);
+  assert.match(r.stdout, /removed .*agenticos-agents$/m);
+  // a partial uninstall keeps it: the agents still run on the other host
+  const part = initialized();
+  const keep = path.join(part.cfg, 'agenticos-agents', 'assistant');
+  fs.mkdirSync(keep, { recursive: true });
+  assert.equal(aos(part, ['uninstall', '--host', 'claude', '--yes']).status, 0);
+  assert.ok(fs.existsSync(keep));
+});
+
 test('uninstall deletes the vault only with the typed confirmation', () => {
   const sb = initialized();
   const kept = aos(sb, ['uninstall', '--yes']);

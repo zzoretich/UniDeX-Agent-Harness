@@ -59,9 +59,10 @@
  *     leaves nothing that holds the id); a name of 1 to NAME_MAX characters on one line; members comma-separated, none
  *     empty (UsageError), each an agents.json id and not the lead, each once. add: an agents.json id, not the lead nor
  *     `everyone` (which @everyone means), not in the group yet. remove: a member, never the lead.
- *   listGroups(vault, { env })  →  each group: { id, name, members, last: { id, kind, ts } | null, running, queued } (G8):
+ *   listGroups(vault, { env })  →  each group: { id, name, members, last: { id, kind, ts } | null, running, queued, stalled, stalledOn } (G8):
  *     `running` the lead and members whose live turn (its one-turn lock) serves this group, `queued` the inputs for this
- *     group waiting in their queues; one whose GROUP.md does not parse says why in `error`. `aos agent list --json` reports
+ *     group waiting in their queues, `stalledOn` the lead and members whose inputs for it wait with no live or starting
+ *     worker and no session held in Code, and `stalled` whether any do (final review F9); one whose GROUP.md does not parse says why in `error`. `aos agent list --json` reports
  *     them, so the HUD never reads a control folder.
  */
 const fs = require('fs');
@@ -416,10 +417,18 @@ function listGroups(vault, { env = process.env } = {}) {
       return !!(lock && lock.alive && lock.input && lock.input.group === id);
     });
     let queued = 0;
+    const stalledOn = [];
     for (const m of [LEAD, ...group.members]) {
-      try { queued += AT.readState(AT.approvalDir(m, env)).queue.filter((q) => q && q.group === id).length; } catch { /* no control folder yet */ }
+      try {
+        const dir = AT.approvalDir(m, env);
+        const st = AT.readState(dir);
+        const mine = st.queue.filter((q) => q && q.group === id).length;
+        queued += mine;
+        // its inputs wait on a worker that is neither live nor starting, nor a session held in Code (final review F9)
+        if (mine) { const lock = AT.lockInfo(dir); if (!(lock && lock.alive) && !AR().starting(st) && !AR().liveHold(st)) stalledOn.push(m); }
+      } catch { /* no control folder yet */ }
     }
-    out.push({ id, name: group.name, members: group.members, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null, running, queued, ...(error ? { error } : {}) });
+    out.push({ id, name: group.name, members: group.members, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null, running, queued, stalled: stalledOn.length > 0, stalledOn, ...(error ? { error } : {}) });
   }
   return out;
 }

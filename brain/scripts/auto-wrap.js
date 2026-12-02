@@ -27,6 +27,7 @@
  */
 
 const { PATHS } = require('./lib/hook-entry.js').hookEntry();
+const { agentSession } = require('./lib/hook-entry.js');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { extract } = require('./sdk/lib/qwen.js');
@@ -537,8 +538,11 @@ function draftPrefilteredCorrections({ transcriptText, sessionId }) {
  *  4. Drain the spool oldest-first and run the CURRENT session LAST, so working
  *     memory ends up describing this session.
  *  5. Spool only connection-class failures (wrap-queue's isRetryable).
+ * An agent's session opened in Code (AOS_AGENT_ID in `env`, hook-entry agentSession) is skipped first: that conversation
+ * is the agent's, never extracted into the user's brain (final review F4).
  */
-async function wrapCycle({ transcriptPath, sessionId, provider, deps = {} }) {
+async function wrapCycle({ transcriptPath, sessionId, provider, env = process.env, deps = {} }) {
+  if (agentSession(env)) return { status: 'skipped', reason: 'agent-session' };
   try { await (deps.pruneQueue || pruneQueue)(); } catch (_) { /* spool trouble is not wrap trouble */ }
   const p = provider || await getProvider('auto-wrap');
 
@@ -639,6 +643,7 @@ async function runDetached() {
 
 /** Hook mode: parse the SessionEnd envelope (mirrors auto-cost.js exactly), respawn detached. */
 function readStdinAndSpawn() {
+  if (agentSession()) process.exit(0); // an agent's session opened in Code: nothing to wrap (wrapCycle says so too)
   let raw = '';
   process.stdin.on('data', (c) => { raw += c; });
   process.stdin.on('end', () => {

@@ -190,17 +190,25 @@ function validate(routine, { agents } = {}) {
 /** The agents.json beside a routines folder (<vault>/brain/_index/agents.json for <vault>/brain/routines). */
 function defaultAgentsFile(dir) { return path.join(dir, '..', '_index', 'agents.json'); }
 
-/** The agent ids agents.json lists (lib/agents.js writes it on `aos agents sync`); none when it is missing or unreadable. */
-function agentIds(file) {
+/** The agent ids agents.json lists (lib/agents.js writes it on `aos agents sync`), or null when it is missing, unreadable
+ *  or another schema's: brain/_index is a per-machine cache, so not reading it says nothing about which agents exist. */
+function readAgentIds(file) {
   try {
     const c = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return c && c.schema === 1 && Array.isArray(c.agents) ? c.agents.map((a) => a && a.id).filter((id) => typeof id === 'string') : [];
-  } catch { return []; }
+    return c && c.schema === 1 && Array.isArray(c.agents) ? c.agents.map((a) => a && a.id).filter((id) => typeof id === 'string') : null;
+  } catch { return null; }
 }
 
-/** validate's options for `routine`: agents.json's ids (`agentsFile`), read only when it names an agent. */
+/** readAgentIds, none when it cannot be read (a group roster's check: no agent joins on a cache it cannot read). */
+function agentIds(file) { return readAgentIds(file) || []; }
+
+/** validate's options for `routine`: agents.json's ids (`agentsFile`), read only when it names an agent; when the file
+ *  cannot be read, the shape alone (as the HUD checks it), so a read failure never makes an agent routine invalid and
+ *  `routines sync` never unschedules it for one (agents-chat final review F6). */
 function knownAgents(routine, agentsFile) {
-  return agentsFile && routine && routine.agent !== undefined ? { agents: agentIds(agentsFile) } : {};
+  if (!agentsFile || !routine || routine.agent === undefined) return {};
+  const agents = readAgentIds(agentsFile);
+  return agents ? { agents } : {};
 }
 
 /** `agentsFile`: the agents.json an `agent:` is checked against (list and read pass the one beside their folder). */

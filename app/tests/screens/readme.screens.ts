@@ -99,9 +99,12 @@ test.describe("the Workbench", () => {
     const ctl = path.join(FX.claude, "agenticos-agents", "persona");
     write(path.join(ctl, "state.json"), `${JSON.stringify({ schema: 1, sessions: { direct: { host: "claude", id: session } }, queue: [], held: null }, null, 2)}\n`);
     write(path.join(ctl, "runs.jsonl"), jsonl([{ ts: at(41), run: "run_s1", host: "claude", model: "claude-sonnet-5", session, usd: 0.04, status: "ok", ms: 38_000 }]));
+    // One group chat, as `aos agent group new` makes it (the Chief of Staff leads it), so GROUPS lists a real row.
+    execFileSync("/bin/sh", [FX.v("brain/scripts/bin/aos"), "agent", "group", "new", "crew", "--name", "The crew", "--members", "assistant"], { env: appEnv({ AOS_HEADLESS: undefined }), stdio: "ignore" });
     await openTab(h.win, "agent-teams");
     await content(h.win).locator(".aos-ag-hero").click();
     await expect(content(h.win).locator(".aos-ag-list .aos-ag-row[data-key='assistant'] .aos-ag-name")).toHaveText("assistant");
+    await expect(content(h.win).locator(".aos-ag-list .aos-ag-row[data-key='group:crew']")).toHaveCount(1);
     await expect(content(h.win).locator(".aos-ag-main .aos-ag-gate")).toHaveCount(2);
     await expect(content(h.win).locator(".aos-ag-panel .aos-ag-convo")).toHaveText(/^Its conversation is a Claude Code session/);
     await h.win.waitForTimeout(1500);

@@ -372,6 +372,26 @@ test('wrapCycle with provider ollama that never comes up: ledger skipped/ollama-
   await q.resolve('sess-ol');
 });
 
+// Final review F4: Open in Code runs an agent's session (the Chief of Staff's chat session too) with AOS_AGENT_ID set
+// (agent-manage.js attachAgent). Its session end never extracts that conversation into the user's brain: no provider
+// call, no memory, no banner, no spool.
+test('wrapCycle for a session with AOS_AGENT_ID set (Open in Code) writes nothing and calls no provider (F4)', async () => {
+  const before = fs.readFileSync(SESSION_PATH, 'utf8');
+  const transcript = path.join(TMP, 'agent.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'you are assistant: remember that I hate Mondays' }] } }) + '\n');
+  let called = 0;
+  const SPY = { ...CLAUDE, chat: async () => { called++; return JSON.stringify(GOOD_EXTRACTION); } };
+  for (const id of ['assistant', 'persona']) {
+    const out = await wrapCycle({ transcriptPath: transcript, sessionId: `sess-agent-${id}`, provider: SPY, env: { AOS_AGENT_ID: id },
+      deps: { pruneQueue: async () => ({ dropped: 0 }), waitForOllama: async () => true } });
+    assert.deepEqual(out, { status: 'skipped', reason: 'agent-session' }, id);
+  }
+  assert.equal(called, 0);
+  assert.equal(fs.readFileSync(SESSION_PATH, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.join(TMP, 'brain', 'memory', 'feedback')), []);
+  assert.ok(!q.peek().some((r) => /^sess-agent-/.test(r.sessionId)));
+});
+
 test('wrap-session.js resets SESSION.md and thereby clears the Wrap Status banner', () => {
   const { spawnSync } = require('child_process');
   writeWrapStatus('sess-ws', 'none');

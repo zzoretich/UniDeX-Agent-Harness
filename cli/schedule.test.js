@@ -68,6 +68,23 @@ test('listRoutines reads the vault store; installable keeps enabled + valid only
   assert.deepEqual(S.listRoutines({ vault: fs.mkdtempSync(path.join(os.tmpdir(), 'empty-')) }), []);
 });
 
+// Final review F6: brain/_index is a per-machine cache. An agent routine stays installable when agents.json is missing or
+// unreadable, so `aos routines sync` (and the one `aos upgrade` runs) never unschedules it because of a read failure.
+test('an agent routine stays installable when agents.json is missing or unreadable (F6)', () => {
+  const v = vault([]);
+  const index = path.join(v.dir, 'brain', '_index', 'agents.json');
+  fs.writeFileSync(index, JSON.stringify({ schema: 1, agents: [{ id: 'assistant' }] }));
+  store.write({ slug: 'digest', schema: 1, name: 'Digest', kind: 'prompt', schedule: '0 8 * * 1', enabled: true, agent: 'assistant', body: 'List the reading list.', errors: [] }, { dir: path.join(v.dir, 'brain', 'routines') });
+  const slugs = () => S.installable(S.listRoutines({ vault: v.dir })).map((r) => r.slug);
+  assert.deepEqual(slugs(), ['digest']);
+  for (const [what, write] of [['missing', () => fs.rmSync(index)], ['torn', () => fs.writeFileSync(index, '{ torn')], ['a newer schema', () => fs.writeFileSync(index, JSON.stringify({ schema: 2 }))]]) {
+    write();
+    assert.deepEqual(slugs(), ['digest'], what);
+  }
+  fs.writeFileSync(index, JSON.stringify({ schema: 1, agents: [{ id: 'researcher' }] }));
+  assert.deepEqual(slugs(), [], 'an agents.json that reads and lacks the agent still makes it invalid');
+});
+
 test('renderLaunchd: generic template, label, runner argv, calendar from the cron expression, no placeholder left', () => {
   const xml = S.renderLaunchd(R.sitrep, VARS);
   assert.match(xml, /<key>Label<\/key><string>com\.agenticos\.sitrep<\/string>/);

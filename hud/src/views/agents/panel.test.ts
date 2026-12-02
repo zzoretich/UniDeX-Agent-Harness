@@ -167,7 +167,7 @@ test("settings: today's seat pickers and host pills", async () => {
   // Host pills: its Claude Code file, no Codex one; ❯_ per enabled host, the Codex one off and saying why.
   assert.deepEqual(s.find("aos-aw-hostpill").map((e) => [e.text, e.cls.has("is-on")]), [["claude", true], ["codex", false]]);
   assert.deepEqual(s.find("aos-aw-run").map((b) => [b.text, b.disabled]), [["❯_ claude", false], ["❯_ codex", true]]);
-  assert.equal(s.find("aos-aw-run")[1].attrs.get("title"), "dev-builder has no Codex file: sync now copies it");
+  assert.equal(s.find("aos-aw-run")[1].attrs.get("title"), "dev-builder has no Codex file: the next agents sync copies it");
   s.press("❯_ claude");
   assert.deepEqual(calls.starts, [["claude --agent dev-builder", "claude"]]);
   assert.match(s.one("aos-ag-convo").text, /Claude Code session/);
@@ -207,6 +207,10 @@ test("working folders: a picker of vault folders runs set", async () => {
   const w = sec(root, "workdirs");
   assert.equal(w.one("aos-ag-pshead").text, "Working folders");
   assert.match(w.one("aos-ag-pnote").text, /persona\/agents\/assistant\//);
+  // final review F13: never that Codex refuses a write outside: its own review decides, with no card; reads never ask
+  assert.match(w.one("aos-ag-pnote").text, /On Codex, its sandbox keeps it to these folders, and when it asks to go outside, Codex's own review decides, with no card\./);
+  assert.match(w.one("aos-ag-pnote").text, /reads do not ask/);
+  assert.doesNotMatch(w.one("aos-ag-pnote").text, /refused/);
   // Each folder it has, with Remove; the picker offers only the folders the runtime takes and it does not have yet.
   assert.deepEqual(w.find("aos-ag-workdir").map((e) => e.one("aos-ag-workdirname").text), ["notes"]);
   const sel = w.select();
@@ -438,6 +442,10 @@ test("a lead's panel has its team's items and channel", async () => {
   box.fire("keydown", { key: "Enter" });
   assert.deepEqual(calls.acts.map((a) => [a.key, a.args]), [["post:dev", ["post", "dev", "--from", "user", "--kind", "note", "--no-lead-row", "@lead ship it"]]]);
   assert.match(ch.one("aos-at-hint").text, /not into this chat/);
+  // final review F11: while the post runs the box is read-only, never disabled, so a redraw can put the keyboard back in it
+  const posting = (await harness("dev-lead", { teamBusy: (k) => k === "post:dev" })).ctx;
+  const busyBox = draw(posting).find("aos-ag-psec").find((x) => x.attrs.get("data-sec") === "channel")!.all().find((e) => e.tag === "textarea")! as unknown as { disabled: boolean; readOnly?: boolean };
+  assert.deepEqual([busyBox.disabled, busyBox.readOnly], [false, true]);
   // The Chief of Staff leads its own team (D30): its panel holds that team's items and channel.
   assert.deepEqual(sections(draw((await harness(PERSONA_ID)).ctx)).filter((s) => /:/.test(String(s))), ["team:office", "items:office", "channel:office"]);
   // An agent that leads no team has none.
@@ -683,7 +691,7 @@ function profile(agent: AgentRow | null, teams: Team[], o: {
   const id = agent?.id ?? o.id ?? "x";
   const row = {
     id, name: agent?.name ?? id, about: "", colour: "", status: "idle" as const, needs: null, since: null, last: null, lastKind: null, lastTs: null, cards: 0, gates: 0,
-    host: null, held: false, queued: 0, readOnly: !!o.plugin, noAgent: !agent, lead: false,
+    host: null, held: false, queued: 0, stalled: false, readOnly: !!o.plugin, noAgent: !agent, lead: false,
   };
   const draw = () => {
     const root = new El("aside");
@@ -824,15 +832,15 @@ test("settings: a plugin agent is its host pills and HOSTS only; seated in a tea
   for (const cls of ["aos-aw-seatin", "aos-aw-sharechip"]) assert.equal(p.root.find(cls).length, 0, cls);
 });
 
-test("settings: a disabled ❯_ says sync now copies the agent only for one of yours waiting to be shared; otherwise why, or nothing", async () => {
+test("settings: a disabled ❯_ says the next agents sync copies the agent only for one of yours waiting to be shared; otherwise why, or nothing", async () => {
   const teams = await fixture();
   const title = (a: AgentRow, sharing: boolean) => {
     const b = profile(a, teams, { hosts: ["claude", "codex"], sharing, plugin: a.origin.scope === "plugin" || a.origin.scope === "config" }).root.find("aos-aw-run").find((x) => x.attrs.get("data-host") === "codex");
     assert.ok(b?.disabled, a.id);
     return b.attrs.get("title");
   };
-  assert.equal(title(agentRow("scout"), true), "scout has no Codex file: sync now copies it");
-  assert.equal(title(agentRow("scout"), false), "scout has no Codex file", "sharing off: sync now copies nothing");
+  assert.equal(title(agentRow("scout"), true), "scout has no Codex file: the next agents sync copies it");
+  assert.equal(title(agentRow("scout"), false), "scout has no Codex file", "sharing off: a sync copies nothing");
   assert.equal(title({ ...agentRow("scout"), status: "excluded" }, true), "scout has no Codex file: it is not shared");
   assert.equal(title(agentRow("kit:helper"), true), "helper has no Codex file: it is listed from kit, not copied");
   for (const status of ["invalid", "edited", "differs", "error", "listed"]) assert.equal(title({ ...agentRow("scout"), status }, true), "scout has no Codex file", status);
@@ -862,7 +870,7 @@ test("settings: a seat whose agent is missing says so, and never calls it missin
   seat.press(/^Resume seat$/);
   assert.deepEqual(p.acts.map((a) => [a.key, a.args]), [["pause:ops:scout", ["resume", "ops", "scout"]]]);
   const unscanned = profile(null, teams, { id: "ops-scout", agents: parseAgents(null) }).root;
-  assert.equal(unscanned.one("aos-aw-noagentnote").text, "the agents list is not scanned yet — sync now builds it; this seat runs ops-scout");
+  assert.equal(unscanned.one("aos-aw-noagentnote").text, "the agents list is not scanned yet: it fills in on its own (aos agents sync does it now); this seat runs ops-scout");
   assert.doesNotMatch(unscanned.text, /not one of your agents/);
 });
 

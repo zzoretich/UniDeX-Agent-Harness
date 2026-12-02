@@ -22,8 +22,10 @@
  *     allow.json holds. The Chief of Staff's write rules are the duties' scope (duty-guard.js claudeTools), which never
  *     names a guarded file: instruction-guard denies those headless anyway; it alone also gets agent_ask and agent_read
  *     (D22). allow.json's rules each pass agent-approve.js ruleRefusal first (a hand edit or an older writer never widens
- *     a turn). deniedFor(id) is the --disallowedTools list: the chat folder's thread.jsonl, which only the runtime writes,
- *     and for any other agent agent_ask and agent_read, denied outright rather than sent to a card.
+ *     a turn). deniedFor(id, writableFor(vault, id)) is the --disallowedTools list: the chat folder's thread.jsonl, which
+ *     only the runtime writes, every dot-path under each folder the turn may write (its chat folder and working folders;
+ *     the Chief of Staff's, its chat folder and the duties' folders), so no turn plants a .git config, and for any other
+ *     agent agent_ask and agent_read, denied outright rather than sent to a card.
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
  *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops, model,
  *     budget }; model and budget only on a routine input (run-routine: the routine's own, for its turn: §4.5). Under
@@ -126,8 +128,11 @@
  *     loses its invisible characters first (invisible.js; line breaks and tabs stay), as every row an agent writes for
  *     the user does.
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
- *   listThreads(vault, { env, now })  →  each agent: { id, running, run, held, queued, queuedBy, workdirs, sessionHost,
- *     last, weekUsd, weekRuns }, so the HUD never reads the config home. `queued` counts every input waiting, `queuedBy`
+ *   listThreads(vault, { env, now })  →  each agent: { id, running, run, held, queued, queuedBy, starting, stalled, workdirs,
+ *     sessionHost, last, weekUsd, weekRuns }, so the HUD never reads the config home. `starting`: a worker's spawn marker
+ *     is fresh (starting()); `stalled`: inputs are queued with no live lock, no worker starting and no session held in
+ *     Code, so nothing drains them until a send, stop or agent_ask reaps (final review F9); the read reaps nothing.
+ *     `queued` counts every input waiting, `queuedBy`
  *     the same by the session each will run in (`direct`, `group:<g>`: a queue entry carries its group), so a member's own
  *     chat counts only its own. weekUsd and weekRuns are weekSpend's: its last 7 days of turns from runs.jsonl (the Agents
  *     panel's spend, which no turn can write).
@@ -160,6 +165,10 @@ const ERR_TAIL = 4000;
 /** The duty-guard snapshot a Codex chat turn runs under: agents-chat-<id>, one per agent (one turn each: the one-turn
  *  lock), so two agents' turns never share one. */
 const GUARD_SLUG = 'agents-chat';
+/** A Codex chat turn's longest life as its guard snapshot records it (duty-guard lifeMs). A turn has no limit of its own,
+ *  so this stands in for one: a dead turn's snapshot older than this restores nothing (it cannot tell the turn's writes
+ *  from the user's own made since); it is quarantined with a notice listing what differs (final review F5). */
+const AGENT_TURN_LIFE_MS = 60 * 60 * 1000;
 const HOST_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 /** Tools that write (Bash can write anywhere): never in an agent's allowlist, whatever its file or allow.json says. */
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash']);
@@ -355,12 +364,23 @@ function areaRefusal(rel) {
 function workdirRefusal(rel) {
   const WA = require('./write-areas.js');
   const f = WA.fold(rel);
-  const under = (g) => f === g || f.startsWith(`${g}/`);
-  const area = Object.keys(RUNTIME_FOLDERS).find(under);
+  const area = Object.keys(RUNTIME_FOLDERS).find((g) => f === g || f.startsWith(`${g}/`));
   if (area) return `the runtime's (${area}/: ${RUNTIME_FOLDERS[area]})`;
-  const feed = SESSION_FEEDS.find(under);
+  return feedRefusal(rel) || areaRefusal(rel);
+}
+
+/** Why a vault-relative path feeds every session, or null: one equal to or under a SESSION_FEEDS folder (compared folded),
+ *  and with `names` a file write-areas.js LOCAL_DENY names (CLAUDE.md, AGENTS.md, AGENTICOS.md, MEMORY.md) at any depth.
+ *  workdirRefusal asks for the folders; an Always file rule for both (agent-approve.js relRefusal, final review F2). */
+function feedRefusal(rel, { names = false } = {}) {
+  const WA = require('./write-areas.js');
+  const f = WA.fold(rel);
+  const feed = SESSION_FEEDS.find((g) => f === g || f.startsWith(`${g}/`));
   if (feed) return `it feeds every session (${feed}/: ${WA.LOCAL_DENY.find((d) => d.label === `${feed}/`).why})`;
-  return areaRefusal(rel);
+  if (!names) return null;
+  const base = f.split('/').pop();
+  const named = WA.LOCAL_DENY.find((d) => !d.dir && WA.fold(d.label) === base);
+  return named ? `it feeds every session (a file named ${named.label})` : null;
 }
 
 /** The agent's working folders from its agent.json (in the control folder, never the vault), vault-relative, each
@@ -414,11 +434,35 @@ function allowedFor(vault, id, host = 'claude', { env = process.env, dirs } = {}
   return host === 'codex' ? [] : out;
 }
 
-/** A Claude turn's --disallowedTools: its thread, which only the runtime writes (the chat folder is otherwise its own),
- *  and for any agent but the Chief of Staff its handoff tools (D22), so a call is denied outright, never a card. */
-function deniedFor(id) {
-  const thread = `${chatRel(checkId(id))}/thread.jsonl`;
-  return [`Edit(${thread})`, `Write(${thread})`, ...(id === AT.PERSONA_ID ? [] : CHIEF_TOOLS)];
+/** The folders a Claude turn of `id` may write, vault-relative: its chat folder and its working folders; the Chief of
+ *  Staff's chat folder and the folders of the duties' scope (duty-guard writeScope). */
+function writableFor(vault, id, { env = process.env } = {}) {
+  checkId(id);
+  const out = [chatRel(id)];
+  const more = id === AT.PERSONA_ID
+    ? require('../persona/duty-guard.js').writeScope({ vault }).entries.filter((e) => e.dir).map((e) => e.rel)
+    : workdirsOf(vault, id, { env });
+  for (const rel of more) if (!out.includes(rel)) out.push(rel);
+  return out;
+}
+
+/** A Claude turn's --disallowedTools: its thread, which only the runtime writes (the chat folder is otherwise its own);
+ *  every dot-path under its chat folder and each of `folders` (writableFor: .git/** and any .* file or folder, Claude's
+ *  gitignore-style rules, so no turn plants a git config whose command a read-only `git status` would run, final review
+ *  F3), relative and, with `vault`, absolute through each form of its path (duty-guard vaultForms: a relative rule did
+ *  not match through a symlinked vault in duty-guard's live probe, and a deny must match); and for any agent but the
+ *  Chief of Staff its handoff tools (D22), so a call is denied outright, never a card. */
+function deniedFor(id, folders = [], { vault } = {}) {
+  const chat = chatRel(checkId(id));
+  const thread = `${chat}/thread.jsonl`;
+  const forms = vault ? require('../persona/duty-guard.js').vaultForms(vault) : [];
+  const dots = [];
+  for (const rel of [chat, ...folders]) {
+    for (const at of [rel, ...forms.map((v) => `/${v}/${rel}`)]) {
+      for (const t of ['Edit', 'Write']) for (const p of ['**/.*', '**/.*/**']) { const r = `${t}(${at}/${p})`; if (!dots.includes(r)) dots.push(r); }
+    }
+  }
+  return [`Edit(${thread})`, `Write(${thread})`, ...dots, ...(id === AT.PERSONA_ID ? [] : CHIEF_TOOLS)];
 }
 
 /** A Codex turn's --add-dir folders (absolute, made when missing): the workdirs; for the Chief of Staff the duties' scope
@@ -965,7 +1009,7 @@ function guardTurn(vault, env, notify, id) {
   const G = require('../persona/duty-guard.js');
   const slug = `${GUARD_SLUG}-${id}`;
   const dir = G.guardDir(slug, G.configHome(env));
-  G.snapshot({ vault, slug, dir, hostRoots: G.hostInstructionRoots(vault, env), notify });
+  G.snapshot({ vault, slug, dir, hostRoots: G.hostInstructionRoots(vault, env), lifeMs: AGENT_TURN_LIFE_MS, notify });
   let result = null;
   return {
     check() {
@@ -1059,7 +1103,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     built = H.agentArgs(who.host, {
       agent: who.agent, persona: who.persona, system, prompt: promptFor(input, group, id), context, session, newSession, model: who.model, effort: who.effort,
       budget: claude ? money(input.budget, money(agents.perTurnUsd, 1)) : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
-      disallowed: claude ? [...deniedFor(id), ...(group ? GR.groupDenied(group.id) : [])] : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
+      disallowed: claude ? [...deniedFor(id, writableFor(vault, id, { env }), { vault }), ...(group ? GR.groupDenied(group.id) : [])] : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
     });
   } catch (e) {
     if (e instanceof T.Refusal) return capped(`${label} cannot run`, e.message);
@@ -1359,8 +1403,12 @@ function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
     const week = weekSpend(P.ctl, now);
     const queuedBy = {};
     for (const q of st.queue) { const k = groupOf(q) ? `group:${groupOf(q)}` : DIRECT; queuedBy[k] = (queuedBy[k] || 0) + 1; }
+    const held = liveHold(st);
+    const start = starting(st);
     return {
-      id, running: live, run: live ? lock.run || null : null, held: liveHold(st), queued: st.queue.length, queuedBy, workdirs: workdirsOf(vault, id, { env }),
+      id, running: live, run: live ? lock.run || null : null, held, queued: st.queue.length, queuedBy, workdirs: workdirsOf(vault, id, { env }),
+      // final review F9: queued inputs with no live or starting worker (and no session held in Code) wait for a send
+      starting: start, stalled: st.queue.length > 0 && !live && !start && !held,
       sessionHost: saved && H.HOSTS.includes(saved.host) ? saved.host : null, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null,
       weekUsd: week.usd, weekRuns: week.runs,
     };
@@ -1368,9 +1416,9 @@ function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
 }
 
 module.exports = {
-  resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, routineIn, noteRow, listThreads, weekSpend,
+  resolveAgent, allowedFor, deniedFor, writableFor, workdirsOf, workdirRefusal, feedRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, routineIn, noteRow, listThreads, weekSpend,
   nativeHosts, workerFailed,
-  pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
+  pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENT_TURN_LIFE_MS, AGENTICOS_TOOLS, CHIEF_TOOLS,
   READ_TOOLS, WRITE_TOOLS, FROM_RE, REF_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS, threadOf,
   // what agent-manage.js reads
   checkId, defaultConfig, chatRel, liveHold, starting, deliverAnswers, NAME_MAX, HOST_NAMES,

@@ -933,6 +933,12 @@ test.describe("Agents with the Agents chat surface on", () => {
     await expect(log().locator(".aos-ag-msg.is-you").last().locator(".aos-ag-msgtext")).toHaveText("Which comes first?");
     await expect(log().locator(".aos-ag-msg.is-agent").last().locator(".aos-ag-msgtext")).toHaveText(REPLY, { timeout: 20_000 });
     await expect(box).toBeFocused();
+    // Final review F11: the reply is spoken once, through the tab's one live region outside what each redraw rebuilds.
+    const region = app().win.locator("[data-announce]");
+    await expect(region).toHaveCount(1);
+    await expect(region).toHaveAttribute("aria-live", "polite");
+    await expect(region).toHaveText(`assistant: ${REPLY}`);
+    await expect(log()).not.toHaveAttribute("role", "log");
     // The turn ran as the agent, headless, with the approve tool as its prompt tool (D11).
     const call = claudeCalls().find((c) => c.argv.includes("--agent") && c.argv[c.argv.indexOf("--agent") + 1] === "assistant");
     expect(call).toBeTruthy();
@@ -972,9 +978,22 @@ test.describe("Agents with the Agents chat surface on", () => {
       await expect(card.locator(".aos-ag-cardbody")).toHaveText("git status --short");
       await expect(card.locator("button")).toHaveText(["Allow once", "Always allow", "Deny"]);
       await expect(card.locator(".aos-ag-cardrule")).toHaveText("Always adds Bash(git status --short) to its allow list");
-      await card.locator("button", { hasText: "Allow once" }).click();
+      // Final review F11: a redraw (here the agents list rewritten, as a sync lands; a row landing or the clock alike)
+      // keeps the keyboard on the card's Allow once, by its data-focus key.
+      const allow = card.locator("button", { hasText: "Allow once" });
+      await allow.focus();
+      await expect(allow).toBeFocused();
+      const old = await main().elementHandle();
+      fs.writeFileSync(FX.v(AGENTS), fs.readFileSync(FX.v(AGENTS)));
+      await expect.poll(() => old!.evaluate((e) => e.isConnected)).toBe(false);
+      await expect(log().locator(".aos-ag-card.is-approval.is-open button", { hasText: "Allow once" })).toBeFocused();
+      // Answered from the keyboard: its button goes, and the keyboard stays on its card, never on the page.
+      await app().win.keyboard.press("Enter");
       await expect.poll(() => out, { timeout: 15_000 }).toContain('"behavior":"allow"');
-      await expect(log().locator(".aos-ag-card.is-approval").last().locator(".aos-ag-cardout")).toHaveText("Allowed once");
+      const answered = log().locator(".aos-ag-card.is-approval").last();
+      await expect(answered.locator(".aos-ag-cardout")).toHaveText("Allowed once");
+      await expect(answered).toBeFocused();
+      // F1: the Allow named the body it showed, and the runtime took it (a mismatch would leave the card open)
       expect(rowsOf("assistant").filter((r) => r.kind === "decision").pop()).toMatchObject({ choice: "allow", by: "user" });
     } finally {
       child.kill();

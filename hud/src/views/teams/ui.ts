@@ -163,12 +163,13 @@ export function postRow(parent: HTMLElement, t: Team, p: Post, now: Date, showIt
  * One button per enabled host that has a command; a single host drops the host name from the label. Nothing renders
  * when no host has one, unless `none` says why.
  */
-export function hostButtons(parent: HTMLElement, ctx: TeamsCtx, label: string, commandFor: (h: SessionHost) => string | null, title: (h: SessionHost, cmd: string) => string, none?: string): void {
+export function hostButtons(parent: HTMLElement, ctx: TeamsCtx, label: string, commandFor: (h: SessionHost) => string | null, title: (h: SessionHost, cmd: string) => string, none?: string, focus?: string): void {
   const list = ctx.hosts.map((h) => ({ h, cmd: commandFor(h) })).filter((x): x is { h: SessionHost; cmd: string } => !!x.cmd);
   if (!list.length) { if (none) parent.createSpan({ cls: "aos-dim aos-at-hint", text: none }); return; }
   for (const { h, cmd } of list) {
     const text = ctx.hosts.length > 1 ? `${label} ❯_ ${h}` : `${label} ❯_`;
-    const b = parent.createEl("button", { cls: "aos-ws-action aos-at-btn", text, attr: { title: title(h, cmd) } });
+    // `focus`: a data-focus key per host, so a view that redraws can put the keyboard back on the button (Agents F11)
+    const b = parent.createEl("button", { cls: "aos-ws-action aos-at-btn", text, attr: { title: title(h, cmd), ...(focus ? { "data-focus": `${focus}:${h}` } : {}) } });
     b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); ctx.term(cmd, h); });
   }
 }

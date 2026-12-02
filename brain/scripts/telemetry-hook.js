@@ -100,6 +100,9 @@ function ensureHeader(sessionId, extra = {}) {
     // Codex's hook payload names the model on every event; Claude Code's does not. Costing reads it back.
     model: typeof extra.model === 'string' && extra.model ? extra.model : null,
   };
+  // An agent's Open in Code session (aos agent attach sets AOS_AGENT_ID): reconcile-sessions reads this to leave it out
+  // of auto-wrap, whatever env a later sweep runs in (final fix 2 N1). No key for the user's own sessions.
+  if (typeof process.env.AOS_AGENT_ID === 'string' && process.env.AOS_AGENT_ID) header.agent = process.env.AOS_AGENT_ID;
   // Quitting the Codex TUI fires no SessionEnd for this thread: record the Codex process so reconcile-sessions can
   // finalize the run once it exits (spec 2026-09-23-codex-session-close-on-exit-design D1). null = not found.
   if (header.host === 'codex') {

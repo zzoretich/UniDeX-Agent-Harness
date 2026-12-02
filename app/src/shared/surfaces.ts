@@ -506,7 +506,7 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "agent-chat",
     label: "Agents chat",
-    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on, and group chats' messages and members (spec 2026-11-29-agents-chat §4.6, §4.7, §4.8)",
+    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, GroupChat.ts, GroupPanel.ts, ui/NewAgentModal.ts, ui/NewGroupModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on, and group chats' messages and members (spec 2026-11-29-agents-chat §4.6, §4.7, §4.8)",
     // The runtime writes, never the page: agent.js appends rows to persona/agents/<id>/thread.jsonl and keeps each agent's
     // control files (state, lock, workdirs, cards, allow list) in <config home>/agenticos-agents/<id>/, outside the vault;
     // `new` writes one agent file in a host's agents folder and a seat in the Chief of Staff's TEAM.md; an approved
@@ -520,8 +520,8 @@ export const SURFACES: readonly Surface[] = [
       { script: "agent.js", args: argv("decide", AGENT, CARD, /allow|deny/) },
       // Always names the rule the card showed: the runtime refuses it unless it is the rule the request holds.
       { script: "agent.js", args: argv("decide", AGENT, CARD, "always", "--rule", RULE) },
-      // An instructions card's Allow names the SHA-256 of the text the page rendered: the runtime refuses it unless that is
-      // the text the request holds, since an agent can rewrite the row the page shows.
+      // Every Allow names the SHA-256 of the body the page rendered (an approval card's too, final review F1): the runtime
+      // refuses it unless that is the body the request holds, since an agent can rewrite the row the page shows.
       // The page waits up to agentWriter DECIDE_TIMEOUT_MS (10 min) for any decide: a routine card's Create runs aos routines
       // sync inside it (launchctl or crontab, no limit of their own), and main sets no limit on a spawn.
       { script: "agent.js", args: argv("decide", AGENT, CARD, "allow", "--expect", HEX64) },
@@ -546,11 +546,16 @@ export const SURFACES: readonly Surface[] = [
       { script: "agent.js", args: argv("group", "add", GROUP, AGENT) },
       { script: "agent.js", args: argv("group", "remove", GROUP, AGENT) },
     ],
-    // Off until its live check on each host (spec §4.7): a Claude Code agent and a Codex agent each answer a message, have
-    // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns; the
-    // Chief of Staff turned off and back on from the hero; a group made, a message routed to the lead and an @mention to
-    // one member.
-    verified: false,
+    // On since its live check on each host (2026-12-01, spec §4.7), through the exact argv the page builds. Claude Code: an
+    // agent made with New agent answered a message; one card was answered Always (its exact rule kept, and it applied from
+    // the next turn) and one was denied; the Chief of Staff's agent_ask round-tripped, and a late answer, sent after the
+    // 600 s wait ran out, reported back to its chat; Open in Code resumed the session in a terminal and its turn was copied
+    // into the chat on exit. Codex: an agent made with --host codex answered a message, and Open in Code resumed `codex
+    // resume <session>` and copied its turn on exit. Groups: one made with --members; with the Chief of Staff off, a message
+    // naming nobody got the no-lead notice, and with it back on, the lead's answer in the group's own session; an @member
+    // message reached that member only. Not checked live: a codex-blocked card (Codex's own automatic review approved the
+    // action, so no card came), set --workdirs and stop.
+    verified: true,
   },
   {
     id: "files",

@@ -15,6 +15,7 @@ import { usd } from "../../data/teams";
 import { errorLine, since } from "../teams/ui";
 import type { AgentRun } from "./Cards";
 import { avatar, initial } from "./List";
+import { chiefOffNote } from "./GroupChat";
 
 /** The panel's place the tab keeps between redraws: the agent picked in Add, per group. */
 export interface GroupPanelUi { addPick: Map<string, string> }
@@ -27,7 +28,9 @@ export interface GroupPanelCtx {
   agents: readonly { id: string; name: string }[];
   /** The Chief of Staff's name: it leads the group. */
   leadName: string;
+  /** The Chief of Staff is off, and whether it was ever set up (D19). */
   personaOff: boolean;
+  personaSetUp?: boolean;
   /** agents.maxHops: how many handoffs end a chain. */
   maxHops: number;
   name(id: string): string;
@@ -146,7 +149,7 @@ function routing(host: HTMLElement, ctx: GroupPanelCtx): void {
     cls: "aos-ag-ptext",
     text: `A message naming nobody goes to ${ctx.leadName}, which leads the group and hands members work. @name goes to that member only, and @everyone to all. Agents' replies wake nobody: only the lead's handoffs do, and a chain stops after ${ctx.maxHops} handoffs.`,
   });
-  if (ctx.personaOff) sec.createDiv({ cls: "aos-ag-pnote is-warn", text: "The Chief of Staff is off: a message naming nobody gets no answer until it is back. @name still reaches a member." });
+  if (ctx.personaOff) sec.createDiv({ cls: "aos-ag-pnote is-warn", text: chiefOffNote(ctx.personaSetUp) });
 }
 
 /** Routines: each member's agent routines, under its name, read-only, each a link to the Routines tab. */
