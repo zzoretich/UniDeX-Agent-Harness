@@ -194,8 +194,11 @@ function working(host: HTMLElement, ctx: GroupChatCtx): void {
   const keys = targets.map((id) => `stop:${id}`);
   const busy = keys.some((k) => ctx.busy(k));
   const tnames = targets.map((id) => ctx.name(id));
-  const title = !running.length ? `Drop the messages waiting for ${and(tnames)}`
-    : names.length === 1 ? `Stop ${names[0]}'s turn and drop the messages waiting for it` : `Stop the turns of ${and(names)} and drop the messages waiting for them`;
+  // `stop <member>` drops that member's whole queue: its own chat's and other groups' messages too, not only this group's.
+  const all = " (all of its queued messages, from its own chat and other groups too)";
+  const allMany = " (all of their queued messages, from their own chats and other groups too)";
+  const title = !running.length ? `Drop the messages waiting for ${and(tnames)}${tnames.length === 1 ? all : allMany}`
+    : names.length === 1 ? `Stop ${names[0]}'s turn and drop the messages waiting for it${all}` : `Stop the turns of ${and(names)} and drop the messages waiting for them${allMany}`;
   const b = el.createEl("button", { cls: "aos-ag-btn aos-ag-stop", text: busy ? "Stopping…" : "Stop", attr: { type: "button", title, "data-focus": "stop" } });
   b.disabled = busy;
   b.addEventListener("click", () => {

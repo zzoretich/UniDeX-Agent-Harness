@@ -299,7 +299,7 @@ test("the group chat's Stop runs stop <id> for each running member through the t
   assert.equal(line.one("aos-ag-queued").text, "2 messages waiting");
   const stop = line.one("aos-ag-stop");
   assert.equal(stop.text, "Stop");
-  assert.equal(stop.attrs.get("title"), "Stop the turns of Chief and Assistant and drop the messages waiting for them");
+  assert.equal(stop.attrs.get("title"), "Stop the turns of Chief and Assistant and drop the messages waiting for them (all of their queued messages, from their own chats and other groups too)");
   stop.fire("click");
   await h.ran;
   assert.deepEqual(h.calls.runs.map((r) => [r.key, r.args]), [["stop:persona", ["stop", "persona"]], ["stop:assistant", ["stop", "assistant"]]]);
@@ -344,7 +344,7 @@ test("a group's stalled inputs read N waiting: send a message to run them, or St
   assert.equal(line.find("aos-ag-workingtext").length, 0);
   assert.equal(line.one("aos-ag-queued").text, "2 waiting: send a message to run them, or Stop");
   const stop = line.one("aos-ag-stop");
-  assert.equal(stop.attrs.get("title"), "Drop the messages waiting for researcher");
+  assert.equal(stop.attrs.get("title"), "Drop the messages waiting for researcher (all of its queued messages, from its own chat and other groups too)");
   stop.fire("click");
   await h.ran;
   assert.deepEqual(h.calls.runs.map((r) => r.args), [["stop", "researcher"]]);
