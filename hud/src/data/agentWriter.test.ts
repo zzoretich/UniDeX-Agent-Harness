@@ -6,7 +6,7 @@ import * as path from "path";
 import { createRequire } from "module";
 import {
   AGENT_CLI, LIST_ARGS, RESERVED_IDS, BUILT_IN_NAMES, agentRunner, sendArgs, decideArgs, setWorkdirsArgs, stopArgs, newAgentArgs, attachArgs,
-  attachCommand, agentIdFrom,
+  attachCommand, agentIdFrom, GROUP_ID_RE, groupSendArgs, newGroupArgs, groupAddArgs, groupRemoveArgs, groupIdFrom,
 } from "./agentWriter";
 import { parseLive } from "./agentThreads";
 
@@ -127,9 +127,43 @@ test("the runner drives the real agent.js: list --json reads into the list's liv
   const live = parseLive(r.json);
   assert.deepEqual([...live.keys()], ["assistant", "dev-lead", "gone", "persona", "researcher"]);
   assert.deepEqual(live.get("assistant"), {
-    id: "assistant", running: false, run: null, held: false, queued: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
+    id: "assistant", running: false, run: null, held: false, queued: 1, queuedBy: { direct: 1 }, queuedDirect: 1, workdirs: ["notes"], sessionHost: "claude", last: { id: "c_mi3k0a1b2c", kind: "card", ts: "2026-11-27T08:00:00.000Z" },
     weekUsd: 0.3, weekRuns: 1,
   });
   assert.deepEqual(live.get("dev-lead")?.last, { id: "r_d1", kind: "team", ts: "2026-11-27T14:30:00.000Z" });
   assert.equal(live.get("gone")?.sessionHost, null);
+});
+
+test("group chats' argv (rulings H2-H4) deep-equal the surface's forms: send --group from the user, group new [--members], add and remove; anything else throws", () => {
+  assert.deepEqual(groupSendArgs("crew", `  @assistant two lines:${LF}here  `), ["send", "--group", "crew", "--from", "user", "--", `@assistant two lines:${LF}here`]);
+  assert.deepEqual(groupSendArgs("crew-2", "--not a flag"), ["send", "--group", "crew-2", "--from", "user", "--", "--not a flag"]);
+  assert.deepEqual(newGroupArgs("crew", " The crew ", []), ["group", "new", "crew", "--name", "The crew"]);
+  assert.deepEqual(newGroupArgs("crew", "The crew", ["assistant", "researcher", "assistant"]), ["group", "new", "crew", "--name", "The crew", "--members", "assistant,researcher"]);
+  assert.deepEqual(groupAddArgs("crew", "penny"), ["group", "add", "crew", "penny"]);
+  assert.deepEqual(groupRemoveArgs("crew", "assistant"), ["group", "remove", "crew", "assistant"]);
+  assert.ok(GROUP_ID_RE.test("crew-2") && !GROUP_ID_RE.test("Crew") && !GROUP_ID_RE.test("-crew") && !GROUP_ID_RE.test(`c${"x".repeat(64)}`));
+  const no: [string, () => unknown][] = [
+    ["empty", () => groupSendArgs("crew", " ")], ["8001", () => groupSendArgs("crew", "x".repeat(8001))], ["upper group", () => groupSendArgs("Crew", "hi")],
+    ["dash group", () => groupSendArgs("-crew", "hi")], ["path group", () => groupSendArgs("../crew", "hi")],
+    ["no name", () => newGroupArgs("crew", " ", [])], ["two-line name", () => newGroupArgs("crew", `Two${LF}lines`, [])], ["dash name", () => newGroupArgs("crew", "-x", [])],
+    ["61 chars", () => newGroupArgs("crew", "x".repeat(61), [])], ["dash member", () => newGroupArgs("crew", "Crew", ["-a"])], ["comma member", () => newGroupArgs("crew", "Crew", ["a,b"])],
+    ["the lead as a member", () => newGroupArgs("crew", "Crew", ["persona"])], ["everyone as a member", () => groupAddArgs("crew", "everyone")],
+    ["add the lead", () => groupAddArgs("crew", "persona")], ["remove the lead", () => groupRemoveArgs("crew", "persona")], ["add a,b", () => groupAddArgs("crew", "a,b")],
+    ["reserved group", () => newGroupArgs("everyone", "Everyone", [])], ["persona group", () => newGroupArgs("persona", "P", [])],
+  ];
+  for (const [what, f] of no) assert.throws(f, /./, what);
+});
+
+test("groupIdFrom: a group's name gives an id group new takes (lowercase words joined by -), never a reserved or empty one", () => {
+  assert.equal(groupIdFrom("The Crew"), "the-crew");
+  assert.equal(groupIdFrom("  Café  Crew! "), "cafe-crew");
+  assert.equal(groupIdFrom("x".repeat(80)), "x".repeat(64));
+  for (const n of ["", "   ", "🚀", "Everyone", "persona", "Groups", "agents"]) assert.equal(groupIdFrom(n), null, n);
+  for (const id of RESERVED_IDS.filter((r) => GROUP_ID_RE.test(r))) assert.equal(groupIdFrom(id), null, `reserved ${id}`);
+  // the runtime's own rules: lowercase letters, digits and hyphens, an agent id's shape
+  for (const n of ["The Crew", "ops 2", "Field-Research"]) {
+    const id = groupIdFrom(n)!;
+    assert.equal(ST.codexName(id), id);
+    assert.ok(!AR.RESERVED_IDS.includes(id));
+  }
 });

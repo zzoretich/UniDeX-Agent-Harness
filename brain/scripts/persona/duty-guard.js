@@ -215,6 +215,12 @@ function listGuarded(vault) {
     try { if (fs.lstatSync(path.join(vault, dir)).isSymbolicLink()) { visit(dir); continue; } } catch { continue; }
     visit(`${dir}/TEAM.md`);
   }
+  // A group chat's roster decides who its messages wake (agents-chat §4.6): only `aos agent group` writes it, as the user.
+  for (const group of list('persona/groups')) {
+    const dir = `persona/groups/${group}`;
+    try { if (fs.lstatSync(path.join(vault, dir)).isSymbolicLink()) { visit(dir); continue; } } catch { continue; }
+    visit(`${dir}/GROUP.md`);
+  }
   for (const agent of list('persona')) {
     if (['teams', 'duties', 'routines', 'flag-closer', 'journal', 'proposals'].includes(agent)) continue;
     const agentDir = `persona/${agent}`;

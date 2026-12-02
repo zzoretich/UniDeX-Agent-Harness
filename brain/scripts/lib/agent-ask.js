@@ -24,10 +24,16 @@
  *     one the worker checks the mark under), it looks once more in both threads and else marks the ref late in the
  *     caller's state.json (`asks: { <ref>: { to, late: true, at } }`, a week's marks kept), so the answer becomes a
  *     report-back turn (D25). `result` is the answer's status (ok, failed, killed, blocked).
- *   awaitRow({ vault, id, find, deadline, env, deps, pollMs })  →  Promise<row | null>: ask's wait, shared with run-routine
- *     (an agent routine waits for its turn's `routine` row, agent-run routineIn): find(<agent id's thread folder>) at
- *     each look the thread changed since the last, agent `id` reaped at every look (agent-run reapAgent with env and
- *     deps), each look waiting its poll; null once `deadline` (ms) has passed.
+ *     From the lead's own turn in a group chat (its AOS_AGENT_GROUP, agent-groups.js turnGroup; spec §4.6, G5) the
+ *     handoff stays in the group: a `to` that is not a member is refused with the reason, a hop past agents.maxHops also
+ *     puts a `run` row in the group's thread saying so (`status: max-hops`), the `ask` row (from agent:persona) goes in the
+ *     group's thread and nowhere else (posted, with the member's input queued, under the group's send lock), the member's
+ *     turn runs in its group:<g> session and posts there, and its `answer` row (from agent:<to>) is waited for there; a
+ *     late one starts the lead's report-back turn in the group.
+ *   awaitRow({ vault, id, find, deadline, env, deps, pollMs, dir })  →  Promise<row | null>: ask's wait, shared with
+ *     run-routine (an agent routine waits for its turn's `routine` row, agent-run routineIn): find(<agent id's thread
+ *     folder, or `dir`: a group's>) at each look the thread changed since the last, agent `id` reaped at every look
+ *     (agent-run reapAgent with env and deps), each look waiting its poll; null once `deadline` (ms) has passed.
  *   readThread({ vault, caller, id, last })  →  the last min(last, READ_MAX) rows of an agent's thread, one line each:
  *     `<ts> <kind> <from>: <text>` (white space folded, cut at LINE_MAX; a torn line skipped). Only the Chief of Staff.
  *   addTodo({ vault, caller, text })  →  { line }: `- [ ] <text> #agent/<id>` as the last item under `## Open` in
@@ -64,7 +70,7 @@ const POLL_MS = 500;
 /** A late mark whose answer never came is dropped after a week. */
 const LATE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** The variables a worker sets on its turn's host (agent-run runTurn): the receiver's worker gets its own, never these. */
-const TURN_ENV = ['AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM', 'AOS_AGENT_HOST'];
+const TURN_ENV = ['AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM', 'AOS_AGENT_HOST', 'AOS_AGENT_GROUP'];
 /** What the agenticos server reads from its host's environment to know its caller: a worker's turn variables and the
  *  headless flag. A Codex registration forwards exactly these (`env_vars`, cli/codex-host.js, both install modes): all but
  *  AOS_AGENT_HOST, which only the approve tool reads, and approve is Claude Code's permission prompt, so a Codex server
@@ -141,8 +147,8 @@ function threadStamp(dir) {
 const answered = (row, ref) => ({ status: 'answered', text: String(row.text === undefined || row.text === null ? '' : row.text), ref, result: row.status || null });
 
 /** See the module comment. */
-async function awaitRow({ vault, id, find, deadline, env = process.env, deps = {}, pollMs = POLL_MS } = {}) {
-  const dir = AT.threadDir(vault, id);
+async function awaitRow({ vault, id, find, deadline, env = process.env, deps = {}, pollMs = POLL_MS, dir: where } = {}) {
+  const dir = where || AT.threadDir(vault, id);
   let seen = null;
   for (;;) {
     const stamp = threadStamp(dir);
@@ -171,30 +177,46 @@ async function ask({ vault, caller, to, task, env = process.env, cfg, spawn, dir
   const text = typeof task === 'string' ? task : '';
   if (!text.trim()) throw new T.Refusal('agent_ask needs a task');
   if (text.length > TASK_MAX) throw new T.Refusal(`the task is ${text.length} characters; agent_ask takes at most ${TASK_MAX}`);
+  // The lead's turn in a group hands work to the group's members only, and the handoff stays in the group (G5).
+  const GR = require('./agent-groups.js');
+  const group = caller.via === 'turn' ? GR.turnGroup(vault, env) : null;
+  if (group && !group.members.includes(to)) {
+    throw new T.Refusal(`${to} is not a member of the group "${group.name}" (${group.id}): from a group, agent_ask hands work to its members only (${group.members.join(', ') || 'none yet'}); only the user adds one (aos agent group add)`);
+  }
   const missing = AR.missingAgent(vault, to, dirs || AR.dirsFor(env, c));
   if (missing) throw new T.Refusal(missing);
   const chain = chainOf(caller, env);
   if (chain.includes(to)) throw new T.Refusal(`${to} is already in this handoff chain (${chain.join(' → ')}), so it is not asked again (D27): a receiver puts any question in its answer`);
   const hops = caller.via === 'turn' ? Math.max(0, Math.floor(Number(env.AOS_AGENT_HOPS) || 0)) : 0;
   const maxHops = Number.isInteger(agents.maxHops) && agents.maxHops > 0 ? agents.maxHops : 8;
-  if (hops + 1 > maxHops) throw new T.Refusal(`this chain has taken ${hops} hop(s) and agents.maxHops is ${maxHops}, so ${to} is not asked`);
+  if (hops + 1 > maxHops) {
+    const why = `this chain has taken ${hops} hop(s) and agents.maxHops is ${maxHops}, so ${to} is not asked`;
+    if (group) GR.aosRow(vault, group.id, { status: 'max-hops', agent: to, error: `The chain stopped: ${why}.` });
+    throw new T.Refusal(why);
+  }
 
   const ref = newRef();
   const via = caller.via;
-  const mine = AT.threadDir(vault, caller.id);
-  const theirs = AT.threadDir(vault, to);
-  AT.appendRow(mine, { kind: 'ask', from: caller.id, to, task: text, ref, via });
+  // A group handoff's rows are all in the group's thread: the ask from agent:<lead>, the member's turn and its answer.
+  const gdir = group ? AT.threadDir(vault, group.id, { group: true }) : null;
+  const mine = gdir || AT.threadDir(vault, caller.id);
+  const theirs = gdir || AT.threadDir(vault, to);
   const workerEnv = { ...env };
   for (const k of TURN_ENV) delete workerEnv[k];
-  try {
-    AR.startTurn(vault, to, { kind: 'asked', from: `agent:${caller.id}`, ref, text, chain: chain.join(','), hops: hops + 1, via }, { env: workerEnv, spawn, cfg: c, dirs });
-  } catch (e) {
-    AT.appendRow(mine, { kind: 'answer', from: `agent:${to}`, ref, text: `the handoff did not start: ${e.message}`, status: 'failed', via });
-    throw e;
-  }
+  const post = () => {
+    const asked = AT.appendRow(mine, { kind: 'ask', from: group ? `agent:${caller.id}` : caller.id, to, task: text, ref, via });
+    try {
+      AR.startTurn(vault, to, { kind: 'asked', from: `agent:${caller.id}`, ref, text, chain: chain.join(','), hops: hops + 1, via, ...(group ? { group: group.id, row: asked.id } : {}) }, { env: workerEnv, spawn, cfg: c, dirs });
+    } catch (e) {
+      AT.appendRow(mine, { kind: 'answer', from: `agent:${to}`, ref, text: `the handoff did not start: ${e.message}`, status: 'failed', via });
+      throw e;
+    }
+  };
+  // In a group, its row and the member's queue keep the group's order, as a message's do (agent-groups.js withSendLock).
+  if (group) GR.withSendLock(group.id, env, post); else post();
 
   const deadline = Date.now() + askTimeoutSec(c) * 1000;
-  const a = await awaitRow({ vault, id: to, find: (dir) => AR.answerIn(dir, ref, to), deadline, env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs }, pollMs });
+  const a = await awaitRow({ vault, id: to, dir: theirs, find: (dir) => AR.answerIn(dir, ref, to), deadline, env: workerEnv, deps: { workerSpawn: spawn, cfg: c, dirs }, pollMs });
   if (a) return answered(a, ref);
   let found = null;
   AT.updateState(AT.approvalDir(caller.id, env), (s) => {

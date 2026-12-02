@@ -20,7 +20,8 @@ const SERVER = path.join(__dirname, '..', 'sdk', 'mcp-server.js');
 // FAKE_SLEEP_MS: the turn takes that long after its session starts (a slow handoff). FAKE_MODE approve: the turn asks the
 // approve tool for one Bash call before it replies, and the reply says how the card was answered; FAKE_CARD_TTL_MS gives
 // that card a test's short lifetime (requestApproval's cardTtlMs) for a turn that is not the user's. `vars` in the log: the
-// agent variables its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS). Without -p it is
+// agent variables its env holds (what a Codex registration must forward, agent-ask.js AGENT_ENV_VARS); `group`: the turn's
+// AOS_AGENT_GROUP (empty for a direct turn, agent-groups.js). Without -p it is
 // an interactive session (`aos agent attach`): it writes its pid to FAKE_PIDFILE and waits until the file FAKE_GO exists
 // (each when set), then leaves one turn in the session's transcript under <CLAUDE_CONFIG_DIR>/projects/ (the one already
 // there, else a new one) and exits FAKE_EXIT.
@@ -30,7 +31,7 @@ const args = process.argv.slice(2);
 const at = (f) => { const i = args.indexOf(f); return i === -1 ? null : args[i + 1]; };
 const e = process.env;
 const vars = Object.keys(e).filter((k) => /^AOS_(HEADLESS$|AGENT_)/.test(k)).sort();
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), vars, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR, host: e.AOS_AGENT_HOST } }) + '\\n');
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'claude', args, cwd: process.cwd(), vars, group: e.AOS_AGENT_GROUP, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, from: e.AOS_AGENT_FROM, mcpTimeout: e.MCP_TOOL_TIMEOUT, keepCwd: e.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR, host: e.AOS_AGENT_HOST } }) + '\\n');
 if (!args.includes('-p')) {
   const path = require('path');
   const id = at('--resume');
@@ -94,7 +95,7 @@ const fs = require('fs'); const path = require('path');
 const args = process.argv.slice(2);
 const stdin = fs.readFileSync(0, 'utf8');
 const e = process.env;
-fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'codex', args, cwd: process.cwd(), stdin, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, host: e.AOS_AGENT_HOST } }) + '\\n');
+fs.appendFileSync(e.FAKE_ARGS_LOG, JSON.stringify({ bin: 'codex', args, cwd: process.cwd(), stdin, group: e.AOS_AGENT_GROUP, env: { headless: e.AOS_HEADLESS, id: e.AOS_AGENT_ID, run: e.AOS_AGENT_RUN, chain: e.AOS_AGENT_CHAIN, hops: e.AOS_AGENT_HOPS, host: e.AOS_AGENT_HOST } }) + '\\n');
 const r = args.indexOf('resume');
 const tid = r === -1 ? '0199c0de-0000-4000-8000-0000000000aa' : args[r + 1];
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');

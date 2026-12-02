@@ -233,10 +233,11 @@ export function statusOf(tail: readonly ThreadRow[], running: boolean, cards: nu
 // ── aos agent list --json ──
 
 /** One agent's live state (lib/agent-run.js listThreads): its turn running, its session held in Code (D29), inputs
- *  queued, its working folders, its session's host, its last row, and its last 7 days of turns from runs.jsonl (weekSpend:
- *  their usd summed and their count), which no turn can write. */
+ *  queued (all of them, and by the session each runs in: `direct`, `group:<g>`; `queuedDirect` its own chat's, the total
+ *  on a runtime that does not split them), its working folders, its session's host, its last row, and its last 7 days of
+ *  turns from runs.jsonl (weekSpend: their usd summed and their count), which no turn can write. */
 export interface AgentLive {
-  id: string; running: boolean; run: string | null; held: boolean; queued: number; workdirs: string[];
+  id: string; running: boolean; run: string | null; held: boolean; queued: number; queuedBy: Record<string, number>; queuedDirect: number; workdirs: string[];
   sessionHost: AgentHost | null; last: { id: string; kind: string; ts: string } | null;
   weekUsd: number; weekRuns: number;
 }
@@ -251,14 +252,56 @@ export function parseLive(raw: unknown): Map<string, AgentLive> {
     const id = a && str(a.id);
     if (!a || !id || !AGENT_ID_RE.test(id)) continue;
     const last = obj(a.last);
+    const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
+    const by = obj(a.queuedBy);
+    const queuedBy: Record<string, number> = {};
+    for (const [k, v] of Object.entries(by ?? {})) if (count(v)) queuedBy[k] = count(v);
+    const queued = count(a.queued);
     out.set(id, {
       id, running: a.running === true, run: str(a.run) ?? null, held: a.held === true,
-      queued: typeof a.queued === "number" && Number.isInteger(a.queued) && a.queued > 0 ? a.queued : 0,
+      queued, queuedBy, queuedDirect: by ? queuedBy.direct ?? 0 : queued,
       workdirs: Array.isArray(a.workdirs) ? a.workdirs.filter((w): w is string => typeof w === "string") : [],
       sessionHost: a.sessionHost === "claude" || a.sessionHost === "codex" ? a.sessionHost : null,
       last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
       weekUsd: typeof a.weekUsd === "number" && Number.isFinite(a.weekUsd) && a.weekUsd >= 0 ? a.weekUsd : 0,
       weekRuns: typeof a.weekRuns === "number" && Number.isInteger(a.weekRuns) && a.weekRuns > 0 ? a.weekRuns : 0,
+    });
+  }
+  return out;
+}
+
+/** One group's live state (lib/agent-groups.js listGroups, spec §4.6, G8): its name and members as GROUP.md has them (the
+ *  lead, the Chief of Staff, is implicit), its last row, the lead and members whose live turn serves it now (their lock's
+ *  input names this group), and why its GROUP.md would not parse. */
+export interface GroupLive {
+  id: string; name: string; members: string[]; last: { id: string; kind: string; ts: string } | null; running: string[];
+  /** Its inputs waiting in its lead's and members' queues. */
+  queued: number;
+  error: string | null;
+}
+
+/** A group id as `aos agent group new` takes one (lib/agent-groups.js checkGroupId; the agent-chat surface's GROUP). */
+export const GROUP_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** `aos agent list --json`'s groups by id, in its order; an older runtime's answer (no groups) or anything else is none. */
+export function parseGroups(raw: unknown): Map<string, GroupLive> {
+  const out = new Map<string, GroupLive>();
+  const o = obj(raw);
+  if (!o || o.schema !== 1 || !Array.isArray(o.groups)) return out;
+  const ids = (v: unknown, lead: boolean): string[] => {
+    const list: string[] = [];
+    for (const x of Array.isArray(v) ? v : []) if (typeof x === "string" && AGENT_ID_RE.test(x) && (lead || x !== PERSONA_ID) && !list.includes(x)) list.push(x);
+    return list;
+  };
+  for (const v of o.groups) {
+    const g = obj(v);
+    const id = g && str(g.id);
+    if (!g || !id || !GROUP_ID_RE.test(id)) continue;
+    const last = obj(g.last);
+    out.set(id, {
+      id, name: str(g.name)?.trim() || id, members: ids(g.members, false),
+      last: last ? { id: str(last.id) ?? "", kind: str(last.kind) ?? "", ts: str(last.ts) ?? "" } : null,
+      running: ids(g.running, true), queued: typeof g.queued === "number" && Number.isInteger(g.queued) && g.queued > 0 ? g.queued : 0, error: str(g.error) ?? null,
     });
   }
   return out;
@@ -383,7 +426,14 @@ export interface ListRow {
   noAgent: boolean;
   /** Its team's lead (a team's rows). */
   lead: boolean;
+  /** A group's faces (D5): the Chief of Staff, its lead, first, then its members in GROUP.md order. */
+  faces?: Face[];
+  /** A group whose GROUP.md would not parse: why (H1, a dim row). */
+  broken?: string | null;
 }
+
+/** An agent as a group shows it: its id, its name and its colour. */
+export interface Face { id: string; name: string; colour: string }
 
 /** The Chief of Staff's hero card (D4, D19): off when persona/DISABLED or never set up; `team` is its team (D30). */
 export interface HeroModel extends ListRow { off: boolean; setUp: boolean; team: string | null }
@@ -394,8 +444,14 @@ export interface TeamGroup { team: Team; depth: number; rows: ListRow[] }
 
 export interface ListModel { hero: HeroModel; agents: ListRow[]; groups: ListRow[]; teams: TeamGroup[]; plugins: ListRow[] }
 
-/** A group chat (PR 4): persona/groups/<id>/, its name and its rows. */
-export interface GroupInput { id: string; name: string; rows: readonly ThreadRow[] }
+/** A group chat (spec §4.6): persona/groups/<id>/, its name and members, its rows, who runs in it now, and why its
+ *  GROUP.md would not parse. */
+export interface GroupInput { id: string; name: string; members?: readonly string[]; rows: readonly ThreadRow[]; running?: readonly string[]; error?: string | null }
+
+/** The list's groups (listModel's `groups`): `aos agent list --json`'s, in its order, each with its chat's rows by group id. */
+export function groupInputs(groups: ReadonlyMap<string, GroupLive>, threads: ReadonlyMap<string, readonly ThreadRow[]>): GroupInput[] {
+  return [...groups.values()].map((g) => ({ id: g.id, name: g.name, members: g.members, rows: threads.get(g.id) ?? [], running: g.running, error: g.error }));
+}
 
 export interface ListInput {
   agents: AgentsCache;
@@ -415,12 +471,13 @@ const oneLine = (s: string): string => {
   return t.length > LINE_MAX ? `${t.slice(0, LINE_MAX - 1).trimEnd()}…` : t;
 };
 
-/** The last row that says something: a message, an answer, a routine's or team's note, a handoff's task, a card's title. */
-function lastLine(tail: readonly ThreadRow[]): { text: string; kind: RowKind; ts: string } | null {
+/** The last row that says something: a message, an answer, a routine's or team's note, a handoff's task, a card's title.
+ *  `speaker`, for a group's row (H1): who said it, leading the line ("assistant: …"). */
+function lastLine(tail: readonly ThreadRow[], speaker?: (r: ThreadRow) => string): { text: string; kind: RowKind; ts: string } | null {
   for (let i = tail.length - 1; i >= 0; i--) {
     const r = tail[i];
     const t = r.kind === "ask" ? r.task : r.kind === "card" ? r.title : r.kind === "step" || r.kind === "run" || r.kind === "decision" ? undefined : r.text;
-    if (t && t.trim()) return { text: oneLine(t), kind: r.kind, ts: r.ts };
+    if (t && t.trim()) return { text: oneLine(speaker ? `${speaker(r)}: ${t}` : t), kind: r.kind, ts: r.ts };
   }
   return null;
 }
@@ -457,12 +514,15 @@ function gateHomes(teams: Team[], off: boolean): Map<string, Gates> {
   return out;
 }
 
-function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], live: AgentLive | null, gates: Gates | null, now: number): ListRow {
+/** An agent's row. `inGroup`: its live turn serves a group (a group's `running` names it), so its own chat is not working
+ *  (H6): the group's row says so instead. */
+function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], live: AgentLive | null, gates: Gates | null, now: number, inGroup = false): ListRow {
   const cards = openCards(tail, now);
   const card = cards[0] ?? null;
   const cardFirst = !!card && (!gates || gates.since === null || card.ts <= gates.since);
   const last = lastLine(tail);
-  const running = !!live && (live.running || (live.queued > 0 && !live.held)); // queued with no hold: its worker is starting
+  // its own inputs queued with no hold: its worker is starting (a group's inputs are the group's row's, fix F1)
+  const running = !!live && !inGroup && (live.running || (live.queuedDirect > 0 && !live.held));
   return {
     id, name: agent ? displayName(agent) : id, about: agent && !NEW_AGENT_DESC.test(agent.description) ? agent.description : "",
     colour: colourOf({ id, color: agent?.color }), status: statusOf(tail, running, cards.length + (gates?.n ?? 0)),
@@ -470,8 +530,34 @@ function rowOf(id: string, agent: AgentRow | null, tail: readonly ThreadRow[], l
     since: card && cardFirst ? card.ts || null : gates ? gates.since : null,
     last: last?.text ?? null, lastKind: last?.kind ?? null, lastTs: last?.ts ?? null,
     cards: cards.length, gates: gates?.n ?? 0,
-    host: live?.sessionHost ?? agent?.origin.host ?? null, held: live?.held ?? false, queued: live?.queued ?? 0,
+    host: live?.sessionHost ?? agent?.origin.host ?? null, held: live?.held ?? false, queued: live?.queuedDirect ?? 0,
     readOnly: false, noAgent: !agent && id !== PERSONA_ID, lead: false,
+  };
+}
+
+/** Who said a row of a group's chat, in words (H1, H2): You, a routine, the Chief of Staff by its name, a member by its. */
+export function speakerOf(from: string, name: (id: string) => string): string {
+  if (from === "user" || !from) return "You";
+  if (from.startsWith("routine:")) return `Routine ${from.slice("routine:".length)}`;
+  return name(from.startsWith("agent:") ? from.slice("agent:".length) : from);
+}
+
+/** A group's row (H1): its faces (the lead first), its last line as speaker: text, Working while one of them runs in it,
+ *  Needs you with a card open in its thread; a GROUP.md that would not parse dim, with why. */
+function groupRow(g: GroupInput, byId: ReadonlyMap<string, AgentRow>, heroName: string, now: number): ListRow {
+  const name = (id: string): string => (id === PERSONA_ID ? heroName : byId.get(id) ? displayName(byId.get(id)!) : id);
+  const cards = openCards(g.rows, now);
+  const card = cards[0] ?? null;
+  const last = lastLine(g.rows, (r) => speakerOf(r.from, name));
+  const members = g.members ?? [];
+  return {
+    id: g.id, name: g.name, about: "", colour: INK,
+    status: g.error ? "idle" : statusOf(g.rows, (g.running ?? []).length > 0, cards.length),
+    needs: card ? card.title?.trim() || (card.type ? CARD_WHAT[card.type] : "a card") : null, since: card ? card.ts || null : null,
+    last: last?.text ?? null, lastKind: last?.kind ?? null, lastTs: last?.ts ?? null,
+    cards: cards.length, gates: 0, host: null, held: false, queued: 0, readOnly: false, noAgent: false, lead: false,
+    faces: [PERSONA_ID, ...members].map((id) => ({ id, name: name(id), colour: colourOf({ id, color: byId.get(id)?.color }) })),
+    broken: g.error ?? null,
   };
 }
 
@@ -487,8 +573,10 @@ export function listModel(input: ListInput): ListModel {
   const byId = new Map(yours.map((a) => [a.id, a]));
   const gates = gateHomes(input.teams, off);
   const heroName = input.persona.name ?? "Chief of Staff";
+  // The agents whose live turn serves a group now: their own chats are not working (H6).
+  const inGroups = new Set((input.groups ?? []).flatMap((g) => g.running ?? []));
   const of = (id: string, agent: AgentRow | null): ListRow =>
-    rowOf(id, agent, input.threads.get(id) ?? [], input.live?.get(id) ?? null, gates.get(id) ?? null, now);
+    rowOf(id, agent, input.threads.get(id) ?? [], input.live?.get(id) ?? null, gates.get(id) ?? null, now, inGroups.has(id));
   const persona = (): ListRow => ({ ...of(PERSONA_ID, null), name: heroName, about: input.persona.about ?? "" });
   /** A seat: its agent's row, or the Chief of Staff's; a seat whose agent file is gone goes by the seat's name. */
   const seat = (m: Member & { agent: string }): ListRow => {
@@ -520,7 +608,7 @@ export function listModel(input: ListInput): ListModel {
   const gone = [...new Set([...input.threads.keys(), ...(input.live?.keys() ?? [])])].filter((id) => !shown.has(id)).sort();
   for (const id of gone) agents.push(of(id, null));
 
-  const groups = (input.groups ?? []).map((g) => ({ ...rowOf(g.id, null, g.rows, null, null, now), name: g.name, noAgent: false }));
+  const groups = (input.groups ?? []).map((g) => groupRow(g, byId, heroName, now));
   const plugins = input.agents.agents.filter((a) => !isYours(a)).map((a) => ({ ...rowOf(a.id, a, [], null, null, now), readOnly: true }));
   return { hero, agents, groups, teams, plugins };
 }

@@ -220,6 +220,13 @@ export function agentRoutines(routines: readonly Routine[], state: RoutinesState
   return buildRows(mine, state, now);
 }
 
+/** A group's routines (ruling H3): for each of `ids` in that order, the prompt routines that run as it (`agent: <id>`),
+ *  as the Routines tab shows them; never a duty (the Chief of Staff's own), and an id with none is left out. A routine
+ *  posts to its agent's own chat: no routine belongs to a group. */
+export function groupRoutines(routines: readonly Routine[], state: RoutinesState, ids: readonly string[], now: Date): { id: string; rows: RoutineRow[] }[] {
+  return ids.map((id) => ({ id, rows: buildRows(routines.filter((r) => r.agent === id && r.kind !== "duty"), state, now) })).filter((g) => g.rows.length > 0);
+}
+
 // ── its turns' runs ──
 
 /** What started a turn: you, a routine, another agent (a handoff, or a message it sent), or nothing the tail still holds. */

@@ -13,7 +13,10 @@ import { copyArgs } from "../../../hud/src/data/mcpServers";
 import { addArgs, hostArgs, type AddSpec } from "../../../hud/src/data/mcpManage";
 import { importArgs, IMPORT_KINDS, migrateImportArgs } from "../../../hud/src/data/importModel";
 import { migrateArgs } from "../../../hud/src/data/goLocal";
-import { LIST_ARGS, PERSONA_ON_ARGS, agentIdFrom, attachArgs, decideArgs, newAgentArgs, sendArgs, setWorkdirsArgs, stopArgs } from "../../../hud/src/data/agentWriter";
+import {
+  LIST_ARGS, PERSONA_ON_ARGS, agentIdFrom, attachArgs, decideArgs, groupAddArgs, groupIdFrom, groupRemoveArgs, groupSendArgs, newAgentArgs, newGroupArgs, sendArgs,
+  setWorkdirsArgs, stopArgs,
+} from "../../../hud/src/data/agentWriter";
 import { postArgs } from "../../../hud/src/data/teamWriter";
 
 const VAULT = "/vaults/demo";
@@ -1060,6 +1063,10 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     ["note", "dev-lead", "--kind", "team", "--", "builder finished wave 1"], ["note", "assistant", "--kind", "routine", "--slug", "daily-brief", "--status", "ok", "--", "Brief posted."],
     ["note", "assistant", "--kind", "routine", "--slug", "daily-brief", "--", "x"], ["note", "assistant", "--kind", "routine", "--status", "failed", "--", "x"],
     ["attach", "assistant"],
+    // group chats (§4.6): the composer's message from the user, and the group panel's new, add and remove
+    ["send", "--group", "crew", "--from", "user", "--", `@assistant two lines:${LF}here`], ["send", "--group", "crew-2", "--from", "user", "--", "--not a flag"],
+    ["group", "new", "crew", "--name", "The crew"], ["group", "new", "crew", "--name", "The crew", "--members", "assistant,researcher"],
+    ["group", "new", "c2", "--name", "Two", "--members", "assistant"], ["group", "add", "crew", "penny"], ["group", "remove", "crew", "assistant"],
   ];
   for (const a of sent) {
     assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
@@ -1093,6 +1100,17 @@ test("agent-chat admits the Agents tab's aos agent verbs exactly as the page bui
     // the rest: no other verb or flag, never the worker
     ["note", "assistant", "--kind", "user", "--", "x"], ["note", "assistant", "--kind", "team", "x"], ["note", "assistant", "--status", "ok", "--kind", "team", "--", "x"],
     ["stop", "assistant", "--now"], ["attach", "assistant", "--resume", "x"], ["list"], ["list", "--json", "--all"], ["--worker", "assistant"], ["group", "new", "g"],
+    // group chats: never an agent id with --group (the runtime's per-member form), never --from anyone but the user, in that
+    // one order; a group id lowercase with no dash first; a member list of agent ids with none empty
+    ["send", "assistant", "--group", "crew", "--from", "user", "--", "hi"], ["send", "--group", "crew", "--", "hi"],
+    ["send", "--group", "crew", "--from", "agent:assistant", "--", "hi"], ["send", "--group", "crew", "--from", "routine:daily", "--", "hi"],
+    ["send", "--from", "user", "--group", "crew", "--", "hi"], ["send", "--group", "crew", "--from", "user", "--ref", "h_1", "--", "hi"],
+    ["send", "--group", "Crew", "--from", "user", "--", "hi"], ["send", "--group", "-crew", "--from", "user", "--", "hi"], ["send", "--group", "crew", "--from", "user", "--", "x".repeat(8001)],
+    ["group", "new", "Crew", "--name", "Crew"], ["group", "new", "-crew", "--name", "Crew"], ["group", "new", "crew", "--name", `Two${LF}lines`],
+    ["group", "new", "crew", "--name", "Crew", "--members", ","], ["group", "new", "crew", "--name", "Crew", "--members", ""], ["group", "new", "crew", "--name", "Crew", "--members", "a,,b"],
+    ["group", "new", "crew", "--name", "Crew", "--members", "a,"], ["group", "new", "crew", "--name", "Crew", "--members", "-a"], ["group", "new", "crew", "--members", "a", "--name", "Crew"],
+    ["group", "add", "Crew", "assistant"], ["group", "add", "crew", "-x"], ["group", "add", "crew", "a,b"], ["group", "remove", "crew"], ["group", "remove", "crew", "--", "x"],
+    ["group", "rename", "crew", "x"], ["group", "add", "crew", "penny", "--now"],
   ];
   for (const a of no) assert.equal(all.canSpawn(NODE, agent(a)), false, `never: ${JSON.stringify(a)}`);
   // The hero's Turn on (D19, §4.8): `aos persona on` alone, which removes persona/DISABLED; never off, the interview, a
@@ -1122,6 +1140,10 @@ test("every argv the Agents tab builds (hud/src/data/agentWriter.ts) is one the 
     setWorkdirsArgs("assistant", ["persona/assistant"]), setWorkdirsArgs("assistant", [" notes/reading list ", "persona/assistant/drafts/"]), setWorkdirsArgs("assistant", []),
     stopArgs("assistant"), attachArgs("assistant"),
     newAgentArgs(agentIdFrom("Penny Lane") ?? "", "Penny Lane"), newAgentArgs(agentIdFrom("Penny") ?? "", "  Penny ", "codex"), newAgentArgs("penny", "Penny", "claude"),
+    // group chats (rulings H2-H4): the composer's message to a group, New group, the group panel's Add and Remove
+    groupSendArgs("crew", `@assistant two lines:${LF}here`), groupSendArgs("crew", ` ${"x".repeat(8000)} `), groupSendArgs("crew", "--not a flag"),
+    newGroupArgs(groupIdFrom("The Crew") ?? "", " The Crew ", []), newGroupArgs("crew", "The crew", ["assistant", "researcher"]),
+    groupAddArgs("crew", "penny"), groupRemoveArgs("crew", "assistant"),
   ];
   for (const a of built) assert.equal(p.canSpawn(NODE, agent(a)), true, JSON.stringify(a));
   assert.equal(none.canSpawn(NODE, agent(LIST_ARGS)), true, "the list is a background read");

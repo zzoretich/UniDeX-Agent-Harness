@@ -4,8 +4,11 @@
 // folded under its name with its lead first, and the plugin agents folded, read-only. Each row: the agent's colour, its
 // ring as the status light (blue working, violet needs you, red a turn that failed), its name and its last line, or
 // Needs you · <what>. ↑↓ walk the hero, the rows and the folds; Enter selects a row (on a fold it folds or opens it); →
-// opens a fold (on an open one it steps in); ← folds an open one (on a seat it goes up to its team). The tab owns the
-// state and redraws on each ask. No runtime import of obsidian here, so the list is unit-tested in a fake DOM.
+// opens a fold (on an open one it steps in); ← folds an open one (on a seat it goes up to its team). A group's row (spec
+// §4.6, ruling H1) stacks its faces, the Chief of Staff's first, and reads its last line as speaker: text; a GROUP.md that
+// would not parse is a dim row with why. + New agent, + New group and + New team sit at the list's foot, outside the tree.
+// The tab owns the state and redraws on each ask. No runtime import of obsidian here, so the list is unit-tested in a fake
+// DOM.
 import { ListModel, ListRow, PERSONA_ID, TeamGroup, colourOf, needsYou } from "../../data/agentThreads";
 import { TEAMS_DIR } from "../../data/teams";
 import { errorLine, since } from "../teams/ui";
@@ -39,6 +42,8 @@ export interface AgentsCtx {
   newTeam?(): void;
   /** + New agent (D18), when the tab offers it. */
   newAgent?(): void;
+  /** + New group (H4), when the tab offers it. */
+  newGroup?(): void;
   /** The Chief of Staff off (D19): Turn on (`aos persona on`, its run busy or refused) and Set up… (`aos persona` in a Code
    *  terminal), when the tab offers them. */
   persona?: { busy: boolean; error: string | null; on(): void; setUp(): void };
@@ -100,8 +105,8 @@ function teamTarget(m: ListModel, id: string): LinkTarget {
 /**
  * The row a link asks for (WorkbenchView.open's node and pane): "agent:<id>" that agent, its team's folds opened when it
  * sits only in a folded team; "team:<id>" the team's lead (teamTarget); "needs" the Needs you chip and the agent that has
- * waited longest; a tour step's pane by kind ("chief" the Chief of Staff, home); a link that names nothing (a gate in the
- * status bar) the agent that has waited longest on you (D17).
+ * waited longest; "group:<id>" that group's chat (H5); a tour step's pane by kind ("chief" the Chief of Staff, home); a
+ * link that names nothing (a gate in the status bar) the agent that has waited longest on you (D17).
  */
 export function linkTarget(m: ListModel, want: { node: string | null; pane: string | null }): LinkTarget {
   const oldest = needsYou(m)[0];
@@ -114,6 +119,7 @@ export function linkTarget(m: ListModel, want: { node: string | null; pane: stri
     return { key: id, open: g ? teamFolds(m, g.team.id) : [] };
   }
   if (node?.startsWith("team:")) return teamTarget(m, node.slice("team:".length));
+  if (node?.startsWith("group:")) return { key: findRow(m, node) ? node : null, open: [] };
   if (node === "needs" || pane === "needs") return { key: oldest ? rowKey(m, oldest) : null, open: [], filter: "needs" };
   if (pane === "chief") return { key: PERSONA_ID, open: [] };
   if (pane === "team") return m.teams[0] ? teamTarget(m, m.teams[0].team.id) : { key: PERSONA_ID, open: [] };
@@ -157,10 +163,9 @@ export function renderList(host: HTMLElement, ctx: AgentsCtx): void {
     tree.createDiv({ cls: "aos-ag-sec", text: "AGENTS", attr: { "aria-hidden": "true" } });
     if (!m.agents.length) tree.createDiv({ cls: "aos-ag-none", text: "No agents yet", attr: { "aria-hidden": "true" } });
     for (const r of m.agents) row(tree, ctx, r, r.id, 1, stops);
-    if (m.groups.length) {
-      tree.createDiv({ cls: "aos-ag-sec", text: "GROUPS", attr: { "aria-hidden": "true" } });
-      for (const r of m.groups) row(tree, ctx, r, groupKey(r.id), 1, stops);
-    }
+    tree.createDiv({ cls: "aos-ag-sec", text: "GROUPS", attr: { "aria-hidden": "true" } });
+    if (!m.groups.length) tree.createDiv({ cls: "aos-ag-none aos-ag-nogroups", text: "No groups yet: + New group makes one, led by the Chief of Staff.", attr: { "aria-hidden": "true" } });
+    for (const r of m.groups) row(tree, ctx, r, groupKey(r.id), 1, stops);
     teams(tree, ctx, stops);
     if (m.plugins.length) fold(tree, ctx, { key: PLUGINS_FOLD, name: "Plugin agents", depth: 0, rows: m.plugins, keyOf: (r) => pluginKey(r.id), expandable: true }, stops);
   }
@@ -172,9 +177,10 @@ export function renderList(host: HTMLElement, ctx: AgentsCtx): void {
   host.onkeydown = (e: KeyboardEvent) => walk(e, stops, ctx);
 }
 
-/** The list's foot, under every chip: + New agent (D4, D18) and + New team, each when the tab offers it. */
+/** The list's foot, under every chip: + New agent (D4, D18), + New group (H1, H4) and + New team, each when the tab
+ *  offers it; outside the tree, where a button is valid ARIA. */
 function listActs(host: HTMLElement, ctx: AgentsCtx): void {
-  if (!ctx.newAgent && !ctx.newTeam) return;
+  if (!ctx.newAgent && !ctx.newTeam && !ctx.newGroup) return;
   const acts = host.createDiv({ cls: "aos-ag-listacts" });
   if (ctx.newAgent) {
     const b = acts.createEl("button", {
@@ -182,6 +188,13 @@ function listActs(host: HTMLElement, ctx: AgentsCtx): void {
       attr: { type: "button", title: "Make an agent: it asks for its job in its chat", "data-tour": "agents-new" },
     });
     b.addEventListener("click", () => ctx.newAgent?.());
+  }
+  if (ctx.newGroup) {
+    const b = acts.createEl("button", {
+      cls: "aos-ag-btn aos-ag-newgroupbtn", text: "+ New group",
+      attr: { type: "button", title: "Make a group chat of your agents, led by the Chief of Staff", "data-tour": "agents-groups" },
+    });
+    b.addEventListener("click", () => ctx.newGroup?.());
   }
   if (ctx.newTeam) {
     const b = acts.createEl("button", { cls: "aos-ag-btn", text: "+ New team", attr: { type: "button", title: "Make a team with a lead you pick" } });
@@ -228,14 +241,16 @@ function walk(e: KeyboardEvent, stops: Stop[], ctx: AgentsCtx): void {
 }
 
 /** An avatar (D5): the agent's colour, its initial (the Chief of Staff's star), the ring its status lights. */
-function avatar(host: HTMLElement, colour: string, text: string, status: ListRow["status"], chief = false): void {
+export function avatar(host: HTMLElement, colour: string, text: string, status: ListRow["status"], chief = false): void {
   // Which accent it is (--udx-chart-N), so the stylesheet can pick initials that read on it in each theme.
   const accent = /--udx-chart-(\d)\b/.exec(colour)?.[1];
   const av = host.createSpan({ cls: `aos-ag-avatar is-${status}${chief ? " is-chief" : ""}`, text, attr: { "aria-hidden": "true", ...(accent ? { "data-accent": accent } : {}) } });
   av.style.setProperty("--aos-ag-colour", colour);
 }
 
-const initial = (name: string): string => (Array.from(name.trim())[0] ?? "?").toUpperCase();
+export const initial = (name: string): string => (Array.from(name.trim())[0] ?? "?").toUpperCase();
+/** A group row's faces shown: three at most, the lead's first; the rest are +N. */
+const FACES_SHOWN = 3;
 const STATUS_WORD: Record<ListRow["status"], string> = { working: "working", needs: "needs you", idle: "", error: "its last turn failed" };
 
 /** The Chief of Staff's hero card (D4): its name and tag, what it does, and what it needs from you, or its last line.
@@ -301,21 +316,37 @@ function chips(host: HTMLElement, ctx: AgentsCtx): void {
   }
 }
 
+/** A group's faces (D5, H1): the Chief of Staff's ink and star first, wearing the group's ring, then its members' colours
+ *  and initials, FACES_SHOWN at most, then +N. */
+function faces(host: HTMLElement, r: ListRow): void {
+  const all = r.faces ?? [];
+  const stack = host.createSpan({ cls: "aos-ag-stack", attr: { "aria-hidden": "true" } });
+  all.slice(0, FACES_SHOWN).forEach((f, i) => avatar(stack, f.colour, f.id === PERSONA_ID ? "★" : initial(f.name), i === 0 ? r.status : "idle", f.id === PERSONA_ID));
+  if (all.length > FACES_SHOWN) stack.createSpan({ cls: "aos-ag-stackmore", text: `+${all.length - FACES_SHOWN}` });
+}
+
 /** A row: an agent, a group, a team's seat or a plugin agent. */
 function row(host: HTMLElement, ctx: AgentsCtx, r: ListRow, key: string, level: number, stops: Stop[]): void {
   const on = ctx.selected === key;
+  const group = r.faces !== undefined;
   const cls = ["aos-ag-row", `is-${r.status}`];
   if (on) cls.push("is-selected");
+  if (group) cls.push("is-group");
+  if (r.broken) cls.push("is-broken");
   if (r.noAgent) cls.push("is-noagent");
   if (r.readOnly) cls.push("is-readonly");
-  const what = r.needs ? `Needs you · ${r.needs}` : r.last ?? (r.readOnly ? r.about : "");
-  const label = [r.name, r.lead ? "lead" : "", r.noAgent ? "no agent" : "", r.readOnly ? "read-only" : "", r.needs ? "" : STATUS_WORD[r.status], what].filter(Boolean).join(", ");
+  const what = r.broken ? r.broken : r.needs ? `Needs you · ${r.needs}` : r.last ?? (r.readOnly ? r.about : "");
+  const label = [
+    r.name, group ? "group" : "", r.broken ? "its GROUP.md could not be read" : "", r.lead ? "lead" : "", r.noAgent ? "no agent" : "", r.readOnly ? "read-only" : "",
+    r.needs || r.broken ? "" : STATUS_WORD[r.status], what,
+  ].filter(Boolean).join(", ");
   const el = host.createDiv({
     cls: cls.join(" "),
     attr: { role: "treeitem", "data-key": key, "data-walk": "1", "aria-level": String(level), "aria-selected": String(on), "aria-label": label },
   });
   el.style.setProperty("--aos-ag-depth", String(level - 1));
-  avatar(el, r.colour, initial(r.name), r.status);
+  if (group) faces(el, r);
+  else avatar(el, r.colour, initial(r.name), r.status);
   const body = el.createDiv({ cls: "aos-ag-rowbody" });
   const head = body.createDiv({ cls: "aos-ag-rowhead" });
   head.createSpan({ cls: "aos-ag-name", text: r.name });
@@ -324,7 +355,7 @@ function row(host: HTMLElement, ctx: AgentsCtx, r: ListRow, key: string, level: 
   if (r.readOnly) head.createSpan({ cls: "aos-ag-ro", text: "read-only", attr: { title: "A plugin agent or a config.toml role: listed, with no chat" } });
   if (r.held) head.createSpan({ cls: "aos-ag-held", text: "in Code", attr: { title: "Its session is open in a Code terminal: its background turns wait until that closes" } });
   if (r.lastTs) head.createSpan({ cls: "aos-ag-time", text: since(r.lastTs, ctx.now), attr: { title: r.lastTs } });
-  if (what) body.createDiv({ cls: `aos-ag-last${r.needs ? " is-needs" : ""}`, text: what });
+  if (what) body.createDiv({ cls: `aos-ag-last${r.needs && !r.broken ? " is-needs" : ""}${r.broken ? " is-broken" : ""}`, text: what });
   el.addEventListener("click", () => ctx.select(key));
   stops.push({ el, key, level, fold: false, open: false, expandable: false });
 }

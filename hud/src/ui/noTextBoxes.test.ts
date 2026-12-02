@@ -7,10 +7,11 @@ import * as path from "path";
 // every system setting pickable; this keeps the views from growing a text field again. An agent's profile holds to the
 // same rule (agent-workspace D11, D17; agent-teams D12), and so does the Agents tab's side panel that took its blocks over
 // (agents-chat D15: settings, working folders, a lead's team), with the seat pickers it shares in teams/ui.ts; the
-// Channel's message box (teams/InteractPane.ts, drawn in a lead's panel) is data entry.
+// Channel's message box (teams/InteractPane.ts, drawn in a lead's panel) is data entry. A group's panel (its members, how it
+// routes, its routines) is pickers and buttons too.
 const VIEWS = [
   "src/views/SettingsTab.ts", "src/ui/pluginSettingRows.ts", "src/settings.ts", "src/views/teams/ui.ts",
-  "src/views/agents/Panel.ts",
+  "src/views/agents/Panel.ts", "src/views/agents/GroupPanel.ts",
 ];
 
 test("no text boxes in the Settings tab, the shared plugin rows, Obsidian's settings pane, the seat pickers and the Agents side panel", () => {

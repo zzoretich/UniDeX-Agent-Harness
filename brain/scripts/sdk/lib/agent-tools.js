@@ -38,7 +38,8 @@
  * and the receiver's and starts the receiver's turn; todo_add writes TODO.md under its lock, one line; notify_post writes
  * one notification item; agent_instructions and routine_propose each append one card row to the caller's own thread and
  * write its request outside the vault (the agent file or the routine changes only when the user approves it, through
- * decide, which is refused headless).
+ * decide, which is refused headless). In a turn of a group chat (AOS_AGENT_GROUP, set by the worker: lib/agent-groups.js)
+ * the card rows go to that group's thread instead, and agent_ask's handoff rows too, to the group's members only.
  */
 const WRITES_VAULT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };

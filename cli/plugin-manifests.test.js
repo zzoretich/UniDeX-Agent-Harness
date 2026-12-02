@@ -139,7 +139,7 @@ test('the Codex plugin ships the same launcher, executable, and starts the MCP s
   const approve = { approval_mode: 'approve' };
   assert.deepEqual(read('codex-plugin/.mcp.json'), {
     mcpServers: { agenticos: { command: 'sh', args: ['./bin/aos', 'mcp-server'], cwd: '.', env: { AOS_HOST: 'codex', AOS_MCP_IDENTITY: '1' },
-      env_vars: ['AOS_CONFIG', 'CLAUDE_CONFIG_DIR', 'AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'],
+      env_vars: ['AOS_CONFIG', 'CLAUDE_CONFIG_DIR', 'AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM', 'AOS_AGENT_GROUP'],
       tool_timeout_sec: 3660,
       tools: { computer_open: approve, computer_click: approve, computer_type: approve, computer_key: approve, computer_scroll: approve, computer_tab: approve, computer_nav: approve, computer_hover: approve,
         agent_ask: approve, todo_add: approve, notify_post: approve, agent_instructions: approve, routine_propose: approve } } },

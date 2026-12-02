@@ -5395,7 +5395,7 @@ button.aos-aw-danger:not(.clickable-icon):hover:not(:disabled) { background: var
 .aos-aw-runsmore { font-size: 11.5px; }
 
 /* + New team (agent-workspace D14): a name with its id under it, a lead and a parent picker, why Create is off. */
-.modal.mod-aw-newteam, .modal.mod-ag-newagent { width: min(460px, calc(100vw - 32px)); }
+.modal.mod-aw-newteam, .modal.mod-ag-newagent, .modal.mod-ag-newgroup { width: min(460px, calc(100vw - 32px)); }
 .aos-aw-newteam, .aos-ag-newagent { color: var(--udx-text); font-family: var(--udx-sans); font-size: 13px; line-height: 1.45; }
 /* + New team's dialog, and + New agent's (agents-chat D18), which shares its look. */
 .aos-aw-newtitle, .aos-ag-newtitle { margin: 0; font-size: 15px; font-weight: 650; }
@@ -5520,7 +5520,7 @@ button.aos-ag-chip.is-active:not(.clickable-icon) { border-color: var(--udx-text
 .aos-ag-brokenopen { color: var(--udx-text); font-size: 12px; font-weight: 600; text-decoration: underline; }
 .aos-ag-foldneeds { flex: none; padding: 0 5px; border-radius: 8px; background: var(--udx-gate-bg); color: var(--udx-gate); font-family: var(--udx-mono); font-size: 10.5px; }
 .aos-ag-count { margin-left: auto; color: var(--udx-text-3); font-family: var(--udx-mono); font-size: 11px; font-weight: 400; }
-.aos-ag-listacts { flex: none; display: flex; gap: 6px; margin: 12px 8px 0; }
+.aos-ag-listacts { flex: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 8px 0; }
 button.aos-ag-btn:not(.clickable-icon) {
   height: 28px; padding: 0 10px; border: 1px solid var(--udx-line-2); border-radius: 6px; background: var(--udx-bg); box-shadow: none;
   color: var(--udx-text); font-size: 12px; font-weight: 500; white-space: nowrap;
@@ -5688,3 +5688,66 @@ button.aos-ag-page:not(.clickable-icon):hover { background: var(--udx-raised); }
 }
 /* While a message is sent the box stays enabled (it keeps the keyboard) and read-only. */
 textarea.aos-ag-msgbox[readonly] { opacity: 0.75; }
+
+/* ── Group chats (spec 2026-11-29-agents-chat §4.6, D5, D14; rulings H1-H4): a group's row stacks its faces, the Chief of
+   Staff's first wearing the group's ring; its chat names each speaker beside its avatar, folds a handoff's answer and
+   draws the runtime's notices quietly; its composer's @ list opens above the box; its panel lists the members with the
+   lead fixed. ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
+.aos-ag-stack { flex: none; display: inline-flex; align-items: center; min-width: 28px; }
+.aos-ag-stack .aos-ag-avatar { width: 24px; height: 24px; font-size: 11px; }
+.aos-ag-stack .aos-ag-avatar + .aos-ag-avatar { margin-left: -7px; box-shadow: 0 0 0 2px var(--udx-surface); }
+.aos-ag-row.is-selected .aos-ag-stack .aos-ag-avatar + .aos-ag-avatar { box-shadow: 0 0 0 2px var(--udx-raised-2); }
+.aos-ag-stackmore {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; margin-left: -5px; padding: 0 4px;
+  box-sizing: border-box; border: 1px solid var(--udx-line-2); border-radius: 999px; background: var(--udx-bg); color: var(--udx-text-2);
+  font-family: var(--udx-mono); font-size: 10px; font-weight: 600;
+}
+.aos-ag-row.is-broken .aos-ag-stack, .aos-ag-row.is-broken .aos-ag-name { opacity: 0.55; }
+.aos-ag-last.is-broken { color: var(--udx-danger); white-space: normal; overflow-wrap: anywhere; }
+/* A speaker's avatar in a group's chat: small, beside its name. */
+.aos-ag-msgmeta .aos-ag-avatar { align-self: center; width: 20px; height: 20px; font-size: 10px; box-shadow: none; }
+.aos-ag-stepwho { color: var(--udx-text); font-weight: 600; }
+/* The runtime's notices (no lead, a chain past maxHops, a member moved on, a member that could not take a message). */
+.aos-ag-notice { padding: 2px 0 2px 10px; border-left: 2px solid var(--udx-line-2); color: var(--udx-text-2); font-size: 12px; overflow-wrap: anywhere; }
+.aos-ag-notice.is-no-lead, .aos-ag-notice.is-max-hops { border-left-color: var(--udx-warn-dot); color: var(--udx-warn); }
+.aos-ag-notice.is-failed { border-left-color: var(--udx-danger-dot); color: var(--udx-danger); }
+/* A member's answer to the lead's handoff, folded: who answered and how it ended. */
+.aos-ag-answer { display: flex; flex-direction: column; gap: 6px; }
+button.aos-ag-answerfold:not(.clickable-icon) {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; height: 22px; padding: 0 8px; border: 1px solid var(--udx-line); border-radius: 6px;
+  background: var(--udx-bg); box-shadow: none; color: var(--udx-text-2); font-size: 11.5px; cursor: pointer;
+}
+button.aos-ag-answerfold:not(.clickable-icon)::before { content: "▸"; color: var(--udx-text-3); font-size: 9px; }
+.aos-ag-answer.is-open button.aos-ag-answerfold:not(.clickable-icon)::before { content: "▾"; }
+.aos-ag-answer:not(.is-ok) .aos-ag-answerwho { color: var(--udx-danger); }
+.aos-ag-answer .aos-ag-msgtext { padding: 6px 10px; border-left: 2px solid var(--udx-line-2); }
+.aos-ag-chatabout.is-broken { color: var(--udx-danger); }
+/* The composer's @ list: above the box, over the chat's foot. */
+.aos-ag-compose { position: relative; }
+.aos-ag-mentions {
+  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 5; min-width: 220px; max-width: min(360px, 100%); max-height: 220px; overflow-y: auto;
+  padding: 4px; box-sizing: border-box; border: 1px solid var(--udx-line-2); border-radius: 8px; background: var(--udx-raised); box-shadow: var(--udx-shadow);
+}
+.aos-ag-mentions.is-hidden { display: none; }
+.aos-ag-mention { display: flex; align-items: baseline; gap: 8px; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
+.aos-ag-mention:hover, .aos-ag-mention.is-active { background: var(--udx-raised-2); }
+.aos-ag-mentionid { color: var(--udx-text); font-family: var(--udx-mono); font-size: 12px; font-weight: 600; }
+.aos-ag-mentionname, .aos-ag-mentionhint { min-width: 0; overflow: hidden; color: var(--udx-text-2); text-overflow: ellipsis; white-space: nowrap; }
+.aos-ag-mentionhint { color: var(--udx-text-3); font-size: 11.5px; }
+/* A group's panel: its members, the lead fixed on top. */
+.aos-ag-member { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.aos-ag-member .aos-ag-avatar { width: 22px; height: 22px; font-size: 10.5px; box-shadow: none; }
+.aos-ag-membername { min-width: 0; overflow: hidden; font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.aos-ag-memberid { color: var(--udx-text-3); font-family: var(--udx-mono); font-size: 11px; }
+.aos-ag-memberlead { flex: none; padding: 0 5px; border: 1px solid var(--udx-inv); border-radius: 8px; background: var(--udx-inv); color: var(--udx-inv-text); font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; }
+.aos-ag-memberoff { flex: none; color: var(--udx-text-3); font-size: 11px; }
+.aos-ag-member .aos-ag-memberrm { margin-left: auto; }
+.aos-ag-memberadd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; }
+.aos-ag-memberadd select { flex: 1 1 160px; min-width: 0; max-width: 100%; font-size: 12px; }
+.aos-ag-pnote.is-broken { color: var(--udx-danger); overflow-wrap: anywhere; }
+.aos-ag-pnote.is-warn { padding: 6px 8px; border-radius: 6px; background: var(--udx-warn-bg); color: var(--udx-warn); }
+/* New group: the members as checkboxes. */
+.aos-ag-newmembers { max-height: 220px; overflow-y: auto; }
+.aos-ag-newmember { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-size: 12.5px; cursor: pointer; }
+.aos-ag-newmemberid { color: var(--udx-text-3); font-family: var(--udx-mono); font-size: 11px; }
+.aos-ag-newnone { color: var(--udx-text-3); font-size: 12px; }

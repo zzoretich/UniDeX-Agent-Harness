@@ -113,8 +113,12 @@ const MCP_ARG = /[^\0\n\r\u2028\u2029]{1,1024}/;
 // lowercase hex SHA-256 of the text an instructions card shows, which its Allow names (agent-approve.js textHash); a
 // note's slug and status (agent-run.js SLUG_RE, STATUS_RE); and a working-folder list: vault-relative folders,
 // comma-separated, none led by "/", "~" or "-", none led or ended by white space (the runtime trims each), no "." or ".."
-// segment, no comma, NUL or line break in a name (empty clears).
+// segment, no comma, NUL or line break in a name (empty clears). A group id as agent.js group new takes it
+// (lib/agent-groups.js checkGroupId: an agent id's rule, lowercase letters, digits and hyphens, no dash first), and a
+// member list: agent ids, comma-separated, none empty.
 const AGENT = /[A-Za-z0-9][A-Za-z0-9._-]{0,80}/;
+const GROUP = /[a-z0-9][a-z0-9-]{0,63}/;
+const AGENT_IDS = new RegExp(`${AGENT.source}(?:,${AGENT.source})*`);
 const MSG = /[\s\S]{1,8000}/;
 const CARD = /c_[a-z0-9]{6,32}/;
 const RULE = /[A-Za-z0-9_][A-Za-z0-9_-]{0,199}(?:\([^\0\n\r\u2028\u2029]*\))?/;
@@ -502,12 +506,13 @@ export const SURFACES: readonly Surface[] = [
   {
     id: "agent-chat",
     label: "Agents chat",
-    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on (spec 2026-11-29-agents-chat §4.7, §4.8)",
+    source: "data/agentWriter.ts (views/AgentsTab.ts, views/agents/List.ts, Composer.ts, Cards.ts, Panel.ts, ui/NewAgentModal.ts): the Agents tab's messages, card answers, working folders, New agent, stop, Open in Code and the Chief of Staff's Turn on, and group chats' messages and members (spec 2026-11-29-agents-chat §4.6, §4.7, §4.8)",
     // The runtime writes, never the page: agent.js appends rows to persona/agents/<id>/thread.jsonl and keeps each agent's
     // control files (state, lock, workdirs, cards, allow list) in <config home>/agenticos-agents/<id>/, outside the vault;
     // `new` writes one agent file in a host's agents folder and a seat in the Chief of Staff's TEAM.md; an approved
-    // instructions card rewrites an agent file. decide, new, set and attach are refused headless, so no agent answers its
-    // own card or widens its own scope. Each verb has one form, in one order: never send's --from or --ref (agents' and
+    // instructions card rewrites an agent file; `group` writes persona/groups/<g>/GROUP.md, and a group's thread is the
+    // runtime's too. decide, new, set, attach and group are refused headless, so no agent answers its own card, widens its
+    // own scope or changes a group. Each verb has one form, in one order: never send's --from or --ref (agents' and
     // routines'), never the worker.
     writes: [],
     spawns: [
@@ -532,10 +537,19 @@ export const SURFACES: readonly Surface[] = [
       // The Chief of Staff off (D19, §4.8): the hero's Turn on, which removes persona/DISABLED. Its Set up… types `aos
       // persona` into a Code terminal, which spawns nothing through the page.
       { script: "cli/aos.js", args: /^persona on$/ },
+      // Group chats (§4.6, D14): the composer's message to a group, which the runtime routes (an @mention to that member,
+      // else the Chief of Staff), always from the user; and the group panel's new, add and remove. Never the per-member
+      // form (`send <id> --group`, the runtime's own for the lead's handoffs).
+      { script: "agent.js", args: argv("send", "--group", GROUP, "--from", "user", "--", MSG) },
+      { script: "agent.js", args: argv("group", "new", GROUP, "--name", NAME) },
+      { script: "agent.js", args: argv("group", "new", GROUP, "--name", NAME, "--members", AGENT_IDS) },
+      { script: "agent.js", args: argv("group", "add", GROUP, AGENT) },
+      { script: "agent.js", args: argv("group", "remove", GROUP, AGENT) },
     ],
     // Off until its live check on each host (spec §4.7): a Claude Code agent and a Codex agent each answer a message, have
     // a card answered, get working folders, are made with New agent and stopped, and Open in Code copies their turns; the
-    // Chief of Staff turned off and back on from the hero.
+    // Chief of Staff turned off and back on from the hero; a group made, a message routed to the lead and an @mention to
+    // one member.
     verified: false,
   },
   {

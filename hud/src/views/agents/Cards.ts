@@ -38,6 +38,9 @@ export interface CardCtx {
   node: string;
   /** Leads a host's command so a new terminal uses the folders this app uses (teams envPrefix); usually empty. */
   hostEnv: Record<SessionHost, string>;
+  /** A card in a group's chat (H2): the name of the member whose card it is (`id`). Its codex-blocked card offers no
+   *  Continue in Code: Open in Code resumes an agent's own chat, never its group session. */
+  inGroup?: string;
 }
 
 const KIND: Record<string, string> = {
@@ -124,6 +127,10 @@ export function renderCard(host: HTMLElement, r: ThreadRow, ctx: CardCtx): void 
     b.disabled = busy;
     b.addEventListener("click", () => { if (!busy) run(); });
   };
+  if (r.type === "codex-blocked" && ctx.inGroup !== undefined) {
+    el.createDiv({ cls: "aos-ag-cardout", text: `Codex stopped in this group's session, which Open in Code cannot resume: ask again in ${ctx.inGroup}'s own chat to go on there.` });
+    return;
+  }
   if (r.type === "codex-blocked") {
     const host = ctx.live?.sessionHost ?? "codex";
     button("Continue in Code", "mod-cta aos-ag-cardcta", "Resume this Codex session in a Code terminal to run the action with your approval; its turns come into this chat when the terminal closes",

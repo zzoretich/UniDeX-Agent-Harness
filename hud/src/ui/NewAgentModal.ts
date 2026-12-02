@@ -1,21 +1,25 @@
 import { App, Modal } from "obsidian";
 import type { AgentHost } from "../data/agents";
-import { BUILT_IN_NAMES, NAME_CONTROL_RE, NAME_MAX, NAME_RE, RESERVED_IDS, idFromName, newAgentArgs } from "../data/agentWriter";
+import { BUILT_IN_NAMES, NAME_MAX, nameRule, newAgentArgs } from "../data/agentWriter";
 import { dialogId } from "./spaces/SpaceDialogs";
+import { createFlow } from "./createFlow";
 
 /**
  * + New agent (spec 2026-11-29-agents-chat D18, §4.8): a name, the id made from it (agentWriter idFromName) shown under
  * the field, and a host picker only when both hosts are on (with one, the runtime takes the one that is on). The name is
- * the one text box (data entry). Create builds `aos agent new`'s argv and hands it to `onCreate`, the Agents tab's own
- * runner, with the id: the dialog writes and spawns nothing itself. It waits for the verdict, closes on success (the tab
- * then opens the new agent's chat and sends its first message, so it asks for its job), and on a refusal stays open with
- * the refusal's words (aos agent new's, or the app's when the Agents chat surface is off) and Create on again.
+ * the one text box (data entry), checked by the name rule New group shares (agentWriter nameRule). Create builds `aos
+ * agent new`'s argv and hands it to `onCreate`, the Agents tab's own runner, with the id (ui/createFlow.ts, New group's
+ * flow too): the dialog writes and spawns nothing itself. It waits for the verdict, closes on success (the tab then opens
+ * the new agent's chat and sends its first message, so it asks for its job), and on a refusal stays open with the
+ * refusal's words (aos agent new's, or the app's when the Agents chat surface is off) and Create on again.
  */
 export interface NewAgentOptions {
   /** The hosts that are on (aosConfig sessionHosts): none keeps Create off; both shows the host picker. */
   hosts: readonly AgentHost[];
   /** The ids already in use: every agent agents.json lists and every chat's id. `new` refuses them again. */
   taken: ReadonlySet<string>;
+  /** The ids groups hold: `new` refuses those too (lib/agent-manage.js newAgent). */
+  groups?: ReadonlySet<string>;
   /** Runs the argv; true only when the agent was made. */
   onCreate(args: string[], id: string): Promise<boolean>;
   /** Why the last Create was refused, as the tab recorded it. */
@@ -50,22 +54,17 @@ export interface NewAgentCheck {
   reason: string | null;
 }
 
-/** What Create would make of the name: the id, and the first thing that keeps Create off. */
-export function newAgentCheck(raw: string, taken: ReadonlySet<string>, hosts: readonly AgentHost[]): NewAgentCheck {
-  const name = raw.trim();
-  const made = idFromName(name);
-  const off = (reason: string, id: string | null = made || null): NewAgentCheck => ({ id, reason });
-  if (!name) return off("Name the agent: its id is made from the name.", null);
-  if (name.length > NAME_MAX) return off(`A name is at most ${NAME_MAX} characters.`);
-  if (NAME_CONTROL_RE.test(name)) return off("A name is one line, with no control character.");
-  if (name.startsWith("-")) return off("A name cannot start with -.");
-  if (!NAME_RE.test(name)) return off("This name cannot be used: start it with a letter or a digit.");
-  if (!made) return off("No agent id can be made from this name: put a letter (a–z) in it.", null);
-  if (RESERVED_IDS.includes(made)) return off(`${made} is a name the runtime keeps for itself: pick another.`, null);
-  if (BUILT_IN_NAMES.includes(made)) return off(`${made} is a host's built-in agent: pick another name.`, null);
-  if (taken.has(made)) return off(`An agent with the id ${made} already exists.`);
-  if (!hosts.length) return off("No host is on: turn Claude Code or Codex on in Settings, then make an agent.");
-  return { id: made, reason: null };
+/** What Create would make of the name: the id, and the first thing that keeps Create off. The name rule is the one New
+ *  group shares (agentWriter nameRule); then a host's built-in names, a group's id, an agent's, and the hosts. */
+export function newAgentCheck(raw: string, taken: ReadonlySet<string>, hosts: readonly AgentHost[], groups: ReadonlySet<string> = new Set()): NewAgentCheck {
+  const r = nameRule(raw, "agent");
+  if (r.reason) return { id: r.id, reason: r.reason };
+  const id = r.id as string;
+  if (BUILT_IN_NAMES.includes(id)) return { id: null, reason: `${id} is a host's built-in agent: pick another name.` };
+  if (groups.has(id)) return { id, reason: `${id} is a group's id: an agent needs a name no group has.` };
+  if (taken.has(id)) return { id, reason: `An agent with the id ${id} already exists.` };
+  if (!hosts.length) return { id, reason: "No host is on: turn Claude Code or Codex on in Settings, then make an agent." };
+  return { id, reason: null };
 }
 
 export class NewAgentModal extends Modal {
@@ -111,55 +110,24 @@ export class NewAgentModal extends Modal {
     const cancel = acts.createEl("button", { cls: "aos-ag-btn", text: "Cancel", attr: { type: "button" } });
     const create = acts.createEl("button", { cls: "aos-ag-btn aos-ag-primary aos-ag-newcreate", text: "Create", attr: { type: "button" } });
 
-    let busy = false;
-    const check = (): NewAgentCheck => newAgentCheck(name.value, this.o.taken, hosts);
-    const update = (): void => {
-      const c = check();
-      idLine.setText(c.id ? `id ${c.id} · persona/agents/${c.id}/` : "id —");
-      why.setText(c.reason ?? "");
-      // The name is at fault once there is one and the reason is the name's, not the hosts'.
-      const nameAtFault = !!name.value.trim() && !!c.reason && !/^No host/.test(c.reason);
-      if (nameAtFault) name.setAttr("aria-invalid", "true"); else name.removeAttribute("aria-invalid");
-      create.setText(busy ? "Creating…" : "Create");
-      create.disabled = busy || !!c.reason;
-      name.disabled = busy;
-      if (host) host.disabled = busy;
-    };
-    const edited = (): void => { error.setText(""); update(); };
-    const submit = async (): Promise<void> => {
-      const c = check();
-      if (busy || c.reason || !c.id) return;
-      busy = true;
-      error.setText("");
-      update();
-      let ok = false;
-      let threw: string | null = null;
-      try {
-        const picked = host ? (host.value as AgentHost) : null;
-        ok = await this.o.onCreate(newAgentArgs(c.id, name.value.trim(), picked), c.id);
-      } catch (e) {
-        // A run that throws is a refusal like any other: Creating… never sticks.
-        threw = e instanceof Error ? e.message : String(e);
-      } finally {
-        busy = false;
-      }
-      if (ok) { this.close(); return; }
-      error.setText(this.o.failure?.() || (threw ? `The agent was not made: ${threw}` : "The agent was not made."));
-      update();
-      name.focus();
-    };
-
-    name.addEventListener("input", edited);
-    host?.addEventListener("change", edited);
-    // Enter in the name field is Create, only while Create is on (an IME's Enter composes a character).
-    name.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || e.isComposing) return;
-      e.preventDefault();
-      if (!create.disabled) void submit();
+    const check = (): NewAgentCheck => newAgentCheck(name.value, this.o.taken, hosts, this.o.groups);
+    const flow = createFlow({
+      name, create, error, check, noun: "agent",
+      draw: (busy) => {
+        const c = check();
+        idLine.setText(c.id ? `id ${c.id} · persona/agents/${c.id}/` : "id —");
+        why.setText(c.reason ?? "");
+        if (host) host.disabled = busy;
+      },
+      // The name is at fault for any reason but the hosts'.
+      nameAtFault: (reason) => !/^No host/.test(reason),
+      args: (id) => newAgentArgs(id, name.value.trim(), host ? (host.value as AgentHost) : null),
+      onCreate: (args, id) => this.o.onCreate(args, id),
+      failure: () => this.o.failure?.() ?? null,
+      close: () => this.close(),
     });
+    host?.addEventListener("change", flow.edited);
     cancel.addEventListener("click", () => this.close());
-    create.addEventListener("click", () => void submit());
-    update();
     name.focus();
   }
 

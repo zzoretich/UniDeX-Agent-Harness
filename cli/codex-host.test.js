@@ -386,7 +386,7 @@ const ACTING = ['computer_open', 'computer_click', 'computer_type', 'computer_ke
 const AGENT_ACTING = ['agent_ask', 'todo_add', 'notify_post', 'agent_instructions', 'routine_propose'];
 const APPROVED = [...ACTING, ...AGENT_ACTING];
 /** What the server needs forwarded to know an agent turn's identity (lib/agent-ask.js AGENT_ENV_VARS). */
-const FORWARDED = ['AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM'];
+const FORWARDED = ['AOS_HEADLESS', 'AOS_AGENT_ID', 'AOS_AGENT_RUN', 'AOS_AGENT_CHAIN', 'AOS_AGENT_HOPS', 'AOS_AGENT_FROM', 'AOS_AGENT_GROUP'];
 const block = (eol = '\n') => APPROVED.map((t) => `${eol}[mcp_servers.agenticos.tools.${t}]${eol}approval_mode = "approve"${eol}`).join('');
 /** The server's tables as `codex mcp add` writes them. */
 const codexServer = `[mcp_servers.agenticos]\ncommand = "sh"\nargs = ["${LAUNCHER}", "mcp-server"]\n\n[mcp_servers.agenticos.env]\nAOS_CONFIG = "${CONFIG}"\nAOS_HOST = "codex"\n`;

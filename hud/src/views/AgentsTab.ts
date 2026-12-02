@@ -6,8 +6,9 @@ import type { RevealTarget, WorkbenchView } from "./WorkbenchView";
 import { ConfirmModal } from "../ui/ConfirmModal";
 import { NewTeamModal } from "../ui/NewTeamModal";
 import { NewAgentModal, afterNewAgent } from "../ui/NewAgentModal";
-import { PERSONA_IDENTITY_PATH, readAgenticosJson, sessionHosts, SessionHost, claudeConfigDir as envClaudeConfigDir } from "../data/aosConfig";
-import { AgentsCache, AGENTS_PATH, emptyAgents, readAgents, agentsStale } from "../data/agents";
+import { NewGroupModal } from "../ui/NewGroupModal";
+import { PERSONA_IDENTITY_PATH, readAgenticosJson, readVaultConfig, sessionHosts, SessionHost, claudeConfigDir as envClaudeConfigDir } from "../data/aosConfig";
+import { AgentsCache, AGENTS_PATH, emptyAgents, readAgents, agentsStale, isYours } from "../data/agents";
 import type { AgentRow } from "../data/agents";
 import { AOS_CLI, failureText, runAos } from "../data/aosRun";
 import { Team, TEAMS_DIR, readTeams, diskAdapter, touchesTeams, teamCommand, envPrefix } from "../data/teams";
@@ -15,18 +16,23 @@ import { TeamRunner, teamRunner, teamFailure, presetsOf, Presets, ListJson, LIST
 import {
   AgentRunner, agentRunner, agentFailure, sendArgs, personaOnFailure, LIST_ARGS as AGENT_LIST_ARGS, NEW_AGENT_HELLO, PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND,
 } from "../data/agentWriter";
-import { AgentLive, ListModel, ListRow, PERSONA_ID, PersonaState, gatesFor, listModel, parseLive, readPersona } from "../data/agentThreads";
-import { PanelData, readPanel, vaultFolders, walkable } from "../data/agentPanel";
+import {
+  AgentLive, GroupLive, ListModel, ListRow, PERSONA_ID, PersonaState, colourOf, displayName, gatesFor, groupInputs, listModel, parseGroups, parseLive, readPersona,
+} from "../data/agentThreads";
+import { PanelData, groupRoutines, readPanel, readRoutines, vaultFolders, walkable } from "../data/agentPanel";
+import type { Routine, RoutinesState } from "../data/routines";
 import { agentsBadge } from "../data/badges";
 import { ROUTINES_DIR, ROUTINES_STATE_PATH } from "../data/routines";
 import { TODO_PATH } from "../data/todos";
 import { NOTIFICATIONS_DIR } from "../data/notifications";
 import { env, fs as hostFs, shell } from "../host";
 import { TeamsCtx, TeamsUiState, Confirm } from "./teams/ui";
-import { AgentsCtx, ListFilter, findRow, linkTarget, renderList, teamFold, withMade } from "./agents/List";
+import { AgentsCtx, ListFilter, findRow, groupKey, linkTarget, renderList, teamFold, withMade } from "./agents/List";
 import { ChatCtx, openWhy, renderChat } from "./agents/Chat";
 import { openInCode } from "./agents/Cards";
 import { PanelCtx, PanelUi, renderPanel } from "./agents/Panel";
+import { GroupChatCtx, renderGroupChat } from "./agents/GroupChat";
+import { GroupPanelCtx, GroupPanelUi, renderGroupPanel } from "./agents/GroupPanel";
 
 /** While the tab is showing it re-reads every TICK_MS (ages move on) and asks `aos team list` to sweep killed runs once
  *  SWEEP_EVERY_MS has passed: a dispatcher that died silently is recorded within a minute. */
@@ -44,6 +50,8 @@ const TAB = "agent-teams";
 const NEW_KEY = "new";
 /** The busy and error key of + New agent's `aos agent new`. */
 const NEW_AGENT_KEY = "new-agent";
+/** The busy and error key of + New group's `aos agent group new`. */
+const NEW_GROUP_KEY = "new-group";
 /** The busy and error key of the hero's Turn on (`aos persona on`). */
 const PERSONA_ON_KEY = "persona-on";
 /** The Chief of Staff's kill switch (D19): the hero reads it. */
@@ -71,8 +79,11 @@ const touchesPanel = (p: string): boolean => p === TODO_PATH || p === ROUTINES_S
  * running and writes only through the runtime (`aos agent`, `aos team`), whose file events re-render it; a periodic
  * `aos team list` sweeps team runs whose dispatcher died. + New agent (ui/NewAgentModal.ts, D18) runs `aos agent new` and
  * then sends the new agent its first message; with the Chief of Staff off, the hero's Turn on runs `aos persona on` and
- * Set up… opens `aos persona` in a Code terminal (D19). The rail keeps the id "agent-teams" (D2), and its badge counts
- * pending gates plus open cards (D17); WorkbenchView keeps it current, and so does each read here.
+ * Set up… opens `aos persona` in a Code terminal (D19). A group (spec §4.6, rulings H1-H5) is a row under GROUPS, from
+ * `aos agent list --json`'s groups and its chat's tail: selected, its chat (agents/GroupChat.ts) and its panel (agents/
+ * GroupPanel.ts: members, how it routes, its members' routines); + New group (ui/NewGroupModal.ts) runs `aos agent group
+ * new` and selects it. The rail keeps the id "agent-teams" (D2), and its badge counts pending gates plus open cards, a
+ * group's too (D17); WorkbenchView keeps it current, and so does each read here.
  */
 export class AgentsTab {
   private host: HTMLElement | null = null;
@@ -82,8 +93,11 @@ export class AgentsTab {
   private agents: AgentsCache = emptyAgents();
   private hosts: SessionHost[] = ["claude"];
   private persona: PersonaState = { setUp: false, disabled: false, name: null, about: null };
-  /** `aos agent list --json`, null before its first answer. */
+  /** `aos agent list --json`, null before its first answer: the agents' live state, and the groups (spec §4.6). */
   private live: Map<string, AgentLive> | null = null;
+  private groups: Map<string, GroupLive> | null = null;
+  /** agents.maxHops (the group panel's How it routes), read with the rest. */
+  private maxHops = 8;
   /** `aos team list --json`'s presets, for the gate cards' team ctx. */
   private presets: Presets | null = null;
   private runtimeNote: string | null = null;
@@ -133,6 +147,9 @@ export class AgentsTab {
    *  each full read (panelGen), never on a redraw a chat row causes. */
   private panelOpen = true;
   private panelUi: PanelUi = { workdirPick: new Map(), workdirHold: new Map() };
+  private groupUi: GroupPanelUi = { addPick: new Map() };
+  /** The routines a group's panel lists, read once per full read (panelGen), as an agent's panel reads its own. */
+  private routinesRead: { gen: number; routines: Routine[]; state: RoutinesState } | null = null;
   private panelGen = 0;
   private panelRead: { id: string; gen: number; data: PanelData } | null = null;
   private folders: { root: string; at: number; list: string[] } | null = null;
@@ -182,7 +199,7 @@ export class AgentsTab {
   leave(): void { this.want = null; }
 
   /** What open() hands the tab after mounting it: an agent ("agent:<id>"), a team ("team:<id>": its lead, whose chat
-   *  holds its work, D16), "needs" (the Needs you chip), or none; a tour step's pane by kind. */
+   *  holds its work, D16), a group ("group:<id>", H5), "needs" (the Needs you chip), or none; a tour step's pane by kind. */
   reveal(t: RevealTarget): void {
     this.want = { via: "link", node: t.node ?? null, pane: t.pane ?? null };
     if (this.loaded) this.render();
@@ -225,12 +242,13 @@ export class AgentsTab {
     this.agents = readAgents(vault);
     this.hosts = sessionHosts(readAgenticosJson(this.plugin.claudeConfigDir()));
     this.persona = readPersona(vault);
+    this.maxHops = readVaultConfig(vault, this.plugin.claudeConfigDir()).agents.maxHops;
     this.panelGen++;
     // The chats as they are now: one stat each for those already read (ChatTails), nothing for the rows already in.
     this.quiet = true;
     try { this.wb.agentChats.read(); } finally { this.quiet = false; }
     this.loaded = true;
-    if (teams) this.wb.setAgentsBadge(agentsBadge(teams, this.wb.agentChats.all().values()), seq);
+    if (teams) this.wb.setAgentsBadge(agentsBadge(teams, this.wb.agentChats.every()), seq);
     if (this.teams.some((t) => t.torn)) { if (this.tornRetries++ < TORN_RETRIES) this.schedule(TORN_RETRY_MS); } else this.tornRetries = 0;
     // The runtime is asked for anything only while the tab is shown: who is running, the agents list when it is old (at
     // most once a minute; its file event re-reads it), and the sweep.
@@ -302,7 +320,11 @@ export class AgentsTab {
     const was = this.liveKey();
     try {
       const r = await this.agentCli().json<unknown>(AGENT_LIST_ARGS);
-      if (r.json) { this.live = parseLive(r.json); this.liveSeen = Math.max(this.liveSeen, seq); this.liveNote = null; }
+      // Reads overlap (the clock, a chat write, New group's own read): an answer older than the one shown is dropped.
+      if (r.json) {
+        if (seq > this.liveSeen) { this.live = parseLive(r.json); this.groups = parseGroups(r.json); this.liveSeen = seq; }
+        this.liveNote = null;
+      }
       else this.liveNote = /Cannot find module/.test(r.stderr) ? "This vault's runtime has no aos agent yet: run aos upgrade" : `aos agent list failed: ${failureText(r)}`;
     } finally { this.liveBusy = false; }
     if (this.liveAgain) { this.liveAgain = false; this.wantLive(); }
@@ -312,7 +334,11 @@ export class AgentsTab {
   /** What `aos agent list --json` last said that the tab draws, as one string: its rows less their last row (which moves
    *  with every write, and the chat draws from the thread itself) and its note. */
   private liveKey(): string {
-    return JSON.stringify([this.live ? [...this.live.values()].map(({ last: _last, ...shown }) => shown) : null, this.liveNote]);
+    return JSON.stringify([
+      this.live ? [...this.live.values()].map(({ last: _last, ...shown }) => shown) : null,
+      this.groups ? [...this.groups.values()].map(({ last: _last, ...shown }) => shown) : null,
+      this.liveNote,
+    ]);
   }
 
   /** `aos team <args>` (after `confirm`, when given): its verdict under `key`, then a full read. True on success. */
@@ -437,7 +463,8 @@ export class AgentsTab {
   private newAgent(): void {
     const taken = new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? [])]);
     new NewAgentModal(this.plugin.app, {
-      hosts: this.hosts, taken, chief: this.persona.setUp,
+      // `aos agent new` refuses a group's id too (lib/agent-manage.js newAgent): the dialog says a group holds it.
+      hosts: this.hosts, taken, groups: new Set(this.groupIds()), chief: this.persona.setUp,
       onCreate: async (args, id) => {
         const ok = await this.agentAct(NEW_AGENT_KEY, args, { verb: "new" });
         if (ok) {
@@ -455,6 +482,28 @@ export class AgentsTab {
         return ok;
       },
       failure: () => this.errors.get(NEW_AGENT_KEY) ?? null,
+    }).open();
+  }
+
+  /** Every group id known: `aos agent list --json`'s and every group chat's. */
+  private groupIds(): string[] { return [...new Set([...(this.groups?.keys() ?? []), ...this.wb.agentChats.groups().keys()])]; }
+
+  /** + New group (H4): one `aos agent group new` through agentAct; once made, `aos agent list --json` is read (the group is
+   *  listed from it) and the new group's chat is selected. */
+  private newGroup(): void {
+    new NewGroupModal(this.plugin.app, {
+      agents: this.agents.agents.filter(isYours).map((a) => ({ id: a.id, name: displayName(a) })),
+      taken: new Set([...this.agents.agents.map((a) => a.id), ...this.wb.agentChats.all().keys(), ...(this.live?.keys() ?? []), PERSONA_ID]),
+      groups: new Set(this.groupIds()),
+      onCreate: async (args, id) => {
+        const ok = await this.agentAct(NEW_GROUP_KEY, args, { verb: "group" });
+        if (ok) {
+          await this.fetchLive();
+          this.select(groupKey(id));
+        }
+        return ok;
+      },
+      failure: () => this.errors.get(NEW_GROUP_KEY) ?? null,
     }).open();
   }
 
@@ -537,6 +586,7 @@ export class AgentsTab {
       toggle: (k) => { if (this.open.has(k)) this.open.delete(k); else this.open.add(k); this.render(); },
       newTeam: () => this.newTeam(),
       newAgent: () => this.newAgent(),
+      newGroup: () => this.newGroup(),
       openFile: (p) => this.openFile(p),
       persona: {
         busy: this.busyKeys.has(PERSONA_ON_KEY), error: this.errors.get(PERSONA_ON_KEY) ?? null,
@@ -553,6 +603,8 @@ export class AgentsTab {
     return {
       id, row: r, rows: chats.rows(id), more: chats.more(id), gates: gatesFor(this.teams, this.persona, id),
       live: this.live?.get(id) ?? null, hosts: this.hosts, personaOff: m.hero.off, now: new Date(),
+      // Its live turn a group's (the lock's input.group, as a group's running names it): its chat says so (fix F1).
+      workingIn: [...(this.groups?.values() ?? [])].find((g) => g.running.includes(id))?.name ?? null,
       name: (a) => (a === PERSONA_ID ? m.hero.name : findRow(m, a)?.name ?? a),
       expanded: this.expanded, draft: this.drafts.get(id) ?? "", focusRef: this.focus?.id === id ? this.focus.ref : null,
       vault: this.plugin.vaultRoot(), node: this.plugin.nodeBin(), hostEnv: this.hostEnv(),
@@ -566,6 +618,57 @@ export class AgentsTab {
       setDraft: (t) => { if (t) this.drafts.set(id, t); else this.drafts.delete(id); },
       teamsCtx: (t) => this.teamsCtx(t),
       md: (el, text) => { void MarkdownRenderer.renderMarkdown(text, el, "", this.md); },
+    };
+  }
+
+  /** What the tab calls an agent (the Chief of Staff by its name), and its avatar's colour (D5), for a group's speakers. */
+  private nameIn(m: ListModel): (id: string) => string { return (a) => (a === PERSONA_ID ? m.hero.name : findRow(m, a)?.name ?? a); }
+  private colourIn(m: ListModel): (id: string) => string {
+    const byId = new Map(this.agents.agents.map((a) => [a.id, a]));
+    return (a) => (a === PERSONA_ID ? m.hero.colour : findRow(m, a)?.colour ?? colourOf({ id: a, color: byId.get(a)?.color }));
+  }
+
+  /** What a group's chat is handed (H2): its rows under its key, `group:<id>`, and its draft. */
+  private groupChatCtx(m: ListModel, r: ListRow, g: GroupLive): GroupChatCtx {
+    const key = groupKey(g.id);
+    const chats = this.wb.agentChats;
+    return {
+      group: g, row: r, rows: chats.rows(key), more: chats.more(key), hosts: this.hosts, personaOff: m.hero.off, now: new Date(),
+      name: this.nameIn(m), colour: this.colourIn(m), liveOf: (id) => this.live?.get(id) ?? null,
+      expanded: this.expanded, draft: this.drafts.get(key) ?? "",
+      setDraft: (t) => { if (t) this.drafts.set(key, t); else this.drafts.delete(key); },
+      busy: (k) => this.busyKeys.has(k), error: (k) => this.errors.get(k) ?? null,
+      run: (k, args, o) => this.agentAct(k, args, o),
+      fail: (k, text) => { this.errors.set(k, text); this.render(); },
+      term: (cmd, host) => this.term(cmd, host),
+      vault: this.plugin.vaultRoot(), node: this.plugin.nodeBin(), hostEnv: this.hostEnv(),
+      older: () => { this.quiet = true; try { chats.older(key); } finally { this.quiet = false; } this.render(); },
+      toggle: (k) => { if (this.expanded.has(k)) this.expanded.delete(k); else this.expanded.add(k); this.render(); },
+      md: (el, text) => { void MarkdownRenderer.renderMarkdown(text, el, "", this.md); },
+    };
+  }
+
+  /** The routines, read once per full read (a routine's file event asks for one). */
+  private routinesNow(): { routines: Routine[]; state: RoutinesState } {
+    const r = this.routinesRead;
+    if (r && r.gen === this.panelGen) return r;
+    const read = readRoutines(hostFs, this.plugin.vaultRoot());
+    this.routinesRead = { gen: this.panelGen, ...read };
+    return read;
+  }
+
+  /** What a group's panel is handed (H3). */
+  private groupPanelCtx(m: ListModel, g: GroupLive): GroupPanelCtx {
+    const { routines, state } = this.routinesNow();
+    const now = new Date();
+    return {
+      group: g, agents: this.agents.agents.filter(isYours).map((a) => ({ id: a.id, name: displayName(a) })),
+      leadName: m.hero.name, personaOff: m.hero.off, maxHops: this.maxHops,
+      name: this.nameIn(m), colour: this.colourIn(m), routines: groupRoutines(routines, state, g.members, now), now, ui: this.groupUi,
+      busy: (k) => this.busyKeys.has(k), error: (k) => this.errors.get(k) ?? null,
+      run: (k, args, o) => this.agentAct(k, args, o),
+      fail: (k, text) => { this.errors.set(k, text); this.render(); },
+      openTab: (tab) => this.wb.setTab(tab), openFile: (p) => this.openFile(p), render: () => this.render(),
     };
   }
 
@@ -641,7 +744,10 @@ export class AgentsTab {
     const root = host.createDiv({ cls: "aos-ag" });
     this.notes(root);
     if (!this.loaded) return;
-    const m = listModel({ agents: this.agents, teams: this.teams, threads: this.wb.agentChats.all(), live: this.live, persona: this.persona });
+    const m = listModel({
+      agents: this.agents, teams: this.teams, threads: this.wb.agentChats.all(), live: this.live, persona: this.persona,
+      groups: groupInputs(this.groups ?? new Map(), this.wb.agentChats.groups()),
+    });
     this.unmade(m);
     this.settle(m);
     this.model = m;
@@ -668,7 +774,12 @@ export class AgentsTab {
     }
     if (typing) {
       const box = main.querySelector<HTMLTextAreaElement>("textarea.aos-ag-msgbox");
-      if (box && !box.disabled) { box.focus({ preventScroll: true }); box.setSelectionRange(typing.start, typing.end); }
+      if (box && !box.disabled) {
+        box.focus({ preventScroll: true });
+        box.setSelectionRange(typing.start, typing.end);
+        // A group's @ list follows the caret put back (Composer.ts): a row landing mid-mention keeps the list open.
+        box.dispatchEvent(new Event("aos-ag-caret"));
+      }
     }
     if (toggleFocused) host.querySelector<HTMLElement>(".aos-ag-paneltoggle")?.focus({ preventScroll: true });
     if (panel && panelWas && panelWas.key === this.selected) {
@@ -685,23 +796,30 @@ export class AgentsTab {
     }
   }
 
-  /** The side panel (D3, D15), foldable: an agent's or a plugin agent's, none for a group (PR 4). Returns its body. */
+  /** The side panel (D3, D15), foldable: an agent's or a plugin agent's, or a group's (H3: members, how it routes, its
+   *  routines), folded and placed as an agent's. Returns its body. */
   private renderSide(body: HTMLElement, m: ListModel): HTMLElement | null {
     const r = findRow(m, this.selected);
-    if (!r || m.groups.includes(r)) return null;
+    if (!r) return null;
+    const group = m.groups.includes(r) ? this.groups?.get(r.id) ?? null : null;
+    if (m.groups.includes(r) && !group) return null;
     const side = body.createEl("aside", {
       cls: `aos-ag-panel${this.panelOpen ? "" : " is-folded"}`,
-      attr: { "aria-label": `${r.name}: settings, work and pages`, "data-tour": "agents-panel" },
+      attr: { "aria-label": group ? `${r.name}: members, routing and routines` : `${r.name}: settings, work and pages`, "data-tour": "agents-panel" },
     });
     const head = side.createDiv({ cls: "aos-ag-panelhead" });
     const tog = head.createEl("button", {
       cls: "aos-ag-btn aos-ag-paneltoggle", text: this.panelOpen ? "Hide panel" : "Panel",
-      attr: { type: "button", "aria-expanded": String(this.panelOpen), title: this.panelOpen ? "Fold the side panel away" : `Show ${r.name}'s settings, routines, memory and work` },
+      attr: {
+        type: "button", "aria-expanded": String(this.panelOpen),
+        title: this.panelOpen ? "Fold the side panel away" : group ? `Show ${r.name}'s members, routing and routines` : `Show ${r.name}'s settings, routines, memory and work`,
+      },
     });
     tog.addEventListener("click", () => { this.panelOpen = !this.panelOpen; this.render(); });
     if (!this.panelOpen) return null;
     const inner = side.createDiv({ cls: "aos-ag-panelbody", attr: { "data-key": this.selected } });
-    renderPanel(inner, this.panelCtx(m, r));
+    if (group) renderGroupPanel(inner, this.groupPanelCtx(m, group));
+    else renderPanel(inner, this.panelCtx(m, r));
     return inner;
   }
 
@@ -714,15 +832,17 @@ export class AgentsTab {
     if (this.readError) root.createDiv({ cls: "aos-ag-note is-error", text: `${this.readError}. The teams below are as last read.` });
   }
 
-  /** The selected row's chat; a plugin agent or a config.toml role has none (D4), and a group chat is PR 4's. */
+  /** The selected row's chat: an agent's, or a group's (H2); a plugin agent or a config.toml role has none (D4). */
   private renderMain(main: HTMLElement, m: ListModel): void {
     const r = findRow(m, this.selected);
     if (!r) return;
-    if (r.readOnly || m.groups.includes(r)) {
+    const group = m.groups.includes(r) ? this.groups?.get(r.id) ?? null : null;
+    if (group) { renderGroupChat(main, this.groupChatCtx(m, r, group)); return; }
+    if (r.readOnly) {
       main.setAttr("aria-label", r.name);
       const head = main.createDiv({ cls: "aos-ag-chathead" });
       head.createDiv({ cls: "aos-ag-chattitles" }).createEl("h2", { cls: "aos-ag-chattitle", text: r.name });
-      main.createDiv({ cls: "aos-ag-chatempty", text: r.readOnly ? "A plugin agent or a config.toml role: listed here, with no chat." : "Group chats come in a later release." });
+      main.createDiv({ cls: "aos-ag-chatempty", text: "A plugin agent or a config.toml role: listed here, with no chat." });
       return;
     }
     renderChat(main, this.chatCtx(m, r));

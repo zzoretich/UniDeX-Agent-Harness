@@ -456,6 +456,34 @@ test("the composer runs send; with the agent's host off it is disabled and says 
   assert.match(capped.one("aos-ag-composenote").text, /conversation is on Claude Code/);
 });
 
+test("an agent's own chat never reads group work as its own: Working in <group>…, Stop titled for that group, the hint to match, its own inputs waiting only (fix F1)", async () => {
+  // researcher's live turn serves the crew (the tab finds it in the group's running), one of its own inputs and two of the
+  // crew's wait in its queue.
+  const live = parseLive({ schema: 1, agents: [{ id: "researcher", running: true, run: "run_g", held: false, queued: 3, queuedBy: { direct: 1, "group:crew": 2 }, workdirs: [], sessionHost: "codex", last: null }] }).get("researcher")!;
+  const { ctx, calls } = await harness("researcher", { live, workingIn: "The crew" });
+  const main = draw(ctx);
+  const line = main.one("aos-ag-working");
+  assert.equal(line.one("aos-ag-workingtext").text, "Working in The crew…");
+  assert.equal(line.one("aos-ag-queued").text, "1 message waiting", "only its own input; the crew's wait in the group's chat");
+  const stop = line.one("aos-ag-stop");
+  assert.equal(stop.text, "Stop");
+  assert.equal(stop.attrs.get("title"), "Stop researcher's turn in The crew and drop the messages waiting for it");
+  stop.fire("click");
+  await calls.next;
+  assert.deepEqual(calls.runs.at(-1), { key: "stop:researcher", args: ["stop", "researcher"] });
+  assert.equal(main.one("aos-ag-composehint").text, "It is working in The crew: your message runs next");
+  // Its own turn: Working… and the hint as before.
+  const own = draw({ ...ctx, workingIn: null });
+  assert.equal(own.one("aos-ag-workingtext").text, "Working…");
+  assert.equal(own.one("aos-ag-stop").attrs.get("title"), "Stop this turn and drop the messages waiting");
+  assert.equal(own.one("aos-ag-composehint").text, "It is working: your message runs next");
+  // Only group inputs waiting and no turn: no working line, no waiting count, no hint.
+  const queuedOnly = parseLive({ schema: 1, agents: [{ id: "researcher", running: false, held: false, queued: 2, queuedBy: { "group:crew": 2 }, workdirs: [], sessionHost: "codex", last: null }] }).get("researcher")!;
+  const quiet = draw({ ...ctx, live: queuedOnly, workingIn: null });
+  assert.equal(quiet.find("aos-ag-working").length, 0);
+  assert.equal(quiet.find("aos-ag-composehint").length, 0);
+});
+
 test("the composer keeps keyboard focus after a send: busy, the box is read-only (never disabled), and Send's click focuses it", async () => {
   // The tab puts the caret back on a redraw only into a box that is not disabled (AgentsTab render): while the send runs
   // the box stays enabled and read-only, so the redraws during and after it keep the keyboard there.

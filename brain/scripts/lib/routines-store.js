@@ -408,7 +408,7 @@ function overview({ dir = defaultDir(), file = defaultStateFile(), logDir, now =
 module.exports = {
   SLUG_RE, KINDS, EFFORTS, ENGINES, MAX_TURNS_LIMIT, KEY_ORDER, STATE_SCHEMA,
   parseFrontmatter, serializeFrontmatter, parseFlowArray,
-  validate, check, fromFile, toFile, list, read, write, slugFor, fingerprint, localDenied, LOCAL_DENY,
+  validate, check, fromFile, toFile, list, read, write, slugFor, fingerprint, localDenied, LOCAL_DENY, agentIds,
   readState, writeState, updateState, patchState, health, overview,
   dutyLogLast, mergeDutyLog,
 };

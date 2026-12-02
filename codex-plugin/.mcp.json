@@ -19,7 +19,8 @@
         "AOS_AGENT_RUN",
         "AOS_AGENT_CHAIN",
         "AOS_AGENT_HOPS",
-        "AOS_AGENT_FROM"
+        "AOS_AGENT_FROM",
+        "AOS_AGENT_GROUP"
       ],
       "tool_timeout_sec": 3660,
       "tools": {

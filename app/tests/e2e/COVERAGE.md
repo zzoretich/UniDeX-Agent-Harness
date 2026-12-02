@@ -18,14 +18,14 @@ list at the top of app-smoke.md is the release process, not app behaviour: it is
 
 | Status | Items |
 |---|---|
-| covered | 147 |
+| covered | 149 |
 | covered in part | 117 |
 | N/A in the app | 49 |
 | not covered | 6 |
-| manual | 7 |
-| **total** | **326** |
+| manual | 8 |
+| **total** | **329** |
 
-Of the 277 items about the app (326 minus the 49 N/A), 264 are asserted (147 fully, 117 in part), 7 are manual (TM21, CP6, CP7, AG6, AG7, AG9, AG11), and the other 6 are
+Of the 280 items about the app (329 minus the 49 N/A), 266 are asserted (149 fully, 117 in part), 8 are manual (TM21, CP6, CP7, AG6, AG7, AG9, AG11, AG20), and the other 6 are
 not covered, for the reasons below. Every write surface is enabled and tested. The
 "in part" rows need something the fixture or the app lacks (a dispatched seat, a Codex database, the clipboard, the
 OS handing over an `agenticos://` link, a published update, a vault without the briefing routine, a host's model run,
@@ -40,7 +40,7 @@ a live host session, Ollama's embeddings, the look in both themes). The writes, 
 - Brain (BR4–BR9, BR11's Status and Restore from Library, BR14's Unpin and Mark complete, the recall preview's hits (BR20), Health's Not duplicates and Archive the N shipped… (BR21) and every hygiene fix (BR22)) in `brain-writes.spec.ts`, with `AOS_APP_WRITE=brain`, which leaves every other surface off (the brain surface is on by default since its live check per host, brain-hub D14); its AI helpers (BR24–BR27: Merge with AI, Undo merge, the Consolidation sweep, Consolidate with AI…) in `brain-ai.spec.ts`, against a stand-in `claude` the vault's runtime calls through its provider chain, and on a Codex-only machine in `variants.spec.ts` (CX22);
 - Spaces' Describe N new, ↻ per file and the read's ↻ (SMR8, SMR9) and its actions (SMR14–SMR20, SMR22) in `spaces-writes.spec.ts`, with `spaces,todo` for + to-do and Link to-dos… (SMR22, SMR23);
 - Agent Teams (AG3, AG4, AG5's seats) in `teams-writes.spec.ts`; + New team (AG11) there too, refused with `teams` alone and writing in an app of its own with `teams,team-create`;
-- the Agents chat (AG5's working folders, AG6, AG7, AG9, AG11's New agent, AG12's Turn on) in `agents.spec.ts` with `AOS_APP_WRITE=agent-chat`, and a Codex-only machine's (AG6, AG9, AG14) in `variants.spec.ts`, through the vault's own `aos agent` against stand-in `claude` and `codex` CLIs; an instructions card's Allow and a routine card's Create are answered with the hash the page computes and accepted by the runtime;
+- the Agents chat (AG5's working folders, AG6, AG7, AG9, AG11's New agent, AG12's Turn on, AG20's group made, routed and changed, AG21's no-lead notice) in `agents.spec.ts` with `AOS_APP_WRITE=agent-chat`, and a Codex-only machine's (AG6, AG9, AG14) in `variants.spec.ts`, through the vault's own `aos agent` against stand-in `claude` and `codex` CLIs; an instructions card's Allow and a routine card's Create are answered with the hash the page computes and accepted by the runtime;
 - MCP servers' Copy to … in a Connectors sheet (CN8, CN9) in `history-mcp.spec.ts`, with `AOS_APP_WRITE=mcp`, through the vault's own `aos mcp copy` against stand-in `claude` and `codex` CLIs that log their argv and write the entry as the real ones do;
 - Connectors' Park, Turn on, Remove and Add server (CN11–CN15, CN17) in `connectors-writes.spec.ts`, with `AOS_APP_WRITE=mcp-manage`, through the vault's own `aos mcp park|unpark|remove|add` against stand-in CLIs that also learn `mcp remove` and `mcp add --url`;
 - Files (F14–F16, F19–F22) in `files-writes.spec.ts`;
@@ -282,6 +282,9 @@ again (`brain-ai`).
 | AG16 | Claude Code: a new agent is mirrored to Codex | N/A in the app | Host session hooks. |
 | AG17 | Codex: a new agent is mirrored to Claude Code | N/A in the app | Host session hooks. |
 | AG18 | A hand-edited copy is left alone; `explorer` reads can't share | N/A in the app | Runtime CLI (`aos agents sync`, doctor). |
+| AG19 | GROUPS: a group's row (the lead's star and its members' avatars, +N, "speaker: text", Working while a member runs in it, Needs you with a card in it); its chat (each speaker beside its avatar, the handoff, the folded answer, a no-lead notice), the composer's @ (keys and mouse, the group's own `send --group` form); its panel (LEAD fixed, Remove, Add's picker, How it routes, the members' routines, Hide panel, narrow tab); avatars readable in both themes | covered | `agents › Agents: group chats, read-only › GROUPS lists the group with its faces and last line; its chat names each speaker…` (Enter's `send --group crew --from user -- …` refused in the read-only app), `› the group panel: the Chief of Staff LEAD and never removable…`, `› every avatar a group shows… carries its initials at 4.5:1 or more in both themes`, `tab-layout › Agents in a narrow tab…` (the foot's anchors), `tour › every chapter's anchors resolve…` (`agents.groups`); `list.test.ts › GROUPS lists each group with stacked avatars and its last line`, `group.test.ts` (the chat, the composer's @, the panel, the notices, the folded answer), `agentThreads.test.ts` (a member's own row not Working for group work), `noTextBoxes.test.ts` scans GroupPanel.ts |
+| AG20 | + New group: the id follows the name, refusals with their reason, the members; Create runs `aos agent group new` and selects the group; a message naming nobody runs the Chief of Staff's turn there, an @mention that member's alone; a member's card answered in the group; a member's turn: Working… with Stop in the group, Working in <group>… in its own chat; Add and Remove; refused with the Agents chat surface off | manual | `agents › Agents: group chats, read-only › + New group opens its dialog…; Create is refused in this read-only app with the command for a terminal`, `agents › Agents with the Agents chat surface on › + New group makes a group and selects it; a message naming nobody runs the Chief of Staff's turn there; an @mention picked with the keyboard runs that member's turn alone` (both through the stand-in claude), `› a member's approval card in the group is answered with Allow once through the member's id; the panel's Add and Remove change who is in it`, `› a member's group turn: its own chat reads Working in the group, never as its own; the group chat's Stop stops it`; `NewGroupModal.test.ts`, `NewAgentModal.test.ts` (the shared name rule), `group.test.ts`, `chat.test.ts`, `agentThreads.test.ts` (queuedBy), `brain/scripts/test/agent-groups.test.js` (queuedBy and a group's queued). Group turns on a real host per host are the live check. |
+| AG21 | The Chief of Staff off: a group's composer says a message naming nobody gets no answer and @name still works; a message naming nobody gets the no-lead notice and runs no turn | covered | `agents › Agents with the Agents chat surface on › with the Chief of Staff off, the group's composer says a message naming nobody gets no answer…`; `group.test.ts › the group composer…`, `brain/scripts/test/agent-groups.test.js › with persona off, a message naming nobody gets a "no lead" row` |
 
 ## Status line (both hosts)
 

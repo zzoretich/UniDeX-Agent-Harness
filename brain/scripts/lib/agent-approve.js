@@ -76,8 +76,10 @@
  *     target's sessions are cleared, so its next turn starts a new one with them (D33).
  *   expireCards(vault, id, { now, cfg, env })  →  the card ids it expired: every pending request past its expiresAt gets
  *     an answer `by: expired` (a waiting tool returns) and a decision row. startTurn and decide call it.
- *   moveOn(vault, id, { now, env })  →  the card ids it denied: D28, a new user message answers every open card `by:
- *     moved-on`. startTurn calls it for a `user` input.
+ *   moveOn(vault, id, { now, env })  →  the cards it denied, { card, group } each (`group`: the group whose thread holds the
+ *     card, else null): D28, a new user message answers every open card `by: moved-on`, in whichever of the agent's
+ *     threads it is (its decision row goes where the card is). startTurn calls it for a `user` input, and a group
+ *     message's notes the cards it moved on from elsewhere (agent-groups.js movedOnNote).
  *   stopCards(vault, id, run, { now, env })  →  the card ids it denied: every open card of turn `run` answered `by:
  *     stopped`, with its decision row (agent-run stopAgent, for the turn the user stops, and again once its host has
  *     exited or the wait for it after SIGKILL ended). It answers through the same create-once answer file as decide, so
@@ -110,6 +112,12 @@
  *     script file (-f), or aos; a word naming agent.js; or what duty-guard's DROP_BASH drops (git log/diff/show write with
  *     --output). Every agent Bash call starts at the vault root (agent-run.js sets CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR),
  *     where no agent writes, so a bare name never resolves to a file the agent wrote.
+ *
+ * A card posted by an agent's turn in a group chat (AOS_AGENT_GROUP, which the worker sets: agent-groups.js turnGroup; spec
+ * §4.6, G3) goes in the group's thread instead, `from: agent:<id>` with `agent: <id>`, and its request records the group,
+ * so every decision row on it (the user's, an expiry, a move-on, a stop) follows it there; `aos agent decide <id> <card>`
+ * answers it as any of <id>'s cards, and its files stay in <id>'s cards/. A turn that names a group that cannot be read
+ * posts no card (approve denies, the others refuse).
  */
 const fs = require('fs');
 const os = require('os');
@@ -265,15 +273,26 @@ function pending(id, env) {
   return out.sort((a, b) => toMs(a.started, 0) - toMs(b.started, 0));
 }
 
-/** Append a decision row; a thread that cannot be written loses the row, never the answer (the answer file decides). */
-function decisionRow(vault, id, row) {
-  try { return AT.appendRow(AT.threadDir(vault, id), { kind: 'decision', from: row.by === 'user' ? 'user' : 'aos', ...row }); } catch (e) { return { error: e.message }; }
+/** Where a card of agent `id`'s turn goes (see the module comment): agent-run.js threadOf for the group of the turn (a
+ *  turn's own env: an interactive session has none). Throws T.Refusal when the turn names a group that cannot be read. */
+function cardThread(vault, id, env) {
+  const g = require('./agent-groups.js').turnGroup(vault, env);
+  return AR.threadOf(vault, id, g ? g.id : null);
+}
+
+/** Append a decision row where the card is (threadOf for the request's group, else agent `id`'s thread); a thread that
+ *  cannot be written loses the row, never the answer (the answer file decides). */
+function decisionRow(vault, id, row, req = null) {
+  try {
+    const at = AR.threadOf(vault, id, req && typeof req.group === 'string' ? req.group : null);
+    return AT.appendRow(at.dir, { kind: 'decision', from: row.by === 'user' ? 'user' : 'aos', ...row, ...at.tag });
+  } catch (e) { return { error: e.message }; }
 }
 
 /** Answer a pending card deny `by` (expired, moved-on) unless an answer landed first; its decision row when it did not. */
 function closeCard(vault, id, dir, req, by, t) {
   if (!createOnce(answerFile(dir, req.card), `${JSON.stringify({ choice: 'deny', by, at: iso(t) })}\n`)) return false;
-  decisionRow(vault, id, { card: req.card, choice: 'deny', by, run: req.run || null, tool: req.toolName || null, ...(req.type ? { type: req.type } : {}) });
+  decisionRow(vault, id, { card: req.card, choice: 'deny', by, run: req.run || null, tool: req.toolName || null, ...(req.type ? { type: req.type } : {}) }, req);
   return true;
 }
 
@@ -524,9 +543,12 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
   const card = AR.newCardId();
   const made = ruleFor(tool, inp, vault);
   const rule = made && !ruleRefusal(made, { vault, id, env }) ? made : null; // the exact rule Always keeps, or none
+  let where;
+  try { where = cardThread(vault, id, env); } catch (e) { return deny(`The approval card for ${tool} has nowhere to go (${e.message}), so this call was denied.`); }
   const req = {
     schema: 1, card, run: typeof run === 'string' ? run : null, toolName: tool, input: inp,
     toolUseId: typeof toolUseId === 'string' && toolUseId.length <= 200 ? toolUseId : null, rule, from: turnFrom, started: iso(t0), expiresAt: iso(expiresAt),
+    ...(where.group ? { group: where.group } : {}),
   };
   let dir;
   try {
@@ -536,8 +558,8 @@ async function requestApproval({ vault, id, run, toolName, input, toolUseId, fro
     return deny(`The approval card for ${tool} could not be saved (${e.message}), so this call was denied.`);
   }
   try {
-    AT.appendRow(AT.threadDir(vault, id), {
-      kind: 'card', type: 'approval', id: card, card, from: id, run: req.run, title: `${label(id)} wants to use ${tool}`, body, detail,
+    AT.appendRow(where.dir, {
+      kind: 'card', type: 'approval', id: card, card, from: where.from, ...where.tag, run: req.run, title: `${label(id)} wants to use ${tool}`, body, detail,
       tool, rule, actions: rule ? CHOICES : ['allow', 'deny'], expiresAt: req.expiresAt,
     });
   } catch (e) {
@@ -574,7 +596,8 @@ function moveOn(vault, id, { now, env = process.env } = {}) {
   checkId(id);
   const t = clock(now);
   const dir = cardsDir(id, env);
-  return pending(id, env).filter((req) => closeCard(vault, id, dir, req, 'moved-on', t)).map((req) => req.card);
+  return pending(id, env).filter((req) => closeCard(vault, id, dir, req, 'moved-on', t))
+    .map((req) => ({ card: req.card, group: typeof req.group === 'string' && req.group ? req.group : null }));
 }
 
 /** See the module comment. */
@@ -637,12 +660,13 @@ function requestInstructions({ vault, caller, id, text, env = process.env, now, 
   const expiresAt = iso(t0 + cardTtlMs(from, c));
   const run = caller.via === 'turn' && typeof env.AOS_AGENT_RUN === 'string' && env.AOS_AGENT_RUN.length <= 200 ? env.AOS_AGENT_RUN : null;
   const card = AR.newCardId();
-  const req = { schema: 1, card, type: 'instructions', run, target, text: body, rule: null, from, started: iso(t0), expiresAt };
+  const where = cardThread(vault, caller.id, caller.via === 'turn' ? env : {});
+  const req = { schema: 1, card, type: 'instructions', run, target, text: body, rule: null, from, started: iso(t0), expiresAt, ...(where.group ? { group: where.group } : {}) };
   const dir = cardsDir(caller.id, env, { make: true });
   if (!createOnce(requestFile(dir, card), `${JSON.stringify(req, null, 2)}\n`)) throw new Error(`card ${card} already exists`);
   try {
-    AT.appendRow(AT.threadDir(vault, caller.id), {
-      kind: 'card', type: 'instructions', id: card, card, from: caller.id, run, target, body, actions: ['allow', 'deny'], expiresAt,
+    AT.appendRow(where.dir, {
+      kind: 'card', type: 'instructions', id: card, card, from: where.from, ...where.tag, run, target, body, actions: ['allow', 'deny'], expiresAt,
       title: target === caller.id ? `${label(caller.id)} drafted its instructions` : `${label(caller.id)} drafted instructions for ${target}`,
     });
   } catch (e) {
@@ -724,13 +748,16 @@ function requestRoutine({ vault, caller, name, schedule, prompt, env = process.e
   const expiresAt = iso(t0 + cardTtlMs(from, c));
   const run = caller.via === 'turn' && typeof env.AOS_AGENT_RUN === 'string' && env.AOS_AGENT_RUN.length <= 200 ? env.AOS_AGENT_RUN : null;
   const card = AR.newCardId();
-  const req = { schema: 1, card, type: 'routine', run, slug, name: title, schedule: routine.schedule, agent: caller.id, prompt: body, rule: null, from, started: iso(t0), expiresAt };
+  const where = cardThread(vault, caller.id, caller.via === 'turn' ? env : {});
+  const req = { schema: 1, card, type: 'routine', run, slug, name: title, schedule: routine.schedule, agent: caller.id, prompt: body, rule: null, from, started: iso(t0), expiresAt, ...(where.group ? { group: where.group } : {}) };
   const cdir = cardsDir(caller.id, env, { make: true });
   if (!createOnce(requestFile(cdir, card), `${JSON.stringify(req, null, 2)}\n`)) throw new Error(`card ${card} already exists`);
   try {
-    AT.appendRow(AT.threadDir(vault, caller.id), {
-      kind: 'card', type: 'routine', id: card, card, from: caller.id, run, slug, name: title, schedule: req.schedule, agent: caller.id,
+    AT.appendRow(where.dir, {
+      kind: 'card', type: 'routine', id: card, card, from: where.from, run, slug, name: title, schedule: req.schedule, agent: caller.id,
       body: routineBody(req), actions: ['allow', 'deny'], expiresAt, title: `${label(caller.id)} proposed a routine: ${title}`,
+      // in a group, whose card it is (G3, H8): the tab answers it with this id; the routine's own runs-as is the same id
+      ...where.tag,
     });
   } catch (e) {
     try { fs.unlinkSync(requestFile(cdir, card)); } catch { /* decide finds no card either way */ }
@@ -783,7 +810,7 @@ function decideRoutine(vault, id, dir, req, choice, { env, t, expect, routines =
   const row = decisionRow(vault, id, {
     card: req.card, choice, by: 'user', type: 'routine', slug: req.slug, agent: req.agent, run: req.run || null,
     ...(choice === 'allow' ? { created, synced, ...(why ? { note: created ? `The routine is written, but its schedule is not applied: ${why}` : why } : {}) } : {}),
-  });
+  }, req);
   return { card: req.card, choice, type: 'routine', slug: req.slug, agent: req.agent, created, synced, why, log, ...(row.error ? { warning: `the decision row was not written: ${row.error}` } : {}) };
 }
 
@@ -817,7 +844,7 @@ function decideInstructions(vault, id, dir, req, choice, { env, t, cfg, dirs, ex
   const row = decisionRow(vault, id, {
     card: req.card, choice, by: 'user', type: 'instructions', target: req.target, run: req.run || null,
     ...(choice === 'allow' ? { applied, ...(why ? { note: `The instructions were not written: ${why}` } : {}) } : {}),
-  });
+  }, req);
   return { card: req.card, choice, type: 'instructions', target: req.target, applied, why, hosts: written.map((f) => f.host), ...(row.error ? { warning: `the decision row was not written: ${row.error}` } : {}) };
 }
 
@@ -864,7 +891,7 @@ function decide(vault, id, card, choice, { env = process.env, now, cfg, rule: sh
   const row = decisionRow(vault, id, {
     card, choice, by: 'user', run: req.run || null, tool: req.toolName || null,
     ...(choice === 'always' ? { rule, kept, ...(why ? { note: `The rule was not kept: ${why}. This call was allowed once.` } : {}) } : {}),
-  });
+  }, req);
   return { card, choice, rule, kept, why, ...(row.error ? { warning: `the decision row was not written: ${row.error}` } : {}) };
 }
 

@@ -72,13 +72,13 @@ const flush = async (): Promise<void> => { for (let i = 0; i < 3; i++) await new
 type Host = "claude" | "codex";
 
 /** Opens the dialog; `verdicts` answers each Create in turn. */
-function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[]; taken?: string[]; chief?: boolean } = {}) {
+function open(verdicts: boolean[], o: { failure?: string | null; hosts?: Host[]; taken?: string[]; groups?: string[]; chief?: boolean } = {}) {
   body.kids = [];
   doc.activeElement = null;
   const calls: { args: string[]; id: string }[] = [];
   let release: (() => void) | null = null;
   const m = new NewAgentModal({} as never, {
-    hosts: o.hosts ?? ["claude"], taken: new Set(o.taken ?? ["assistant"]), chief: o.chief,
+    hosts: o.hosts ?? ["claude"], taken: new Set(o.taken ?? ["assistant"]), groups: new Set(o.groups ?? []), chief: o.chief,
     onCreate: async (args, id) => {
       calls.push({ args, id });
       await new Promise<void>((r) => { release = r; });
@@ -193,6 +193,28 @@ test("after Create: the new agent is selected before its first message is sent, 
   // A refused send selects nothing else: the refusal shows under the new agent's composer (the tab's send:<id> error).
   assert.deepEqual(await run(false), ["made penny", "select penny", "sync", "send penny"]);
   assert.deepEqual(await run(true), ["made penny", "select penny", "sync", "send penny"]);
+});
+
+test("New agent and New group share one name rule; a collision names what it collides with: a group's id in New agent says a group holds it (fix F3)", () => {
+  const { nameRule } = require("../data/agentWriter") as typeof import("../data/agentWriter");
+  // The shared rule: the noun in each reason, the same checks in the same order.
+  for (const noun of ["agent", "group"] as const) {
+    assert.deepEqual(nameRule("  Penny Lane ", noun), { name: "Penny Lane", id: "penny-lane", reason: null });
+    assert.equal(nameRule("", noun).reason, `Name the ${noun}: its id is made from the name.`);
+    assert.equal(nameRule("x".repeat(61), noun).reason, "A name is at most 60 characters.");
+    assert.equal(nameRule("-x", noun).reason, "A name cannot start with -.");
+    assert.equal(nameRule("tab\there", noun).reason, "A name is one line, with no control character.");
+    assert.deepEqual(nameRule("🚢", noun), { name: "🚢", id: null, reason: `No ${noun} id can be made from this name: put a letter (a–z) in it.` });
+    assert.deepEqual(nameRule("Everyone", noun), { name: "Everyone", id: null, reason: "everyone is a name the runtime keeps for itself: pick another." });
+  }
+  // aos agent new refuses an id a group holds (lib/agent-manage.js newAgent): New agent says so, in its own words.
+  assert.deepEqual(newAgentCheck("Crew", new Set(["assistant"]), ["claude"], new Set(["crew"])), { id: "crew", reason: "crew is a group's id: an agent needs a name no group has." });
+  assert.deepEqual(newAgentCheck("Assistant", new Set(["assistant"]), ["claude"], new Set(["crew"])).reason, "An agent with the id assistant already exists.");
+  // The dialog shows it.
+  const d = open([], { groups: ["crew"] });
+  d.type("Crew");
+  assert.equal(d.modal.one("aos-ag-newwhy").text, "crew is a group's id: an agent needs a name no group has.");
+  assert.equal(d.create.disabled, true);
 });
 
 test("New agent's line says it reports to the Chief of Staff only when there is one set up (review M5)", () => {

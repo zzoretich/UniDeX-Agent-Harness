@@ -3,23 +3,37 @@
 // from the same rows. WorkbenchView owns the one store and reads it when a chat file changes; the tab only listens, so a
 // row a turn streams is read once, and a hidden tab reads nothing. A chat is read backwards for its last rows the first
 // time (tailThread), then from where that read stopped with a CacheTail, so a new row costs the bytes it adds; a file
-// that shrank (rewritten) is read backwards again. Pure over an injected HostFs.
+// that shrank (rewritten) is read backwards again. A group's chat (persona/groups/<id>/, spec §4.6) is read the same way and
+// kept under its list key, `group:<id>` (views/agents/List.ts groupKey). Pure over an injected HostFs.
 import * as path from "path";
 import type { HostFs } from "../host";
 import { CacheTail } from "./codeChat";
-import { AGENTS_DIR, AGENT_ID_RE, CHAT_WINDOW, THREAD_FILE, ThreadRow, rowFrom, tailThread, threadPath } from "./agentThreads";
+import { AGENTS_DIR, AGENT_ID_RE, CHAT_WINDOW, GROUPS_DIR, GROUP_ID_RE, THREAD_FILE, ThreadRow, rowFrom, tailThread, threadPath } from "./agentThreads";
 
-/** What a vault event on `p` asks of the chats: every chat (the agents folder itself), one agent's (its folder or its
- *  thread file), or nothing (any other file in an agent's folder, or outside them). */
+/** A group chat's key in the store (and in the list): `group:<id>`. An agent's key is its id, which never holds a colon. */
+const GROUP_PREFIX = "group:";
+const isGroup = (key: string): boolean => key.startsWith(GROUP_PREFIX);
+
+/** What a vault event on `p` asks of the chats: every chat (the agents or groups folder itself), one chat's (its folder or
+ *  its thread file: an agent's by id, a group's as `group:<id>`), or nothing (any other file in a chat's folder, such as a
+ *  group's GROUP.md, or outside them). */
 export function threadOf(p: string): "all" | { id: string } | null {
-  if (p === AGENTS_DIR || p === `${AGENTS_DIR}/`) return "all";
-  if (!p.startsWith(`${AGENTS_DIR}/`)) return null;
-  const rest = p.slice(AGENTS_DIR.length + 1).split("/");
-  const id = rest[0];
-  if (!AGENT_ID_RE.test(id)) return null;
-  if (rest.length === 1 || (rest.length === 2 && rest[1] === THREAD_FILE)) return { id };
+  for (const [dir, re, key] of [[AGENTS_DIR, AGENT_ID_RE, ""], [GROUPS_DIR, GROUP_ID_RE, GROUP_PREFIX]] as const) {
+    if (p === dir || p === `${dir}/`) return "all";
+    if (!p.startsWith(`${dir}/`)) continue;
+    const rest = p.slice(dir.length + 1).split("/");
+    const id = rest[0];
+    if (!re.test(id)) return null;
+    if (rest.length === 1 || (rest.length === 2 && rest[1] === THREAD_FILE)) return { id: `${key}${id}` };
+    return null;
+  }
   return null;
 }
+
+/** A chat's thread file, vault-relative, by its key. */
+const fileOf = (key: string): string => (isGroup(key) ? threadPath(key.slice(GROUP_PREFIX.length), { group: true }) : threadPath(key));
+/** A chat's folder, vault-relative, by its key. */
+const folderOf = (key: string): string => (isGroup(key) ? `${GROUPS_DIR}/${key.slice(GROUP_PREFIX.length)}` : `${AGENTS_DIR}/${key}`);
 
 interface Tail { rows: ThreadRow[]; more: boolean; keep: number; tail: CacheTail }
 
@@ -49,13 +63,19 @@ export class ChatTails {
     this.tell();
   }
 
-  /** A chat's rows as last read, oldest first (at most its window). */
+  /** A chat's rows as last read, oldest first (at most its window), by its key (`group:<id>` for a group's). */
   rows(id: string): readonly ThreadRow[] { return this.tails.get(id)?.rows ?? []; }
   /** Whether rows came before the ones kept ("older"). */
   more(id: string): boolean { return this.tails.get(id)?.more ?? false; }
-  /** Every chat's rows by agent id, in id order. */
-  all(): ReadonlyMap<string, readonly ThreadRow[]> {
-    return new Map([...this.tails.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, t]) => [id, t.rows]));
+  /** Every agent's chat rows by agent id, in id order (no group's). */
+  all(): ReadonlyMap<string, readonly ThreadRow[]> { return this.sorted((k) => !isGroup(k), (k) => k); }
+  /** Every group's chat rows by group id, in id order. */
+  groups(): ReadonlyMap<string, readonly ThreadRow[]> { return this.sorted(isGroup, (k) => k.slice(GROUP_PREFIX.length)); }
+  /** Every chat's rows, agents' and groups' (the rail's badge counts the cards open in each, D17). */
+  every(): Iterable<readonly ThreadRow[]> { return [...this.tails.values()].map((t) => t.rows); }
+
+  private sorted(take: (key: string) => boolean, id: (key: string) => string): ReadonlyMap<string, readonly ThreadRow[]> {
+    return new Map([...this.tails.entries()].filter(([k]) => take(k)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, t]) => [id(k), t.rows]));
   }
 
   /** Older: keeps `by` more of a chat's rows, read backwards again, and tells the listeners. */
@@ -99,21 +119,25 @@ export class ChatTails {
     return [...out];
   }
 
+  /** Every chat folder's key: each agent's id, and `group:<id>` for each group's. */
   private folders(root: string): string[] {
-    try {
-      return this.hfs.readdirSync(path.join(root, AGENTS_DIR), { withFileTypes: true }).filter((e) => e.isDirectory() && AGENT_ID_RE.test(e.name)).map((e) => e.name);
-    } catch { return []; }
+    const list = (dir: string, re: RegExp, key: string): string[] => {
+      try {
+        return this.hfs.readdirSync(path.join(root, dir), { withFileTypes: true }).filter((e) => e.isDirectory() && re.test(e.name)).map((e) => `${key}${e.name}`);
+      } catch { return []; }
+    };
+    return [...list(AGENTS_DIR, AGENT_ID_RE, ""), ...list(GROUPS_DIR, GROUP_ID_RE, GROUP_PREFIX)];
   }
 
   private folderThere(root: string, id: string): boolean {
-    try { return this.hfs.statSync(path.join(root, AGENTS_DIR, id)).isDirectory(); } catch { return false; }
+    try { return this.hfs.statSync(path.join(root, folderOf(id))).isDirectory(); } catch { return false; }
   }
 
   /** New rows of a chat already read, or its tail when it is new or its file shrank; a folder with no chat file yet reads
    *  empty, and one that is gone leaves. */
   private update(root: string, id: string): void {
     let there = true;
-    try { this.hfs.statSync(path.join(root, threadPath(id))); } catch { there = false; }
+    try { this.hfs.statSync(path.join(root, fileOf(id))); } catch { there = false; }
     if (!there) {
       if (this.folderThere(root, id)) this.tails.set(id, this.load(root, id, this.tails.get(id)?.keep ?? this.window));
       else this.tails.delete(id);
@@ -131,7 +155,7 @@ export class ChatTails {
 
   /** A chat's last `keep` rows, read backwards, and a CacheTail from just past its last complete line. */
   private load(root: string, id: string, keep: number): Tail {
-    const file = path.join(root, threadPath(id));
+    const file = path.join(root, fileOf(id));
     let tail = { rows: [] as ThreadRow[], more: false, end: 0 };
     try { tail = tailThread(this.hfs, file, keep, { complete: true }); } catch { /* unreadable now: empty until it reads */ }
     return { rows: tail.rows, more: tail.more, keep, tail: new CacheTail(this.hfs, file, tail.end) };

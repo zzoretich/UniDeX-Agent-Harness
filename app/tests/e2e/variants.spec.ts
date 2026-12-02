@@ -74,7 +74,7 @@ test.describe("an empty vault: no persona, to-dos, notifications or teams", () =
     await expect(content(win).locator(".aos-rt-actions button")).toHaveCount(0);
   });
 
-  test("Agents with no persona and no teams: the hero says the Chief of Staff is off with Set up… alone; AGENTS lists every agent of yours; + New agent and + New team", async () => {
+  test("Agents with no persona and no teams: the hero says the Chief of Staff is off with Set up… alone; AGENTS lists every agent of yours, GROUPS none yet; + New agent, + New group and + New team", async () => {
     const { win } = app();
     await openTab(win, "agent-teams");
     const list = content(win).locator(".aos-ag-list");
@@ -89,7 +89,8 @@ test.describe("an empty vault: no persona, to-dos, notifications or teams", () =
     expect(yours.length).toBeGreaterThan(0);
     expect(await list.locator(".aos-ag-row").evaluateAll((rs) => rs.map((r) => (r as HTMLElement).dataset.key))).toEqual(yours);
     await expect(list.locator(".aos-ag-fold")).toHaveCount(0);
-    await expect(list.locator(".aos-ag-listacts button")).toHaveText(["+ New agent", "+ New team"]);
+    await expect(list.locator(".aos-ag-nogroups")).toHaveText("No groups yet: + New group makes one, led by the Chief of Staff.");
+    await expect(list.locator(".aos-ag-listacts button")).toHaveText(["+ New agent", "+ New group", "+ New team"]);
     // + New team from the foot opens the dialog.
     await list.locator(".aos-ag-listacts button", { hasText: "+ New team" }).click();
     await expect(win.locator(".modal.mod-aw-newteam h3")).toHaveText("New team");
@@ -885,6 +886,31 @@ test.describe("a Codex-only machine, with the Agents chat surface on", () => {
     await expect(row).toHaveAttribute("data-host", "codex");
     await expect(row.locator(".aos-tl-sub")).toHaveText(/^Codex · /);
     await expect(row.locator(".aos-tl-origin")).toHaveText("from Agents");
+    expect(await guardWrites(h)).toEqual([]);
+    expect((await h.guard()).filter((e) => e.kind === "spawn")).toEqual([]);
+  });
+
+  test("Agents: a group's @member message runs that member's turn through codex, its reply in the group under its name (agents-chat §4.6, §5)", async () => {
+    const h = app();
+    const { win } = h;
+    aos("agent", "group", "new", "crew", "--name", "The crew", "--members", "assistant");
+    await openTab(win, "agent-teams");
+    const row = content(win).locator(".aos-ag-list .aos-ag-row[data-key='group:crew']");
+    await expect(row.locator(".aos-ag-stack .aos-ag-avatar")).toHaveText(["★", "A"], { timeout: 15_000 });
+    await row.click();
+    const main = content(win).locator(".aos-ag-main");
+    await expect(main).toHaveAttribute("data-key", "group:crew");
+    await expect(main.locator(".aos-ag-composewhy")).toHaveCount(0);
+    const before = codexCalls().length;
+    const box = main.locator("textarea.aos-ag-msgbox");
+    await box.fill("@assistant which comes first?");
+    await box.press("Enter");
+    await expect(main.locator(".aos-ag-msg.is-agent").last()).toContainText("Codex says: the harbour chart is", { timeout: 30_000 });
+    await expect(main.locator(".aos-ag-msg.is-agent").last().locator(".aos-ag-who")).toHaveText("assistant");
+    const call = codexCalls().slice(before).find((c) => c.argv.includes("exec"));
+    expect(call?.stdin).toContain("@assistant which comes first?");
+    expect(call?.stdin).toContain("The crew");
+    expect(claudeCalls()).toEqual([]);
     expect(await guardWrites(h)).toEqual([]);
     expect((await h.guard()).filter((e) => e.kind === "spawn")).toEqual([]);
   });

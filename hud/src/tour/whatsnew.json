@@ -7,8 +7,8 @@
         {
           "id": "agents-chat",
           "title": "Agents: a chat with each of your agents",
-          "body": "Agent Workspace is now Agents: a chat with each of your agents, your Chief of Staff on top. A message runs in the background, even with the app closed, and the reply comes into the chat. Anything outside an agent's own folders asks first on a card, team gates show in the Chief of Staff's chat, and each agent has a side panel with its settings, folders, routines, memory and work. **+ New agent** makes one that asks for its job.",
-          "steps": ["agents.list", "agents.hero", "agents.chat", "agents.cards", "agents.panel", "agents.new"]
+          "body": "Agent Workspace is now Agents: a chat with each of your agents, your Chief of Staff on top. A message runs in the background, even with the app closed, and the reply comes into the chat. Anything outside an agent's own folders asks first on a card, team gates show in the Chief of Staff's chat, and each agent has a side panel with its settings, folders, routines, memory and work. **+ New agent** makes one that asks for its job, and **+ New group** a group chat your Chief of Staff leads.",
+          "steps": ["agents.list", "agents.hero", "agents.chat", "agents.cards", "agents.panel", "agents.new", "agents.groups"]
         }
       ]
     },

@@ -34,7 +34,10 @@
  *     agent_ask, agent-ask.js, or a report-back), else the caller's AOS_AGENT_CHAIN and one more hop. `via` (turn |
  *     session, D31) and `status` (an answer's) go on the row. First, under the same lock, expired approval cards are
  *     answered (agent-approve.js expireCards), answered cards past a week are pruned (pruneCards), and a `user` input
- *     denies every open card (D28, moveOn: the user moved on), so its decision rows come before the new message.
+ *     denies every open card (D28, moveOn: the user moved on), so its decision rows come before the new message; a
+ *     group message also gets a `moved-on` row for the cards it moved the agent on from in another of its chats.
+ *     A group input (`group`, with `row`: the id of the row its sender already put in the group's thread, agent-groups.js)
+ *     appends nothing: it is queued with its group, refused for an agent that is neither the group's lead nor a member.
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
  *     Each turn: the daily cap (agents.perDayUsd over agent:* rows; a routine input's, routines.perDayUsd over routine:*
  *     rows), the host (a disabled or missing one, or a saved session of the other host, is a `cap` card and no spawn; a
@@ -76,6 +79,16 @@
  *     or passed over by a new message) failed, its text naming the call. run-routine waits for that row (routineIn).
  *     A failure the worker cannot put in a row (an answer it could not deliver, a crash at startup, an uncaught
  *     error: agent.js) is a `worker-error` row in runs.jsonl, its message clipped to WORKER_ERROR_MAX.
+ *     A group turn (its input's `group`; spec §4.6, rulings G3-G5) runs in the agent's `group:<g>` session and writes
+ *     every row it owes (run, text, step, card, a handoff's answer; a reaped or stopped one's too) to the group's thread,
+ *     `from: agent:<id>` (threadOf), never the agent's own; its lock and runs.jsonl row name the group. Its <context> adds
+ *     the group's last messages (agent-groups.js groupContext), its prompt opens with where it is (groupNote), a Claude
+ *     turn's --disallowedTools add the group's thread.jsonl and GROUP.md (groupDenied), and AOS_AGENT_GROUP names the group
+ *     to its tools (empty for a direct turn). A Codex turn still runs in the agent's own chat folder, never the group's.
+ *     A turn queued for a group the agent has left, or whose folder was deleted since, takes no turn: a `cap` card says
+ *     why (for a deleted group in the agent's own chat: no append ever makes a group's folder again).
+ *     A group handoff's answer stays in the group's thread: deliverAnswer only starts the lead's report-back turn there
+ *     when agent_ask stopped waiting.
  *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped, finishing }>: drops the
  *     queue (each dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards
  *     (agent-approve.js stopCards: `by: stopped`, a decision row each), stops the running turn's host and everything it
@@ -113,9 +126,11 @@
  *     loses its invisible characters first (invisible.js; line breaks and tabs stay), as every row an agent writes for
  *     the user does.
  *   personaOff(vault) / missingAgent(vault, id, dirs)  →  why the Chief of Staff, or agent `id`, cannot take a turn, or null.
- *   listThreads(vault, { env, now })  →  each agent: { id, running, run, held, queued, workdirs, sessionHost, last,
- *     weekUsd, weekRuns }, so the HUD never reads the config home. weekUsd and weekRuns are weekSpend's: its last 7 days of
- *     turns from runs.jsonl (the Agents panel's spend, which no turn can write).
+ *   listThreads(vault, { env, now })  →  each agent: { id, running, run, held, queued, queuedBy, workdirs, sessionHost,
+ *     last, weekUsd, weekRuns }, so the HUD never reads the config home. `queued` counts every input waiting, `queuedBy`
+ *     the same by the session each will run in (`direct`, `group:<g>`: a queue entry carries its group), so a member's own
+ *     chat counts only its own. weekUsd and weekRuns are weekSpend's: its last 7 days of turns from runs.jsonl (the Agents
+ *     panel's spend, which no turn can write).
  *   weekSpend(ctl, now)  →  { usd, runs }: the end rows of a control folder's runs.jsonl from the last 7 days, counted, and
  *     their usd summed (rounded to 6 places); a missing file, a worker-error row, or a torn or foreign line counts nothing.
  *   nativeHosts(files)  →  the hosts whose agent file is the agent's own, not an `aos agents sync` mirror.
@@ -167,13 +182,16 @@ const RUNTIME_FOLDERS = {
  *  LOCAL_DENY's words (the session bootstrap and the runtime's caches, agents.json's commands among them; the memories).
  *  Kept apart from RUNTIME_FOLDERS, whose names are reserved agent ids. */
 const SESSION_FEEDS = ['brain/_index', 'brain/memory'];
-/** Agent ids `new` never makes (compared lowercased): the Chief of Staff's, the names write-areas.js instructionKind
- *  reads as instructions under persona/agents/, where the agent's chat folder would be, and the runtime's folders under
- *  persona/ (RUNTIME_FOLDERS: teams, agents, groups), which no agent's own persona/<name>/ may be. */
-const RESERVED_IDS = ['persona', 'duties', 'routines', 'skills', 'identity.md', 'playbook.md', ...Object.keys(RUNTIME_FOLDERS).map((f) => f.split('/')[1])];
+/** Agent and group ids `new` never makes (compared lowercased): the Chief of Staff's, the names write-areas.js
+ *  instructionKind reads as instructions under persona/agents/, where the agent's chat folder would be, the runtime's
+ *  folders under persona/ (RUNTIME_FOLDERS: teams, agents, groups), which no agent's own persona/<name>/ may be, and
+ *  `everyone`, which a group's @everyone means (agent-groups.js routeGroup). */
+const RESERVED_IDS = ['persona', 'duties', 'routines', 'skills', 'identity.md', 'playbook.md', ...Object.keys(RUNTIME_FOLDERS).map((f) => f.split('/')[1]), 'everyone'];
 const NAME_MAX = 60;
 const FROM_RE = /^(user|agent:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}|routine:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80})$/;
 const REF_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+/** A thread row's id (agent-threads.js newRowId): the group row a group input answers. */
+const ROW_RE = /^r_[0-9a-z]{1,40}$/;
 /** A routine input's own model (run-routine's), a model id as both hosts spell one. */
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
@@ -218,6 +236,20 @@ function pathsFor(vault, id, env = process.env) {
 
 /** The chat folder, vault-relative: what an agent's own Edit/Write rules and the thread deny rules name. */
 const chatRel = (id) => path.posix.join('persona', 'agents', id);
+
+/** Where agent `id`'s rows for group `g` go (null or '': no group): { dir, from, group, tag, gone }. A group's go to its
+ *  thread from agent:<id>, `tag` { agent: <id> } for its card and decision rows (G3); any other's to the agent's own thread
+ *  from <id>. A group whose folder is gone (deleted by hand) is never made again by an append: its rows go to the agent's
+ *  own thread, and `gone` names it. A turn's input carries its group (threadOf(vault, id, input.group)), a turn's tools
+ *  have it from AOS_AGENT_GROUP (agent-approve.js), a card's request records it. */
+function threadOf(vault, id, g = null) {
+  const own = { dir: AT.threadDir(vault, id), from: id, group: null, tag: {}, gone: null };
+  if (typeof g !== 'string' || !g) return own;
+  const dir = AT.threadDir(vault, g, { group: true });
+  return fs.existsSync(dir) ? { dir, from: `agent:${id}`, group: g, tag: { agent: id }, gone: null } : { ...own, gone: g };
+}
+/** The group a turn's input (a queue entry, or the lock's record of one) is for, or null. */
+const groupOf = (input) => (input && typeof input.group === 'string' && input.group ? input.group : null);
 
 /** Why the Chief of Staff cannot chat now, or null (D19). */
 function personaOff(vault) {
@@ -512,11 +544,12 @@ function runRows(thread, run) {
 
 /** A runs.jsonl row and a `run` end row for a turn nobody closed, unless the thread's tail already has its end. The
  *  runs.jsonl row goes first: it is outside the vault, so a thread that cannot be written (appendRow throws) still has
- *  its run recorded. */
-function closeRun(P, run, { status, error }) {
+ *  its run recorded. `where` is the turn's threadOf (a group turn's run is in its group's thread); none: the agent's. */
+function closeRun(P, run, { status, error }, where = null) {
+  const dir = where ? where.dir : P.thread;
   let start = null;
   let end = null;
-  try { ({ start, end } = runRows(P.thread, run)); } catch { /* an unreadable thread: close the run anyway */ }
+  try { ({ start, end } = runRows(dir, run)); } catch { /* an unreadable thread: close the run anyway */ }
   if (end) return false;
   const s = start || {};
   const agent = path.basename(P.thread);
@@ -524,8 +557,9 @@ function closeRun(P, run, { status, error }) {
   const host = s.host || null;
   const model = s.model || null;
   const session = s.session || null;
-  T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts, run, agent, host, model, session, usd: null, status, error, ms: null });
-  AT.appendRow(P.thread, { kind: 'run', phase: 'end', ts, from: s.from || agent, run, host, model, session, usd: null, status, error });
+  const group = where && where.group ? { group: where.group } : {};
+  T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts, run, agent, host, model, session, usd: null, status, error, ms: null, ...group });
+  AT.appendRow(dir, { kind: 'run', phase: 'end', ts, from: s.from || (where ? where.from : agent), run, host, model, session, usd: null, status, error });
   return true;
 }
 
@@ -537,8 +571,8 @@ function guardCard(vault, id, g, what) {
 }
 
 /** A dead run's guard snapshot (its Codex turn's, when the worker died before its check), checked now as that check would
- *  have been: duty-guard.js checkLeftover. A restore gets the turn's trust-files card. */
-function guardLeftover(P, notify) {
+ *  have been: duty-guard.js checkLeftover. A restore gets the turn's trust-files card, where its rows went (`where`). */
+function guardLeftover(P, notify, where = null) {
   let g = null;
   try { g = require('../persona/duty-guard.js').checkLeftover({ vault: P.vault, dir: P.guard, notify }); } catch (e) {
     workerError(P.ctl, path.basename(P.thread), `the dead turn's guard check did not complete: ${e.message}`);
@@ -547,7 +581,8 @@ function guardLeftover(P, notify) {
   if (!g || !g.restored || !g.restored.length) return;
   const id = path.basename(P.thread);
   const c = newCardId();
-  try { AT.appendRow(P.thread, { ...guardCard(P.vault, id, g, 'The turn that ended before it finished'), id: c, card: c, from: id }); } catch { /* STATE.md has the guard's flag */ }
+  const at = where || { dir: P.thread, from: id, group: null };
+  try { AT.appendRow(at.dir, { ...guardCard(P.vault, id, g, 'The turn that ended before it finished'), id: c, card: c, from: at.from, ...(at.tag || {}) }); } catch { /* STATE.md has the guard's flag */ }
 }
 
 /** See the module comment. Call it under the state lock, so two senders never both close one run. `notify` is the guard
@@ -568,23 +603,27 @@ function reapIfDead(P, { now = Date.now(), notify, killWaitMs = KILL_WAIT_MS, en
     }
     if (!gone) return null;
   }
+  // The run's rows went where its input says: a group turn's to its group's thread (the lock records the input it served).
+  const input = info.input && typeof info.input === 'object' ? info.input : null;
+  const id = path.basename(P.thread);
+  let where = null;
+  try { where = P.vault ? threadOf(P.vault, id, groupOf(input)) : null; } catch { /* a group id that is not one: the agent's own */ }
+  const dir = where ? where.dir : P.thread;
   if (info.run) {
-    try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }); } catch { /* the thread cannot be written: runs.jsonl has it */ }
+    try { closeRun(P, info.run, { status: 'killed', error: 'the worker stopped before the turn ended' }, where); } catch { /* the thread cannot be written: runs.jsonl has it */ }
   }
-  if (P.vault && P.guard) guardLeftover(P, notify); // its trust files come back, and its snapshot stops refusing user writes
+  if (P.vault && P.guard) guardLeftover(P, notify, where); // its trust files come back, and its snapshot stops refusing user writes
   // The handoff this run served is answered once: here, unless the worker wrote its answer before it died; and one it
   // wrote but died before delivering is delivered from here.
-  const input = info.input && typeof info.input === 'object' ? info.input : null;
   if (owesAnswer(input)) {
-    const id = path.basename(P.thread);
     try {
-      const have = answerIn(P.thread, input.ref, id);
-      if (!have) info.owed = [{ input, row: AT.appendRow(P.thread, answerRow(id, input, ENDED)) }];
+      const have = answerIn(dir, input.ref, id);
+      if (!have) info.owed = [{ input, row: AT.appendRow(dir, answerRow(id, input, ENDED)) }];
       else if (P.vault && !delivered(P.vault, id, input)) info.owed = [{ input, row: have }];
     } catch { /* the thread cannot take the row: agent_ask times out */ }
   } else if (owesRoutine(input)) {
     // So is a routine's row, which its run-routine waits for.
-    try { if (!routineIn(P.thread, input.ref, input.from)) AT.appendRow(P.thread, routineRow(input, ENDED, info.run)); } catch { /* run-routine times out */ }
+    try { if (!routineIn(dir, input.ref, input.from)) AT.appendRow(dir, routineRow(input, ENDED, info.run)); } catch { /* run-routine times out */ }
   }
   AT.releaseLock(P.ctl);
   return info;
@@ -675,6 +714,13 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
   if (given(input.model) && !(routine && typeof input.model === 'string' && MODEL_RE.test(input.model))) throw new T.UsageError(`bad model: ${input.model} (only a routine input carries one)`);
   if (given(input.budget) && !(routine && money(input.budget, null) !== null)) throw new T.UsageError(`bad budget: ${input.budget} (only a routine input carries one)`);
   const own = { ...(given(input.model) ? { model: input.model } : {}), ...(given(input.budget) ? { budget: input.budget } : {}) };
+  // A group input: its row is already in the group's thread (agent-groups.js sendGroup, agent-ask.js ask), and only the
+  // group's lead or a member takes it (G1).
+  const group = given(input.group) && input.group !== '' ? String(input.group) : null;
+  if (group !== null) {
+    require('./agent-groups.js').memberOf(vault, group, id);
+    if (typeof input.row !== 'string' || !ROW_RE.test(input.row)) throw new T.UsageError('a group input names the row its sender put in the group\'s thread');
+  }
   const why = missingAgent(vault, id, dirs || dirsFor(env, cfg || defaultConfig()));
   if (why) throw new T.Refusal(why);
   const P = pathsFor(vault, id, env);
@@ -691,9 +737,13 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
     const AA = require('./agent-approve.js');
     AA.expireCards(vault, id, { env, cfg });
     AA.pruneCards(id, { env });
-    if (from === 'user') AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
-    row = AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}), ...extra });
-    s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ...own, ts: row.ts });
+    if (from === 'user') {
+      const moved = AA.moveOn(vault, id, { env }); // D28: the user moved on, so the open card is denied and this runs next
+      // in a group, whichever chat the card was in: shown there by its decision row, and here by a note (ruling N2)
+      if (group) require('./agent-groups.js').movedOnNote(vault, group, id, moved);
+    }
+    row = group ? { id: input.row, ts: new Date().toISOString() } : AT.appendRow(P.thread, { kind, from, text, ...(ref ? { ref } : {}), ...extra });
+    s.queue.push({ row: row.id, kind, from, text, ref, chain, hops, ...extra, ...own, ts: row.ts, ...(group ? { group } : {}) });
     held = liveHold(s);
     started = !held && !starting(s) && !AT.lockInfo(P.ctl);
     if (started) s.spawning = { at: marker };
@@ -709,22 +759,28 @@ function startTurn(vault, id, input = {}, { env = process.env, spawn = nodeSpawn
 
 /** The prompt a turn gets: the user's text as typed; a handoff or routine input says who sent it. A handoff (`asked`)
  *  says the reply goes back as the answer (D27: a question goes in it); a late answer (`answer`, D25) asks the Chief of
- *  Staff to tell the user. */
-function promptFor(input) {
+ *  Staff to tell the user. A group turn's (`group`, readGroup's, and `id`, the agent taking it) says where it is
+ *  (agent-groups.js groupNote), and its report-back asks the lead to tell the group. */
+function promptFor(input, group = null, id = null) {
   const text = String(input.text || '');
-  if (!input.from || input.from === 'user') return text;
+  const note = group ? `${require('./agent-groups.js').groupNote(group, id)}\n\n` : '';
+  const there = group ? ` in the group chat "${group.name}"` : '';
+  const audience = group ? 'the group' : 'the user';
+  if (!input.from || input.from === 'user') return `${note}${text}`;
   const ref = input.ref ? ` (ref ${input.ref})` : '';
   if (input.kind === 'answer' && input.from.startsWith('agent:')) {
     const who = input.from.slice('agent:'.length);
     const ok = !input.status || input.status === 'ok';
     return ok
-      ? `${who} answered your handoff${ref} after agent_ask stopped waiting. Tell the user the result in a short reply.\n\n${text}`
-      : `${who}'s turn on your handoff${ref} ended ${input.status} after agent_ask stopped waiting. Tell the user what happened in a short reply.\n\n${text}`;
+      ? `${who} answered your handoff${ref}${there} after agent_ask stopped waiting. Tell ${audience} the result in a short reply.\n\n${text}`
+      : `${who}'s turn on your handoff${ref}${there} ended ${input.status} after agent_ask stopped waiting. Tell ${audience} what happened in a short reply.\n\n${text}`;
   }
   if (input.kind === 'asked') {
-    return `From ${input.from}${ref}. Your last message in this turn goes back as your answer, so put any question you have in it.\n\n${text}`;
+    return group
+      ? `From ${input.from}${ref},${there}: your last message in this turn is posted there as your answer, so put any question you have in it.\n\n${text}`
+      : `From ${input.from}${ref}. Your last message in this turn goes back as your answer, so put any question you have in it.\n\n${text}`;
   }
-  return `From ${input.from}${ref}:\n\n${text}`;
+  return `${note}From ${input.from}${ref}:\n\n${text}`;
 }
 
 /** Whether a turn's input (a queue entry, or the lock's record of one) is a handoff that owes its asker an answer: from
@@ -739,10 +795,12 @@ function answerIn(thread, ref, id) {
 }
 
 /** Whether the asker of handoff `input` already has agent `id`'s answer (deliverAnswer's row, or the report-back input
- *  it became): true when there is no other agent to deliver to. */
+ *  it became): true when there is no other agent to deliver to. A group handoff's answer is in the group's thread, which
+ *  the asker reads: false, so deliverAnswer looks once for a late mark (it clears the one it acts on). */
 function delivered(vault, id, input) {
   const asker = String(input.from).slice('agent:'.length);
   if (asker === id || !T.AGENT_RE.test(asker)) return true;
+  if (input.group) return false;
   return !!answerIn(AT.threadDir(vault, asker), input.ref, id);
 }
 
@@ -807,7 +865,7 @@ function workerFailed(id, error, { env = process.env, since = Date.now() } = {})
 
 /** See the module comment (D8, D25). `outcome` is runTurn's { status, text }. */
 function answerHandoff(vault, id, input, outcome, { env, deps }) {
-  const row = AT.appendRow(AT.threadDir(vault, id), answerRow(id, input, outcome));
+  const row = AT.appendRow(threadOf(vault, id, groupOf(input)).dir, answerRow(id, input, outcome));
   deliverAnswer(vault, id, input, row, { env, deps });
 }
 
@@ -834,10 +892,18 @@ function deliverAnswer(vault, id, input, stamped, { env, deps = {} }) {
     const asks = s.asks && typeof s.asks === 'object' && !Array.isArray(s.asks) ? s.asks : null;
     late = !!(asks && asks[input.ref] && asks[input.ref].late);
     if (late) delete asks[input.ref];
-    else AT.appendRow(A.thread, row);
+    else if (!input.group) AT.appendRow(A.thread, row); // a group handoff's answer is in the group's thread already
   });
   if (!late) return;
   const chain = [...String(input.chain || '').split(',').filter(Boolean), id].join(',');
+  if (input.group) {
+    // The lead tells the group, in its group session; its input is the answer row there. With the lead unable to take a
+    // turn (off), the answer is in the group's thread all the same.
+    try {
+      startTurn(vault, asker, { ...row, chain, hops: (Number(input.hops) || 0) + 1, group: input.group, row: stamped.id }, { env, spawn: deps.workerSpawn || nodeSpawn, cfg: deps.cfg, dirs: deps.dirs });
+    } catch (e) { if (!(e instanceof T.Refusal || e instanceof T.UsageError)) throw e; }
+    return;
+  }
   try {
     startTurn(vault, asker, { ...row, chain, hops: (Number(input.hops) || 0) + 1 }, { env, spawn: deps.workerSpawn || nodeSpawn, cfg: deps.cfg, dirs: deps.dirs });
   } catch (e) {
@@ -930,11 +996,26 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   const dirs = deps.dirs || dirsFor(env, cfg);
   const ctl = deps.ctl || {};
   const agents = (cfg && cfg.agents) || {};
-  const say = (row) => AT.appendRow(P.thread, { from: id, ...row });
-  const card = (type, title, body, extra = {}) => { const c = newCardId(); return say({ kind: 'card', type, id: c, card: c, title, body, ...extra }); };
+  // A group turn's rows go to its group's thread from agent:<id>, its cards carrying the agent's id (G3).
+  const where = threadOf(vault, id, groupOf(input));
+  const say = (row) => AT.appendRow(where.dir, { from: where.from, ...row });
+  const card = (type, title, body, extra = {}) => { const c = newCardId(); return say({ kind: 'card', type, id: c, card: c, title, body, ...where.tag, ...extra }); };
   const label = id === AT.PERSONA_ID ? 'The Chief of Staff' : id;
   /** A turn that does not run: a cap card saying why, and the same words as its outcome. */
   const capped = (title, body) => { card('cap', title, body); return { status: 'failed', text: `${title}: ${body}` }; };
+  // queued for a group whose folder was deleted since: no turn, and its card goes to the agent's own chat (threadOf)
+  if (where.gone) return capped(`${label} cannot run`, `The group ${where.gone} is gone (persona/groups/${where.gone}/ was deleted), so ${id} did not take its message there.`);
+  const GR = where.group ? require('./agent-groups.js') : null;
+  let group = null;
+  if (GR) {
+    try { group = GR.readGroup(vault, where.group); } catch (e) {
+      if (e instanceof T.Refusal) return capped(`${label} cannot run`, e.message);
+      throw e;
+    }
+    // removed from the group while this waited in its queue: it no longer speaks there
+    if (id !== AT.PERSONA_ID && !group.members.includes(id)) return capped(`${label} cannot run`, `${id} left the group ${group.id} before this turn started.`);
+  }
+  const key = where.group ? `group:${where.group}` : DIRECT;
 
   // A routine's turn is the routine's spend (§4.2): routine:<slug> rows under routines.perDayUsd, which run-routine checked
   // before it sent it, checked again for one that waited in the queue. Any other turn: agent:<id> rows, agents.perDayUsd.
@@ -955,7 +1036,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   }
   const who = withOwnModel(await resolveAgent(vault, id, { cfg, env, dirs, deps }), input);
   if (!who.host) return capped(`${label} cannot run`, who.reason);
-  const saved = AT.readState(P.ctl).sessions[DIRECT];
+  const saved = AT.readState(P.ctl).sessions[key];
   const savedHost = saved && H.HOSTS.includes(saved.host) ? saved.host : null;
   if (savedHost && savedHost !== who.host) {
     // Review focus 4: a host's session never resumes on the other host.
@@ -967,16 +1048,18 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   const newSession = !session && claude ? crypto.randomUUID() : undefined;
   let built;
   try {
+    // G4: a group turn's context adds the group's last messages (not the one it answers, which its prompt carries)
+    const groupCtx = group ? GR.groupContext(vault, group, { exclude: input.row }) : '';
     const context = who.persona
-      ? H.contextBlock({ state: readText(path.join(vault, 'persona', 'STATE.md')) })
-      : H.contextBlock({ memory: readText(path.join(P.thread, 'MEMORY.md')) });
+      ? H.contextBlock({ state: readText(path.join(vault, 'persona', 'STATE.md')), group: groupCtx })
+      : H.contextBlock({ memory: readText(path.join(P.thread, 'MEMORY.md')), group: groupCtx });
     let system = '';
     if (who.persona) system = readText(path.join(vault, 'persona', 'IDENTITY.md')) || '';
     else if (!claude && !session) system = require('./team-run.js').agentBody(id, dirs, 'codex'); // codex exec has no agent flag
     built = H.agentArgs(who.host, {
-      agent: who.agent, persona: who.persona, system, prompt: promptFor(input), context, session, newSession, model: who.model, effort: who.effort,
+      agent: who.agent, persona: who.persona, system, prompt: promptFor(input, group, id), context, session, newSession, model: who.model, effort: who.effort,
       budget: claude ? money(input.budget, money(agents.perTurnUsd, 1)) : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
-      disallowed: claude ? deniedFor(id) : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
+      disallowed: claude ? [...deniedFor(id), ...(group ? GR.groupDenied(group.id) : [])] : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
     });
   } catch (e) {
     if (e instanceof T.Refusal) return capped(`${label} cannot run`, e.message);
@@ -986,6 +1069,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   // its shell commands only by heuristics: the duties' guard keeps the trust files of every Codex turn (spec D24).
   let guard = null;
   if (!claude) {
+    fs.mkdirSync(P.thread, { recursive: true }); // its cwd: a member whose every row went to a group has no chat folder yet
     try { guard = held.guard = guardTurn(vault, env, deps.guardNotify, id); } catch (e) {
       return capped(`${label} cannot run`, `duty-guard could not snapshot the trust files (${e.message}), so the Codex turn did not start.`);
     }
@@ -998,6 +1082,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   const childEnv = {
     ...H.headlessEnv(env, { codexHome: who.home }),
     AOS_AGENT_ID: id, AOS_AGENT_RUN: run, AOS_AGENT_CHAIN: chain, AOS_AGENT_HOPS: String(Number(input.hops) || 0), AOS_AGENT_FROM: input.from || 'user', AOS_AGENT_HOST: who.host,
+    AOS_AGENT_GROUP: where.group || '', // never inherited: a direct turn names no group
     ...(claude ? { MCP_TOOL_TIMEOUT: String(MCP_WAIT_MS), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' } : {}),
   };
   const { createParser } = require('./session-events.js');
@@ -1007,7 +1092,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     for (const e of events) {
       if (e.kind === 'session' && e.id && e.id !== seen.session) {
         seen.session = e.id;
-        AT.updateState(P.ctl, (s) => { s.sessions[DIRECT] = { host: who.host, id: e.id }; });
+        AT.updateState(P.ctl, (s) => { s.sessions[key] = { host: who.host, id: e.id }; });
       } else if (e.kind === 'text') { seen.text = e.text; say({ kind: 'text', text: e.text }); }
       else if (e.kind === 'tool') {
         if (e.id) seen.tools[e.id] = e.summary;
@@ -1099,7 +1184,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   say({ kind: 'run', phase: 'end', run, host: who.host, model: who.model, session: seen.session, usd, status, error, ms });
   T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), {
     schema: 1, ts: new Date().toISOString(), run, agent: id, host: who.host, model: who.model, session: seen.session, usd, status, error, ms,
-    startedAt, from: input.from || 'user', input: input.row || null,
+    startedAt, from: input.from || 'user', input: input.row || null, ...(where.group ? { group: where.group } : {}),
   });
   if (userStop) return STOPPED; // the user's `stop` ended it: a handoff hears it was stopped
   if (stopped) return ENDED; // a signal the user did not send (a shutdown, a hang-up, a crash)
@@ -1124,7 +1209,7 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
       if (liveHold(s) || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
       // The lock records which input this run serves (never its text), so a reaper can answer a handoff it ends.
       const q = s.queue[0];
-      const served = { row: q.row || null, kind: q.kind, from: q.from, ref: q.ref || null, via: q.via || null, chain: q.chain || '', hops: Number(q.hops) || 0 };
+      const served = { row: q.row || null, kind: q.kind, from: q.from, ref: q.ref || null, via: q.via || null, chain: q.chain || '', hops: Number(q.hops) || 0, group: q.group || null };
       if (!AT.takeLock(P.ctl, { run, agent: id, input: served })) return; // another worker has it and drains the queue
       input = s.queue.shift();
     });
@@ -1139,11 +1224,12 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
         // working, or say it never started. runs.jsonl records the failure even when the thread cannot take a row.
         const error = `the worker failed: ${e.message}`;
         outcome = { status: 'failed', text: error };
+        const where = threadOf(vault, id, groupOf(input));
         let started = false;
-        try { started = !!runRows(P.thread, run).start; } catch { /* unreadable: record it below */ }
+        try { started = !!runRows(where.dir, run).start; } catch { /* unreadable: record it below */ }
         try {
-          if (started) closeRun(P, run, { status: 'failed', error });
-          else { const c = newCardId(); AT.appendRow(P.thread, { kind: 'card', type: 'cap', id: c, card: c, from: id, title: `${id} could not start this turn`, body: e.message }); }
+          if (started) closeRun(P, run, { status: 'failed', error }, where);
+          else { const c = newCardId(); AT.appendRow(where.dir, { kind: 'card', type: 'cap', id: c, card: c, from: where.from, ...where.tag, title: `${id} could not start this turn`, body: e.message }); }
         } catch {
           if (!started) {
             try { T.appendJsonl(path.join(P.ctl, 'runs.jsonl'), { schema: 1, ts: new Date().toISOString(), run, agent: id, host: null, model: null, session: null, usd: null, status: 'failed', error, ms: null }); } catch { /* the disk is gone */ }
@@ -1156,7 +1242,8 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
           workerError(P.ctl, id, `the answer to ${input.ref} was not delivered: ${e.message}`, run); // agent_ask times out
         }
       } else if (owesRoutine(input)) {
-        try { AT.appendRow(P.thread, routineRow(input, outcome || { status: 'failed', text: null }, run, unanswered(P.thread, run))); } catch (e) {
+        const dir = threadOf(vault, id, groupOf(input)).dir;
+        try { AT.appendRow(dir, routineRow(input, outcome || { status: 'failed', text: null }, run, unanswered(dir, run))); } catch (e) {
           workerError(P.ctl, id, `the result of ${input.from} was not written: ${e.message}`, run); // run-routine times out
         }
       }
@@ -1182,9 +1269,11 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   AT.updateState(P.ctl, (s) => {
     dropped = s.queue.length;
     for (const q of s.queue) {
-      if (owesRoutine(q)) { try { AT.appendRow(P.thread, routineRow(q, STOPPED, null)); } catch { /* run-routine times out */ } }
+      let dir = P.thread; // a group input's answer goes to its group's thread
+      try { dir = threadOf(vault, id, groupOf(q)).dir; } catch { /* a group id that is not one: the agent's own */ }
+      if (owesRoutine(q)) { try { AT.appendRow(dir, routineRow(q, STOPPED, null)); } catch { /* run-routine times out */ } }
       if (!owesAnswer(q)) continue;
-      try { owed.push({ input: q, row: AT.appendRow(P.thread, answerRow(id, q, STOPPED)) }); } catch { /* the thread cannot take it */ }
+      try { owed.push({ input: q, row: AT.appendRow(dir, answerRow(id, q, STOPPED)) }); } catch { /* the thread cannot take it */ }
     }
     s.queue = [];
     reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs, env });
@@ -1268,8 +1357,10 @@ function listThreads(vault, { env = process.env, now = Date.now() } = {}) {
     const live = !!(lock && lock.alive);
     const saved = st.sessions[DIRECT];
     const week = weekSpend(P.ctl, now);
+    const queuedBy = {};
+    for (const q of st.queue) { const k = groupOf(q) ? `group:${groupOf(q)}` : DIRECT; queuedBy[k] = (queuedBy[k] || 0) + 1; }
     return {
-      id, running: live, run: live ? lock.run || null : null, held: liveHold(st), queued: st.queue.length, workdirs: workdirsOf(vault, id, { env }),
+      id, running: live, run: live ? lock.run || null : null, held: liveHold(st), queued: st.queue.length, queuedBy, workdirs: workdirsOf(vault, id, { env }),
       sessionHost: saved && H.HOSTS.includes(saved.host) ? saved.host : null, last: last ? { id: last.id, kind: last.kind, ts: last.ts } : null,
       weekUsd: week.usd, weekRuns: week.runs,
     };
@@ -1280,7 +1371,7 @@ module.exports = {
   resolveAgent, allowedFor, deniedFor, workdirsOf, workdirRefusal, areaRefusal, startTurn, runWorker, stopAgent, stopHost, reapIfDead, reapAgent, answerIn, routineIn, noteRow, listThreads, weekSpend,
   nativeHosts, workerFailed,
   pathsFor, spawnWorker, promptFor, dirsFor, newCardId, personaOff, missingAgent, AGENT_JS, DIRECT, STALE_LOCK_MS, GUARD_SLUG, AGENTICOS_TOOLS, CHIEF_TOOLS,
-  READ_TOOLS, WRITE_TOOLS, FROM_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS,
+  READ_TOOLS, WRITE_TOOLS, FROM_RE, REF_RE, NOTE_KINDS, MCP_WAIT_MS, RESERVED_IDS, threadOf,
   // what agent-manage.js reads
   checkId, defaultConfig, chatRel, liveHold, starting, deliverAnswers, NAME_MAX, HOST_NAMES,
 };

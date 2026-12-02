@@ -375,10 +375,20 @@ function seatArgs(host, { agent, prompt = '', body = '', model, effort, budget, 
   return { argv, stdin: '' };
 }
 
-/** The `<context>` block a chat turn's prompt opens with: state, memory, then a group's rows; '' when all are empty. */
+/** A `<context>` or `</context>` tag (any case, white space or attributes inside), or one left unclosed. */
+const CONTEXT_TAG = /<(\s*\/?\s*context\b[^<>]*)(>?)/gi;
+
+/** `text` with every `<context>` / `</context>` tag shown in full-width brackets (＜context＞), so what it holds can
+ *  neither close the block it sits in nor open another (agents-chat D33: a group's rows are other agents' words). */
+function neutralContext(text) {
+  return String(text === undefined || text === null ? '' : text).replace(CONTEXT_TAG, (m, inner, close) => `\uFF1C${inner}${close ? '\uFF1E' : ''}`);
+}
+
+/** The `<context>` block a chat turn's prompt opens with: state, memory, then a group's rows; '' when all are empty. Each
+ *  part's own context tags are neutralised (neutralContext). */
 function contextBlock({ state, memory, group } = {}) {
   const parts = [['STATE', state], ['MEMORY', memory], ['GROUP', group]]
-    .map(([k, v]) => [k, String(v || '').trim()]).filter(([, v]) => v).map(([k, v]) => `${k}:\n${v}`);
+    .map(([k, v]) => [k, neutralContext(v).trim()]).filter(([, v]) => v).map(([k, v]) => `${k}:\n${v}`);
   return parts.length ? `<context>\n${parts.join('\n\n')}\n</context>\n\n` : '';
 }
 
@@ -452,4 +462,4 @@ function main(argv) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { resolveRunner, resolveChief, chiefEffort, graphRunner, resolveBin, runnerArgs, crossArgs, seatArgs, agentArgs, attachArgs, contextBlock, codexMcpServers, headlessEnv, hostEnabled, codexHomeOf, HEADLESS_UNSET, HOSTS, CODEX_EFFORTS, CLAUDE_EFFORTS, CROSS_CLAUDE_EFFORTS, CROSS_MODES, CODEX_OFF, SEAT_CODEX_TAIL, SESSION_EFFORTS };
+module.exports = { resolveRunner, resolveChief, chiefEffort, graphRunner, resolveBin, runnerArgs, crossArgs, seatArgs, agentArgs, attachArgs, contextBlock, neutralContext, codexMcpServers, headlessEnv, hostEnabled, codexHomeOf, HEADLESS_UNSET, HOSTS, CODEX_EFFORTS, CLAUDE_EFFORTS, CROSS_CLAUDE_EFFORTS, CROSS_MODES, CODEX_OFF, SEAT_CODEX_TAIL, SESSION_EFFORTS };

@@ -2,12 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "fs";
 import * as path from "path";
-import { CHAT_WINDOW, PERSONA_ID, INK, ListInput, ListModel, colourOf, listModel, needsYou, parseLive, readPersona, readThread, threadIds } from "../../data/agentThreads";
+import { CHAT_WINDOW, PERSONA_ID, INK, ListInput, ListModel, ThreadRow, colourOf, groupInputs, listModel, needsYou, parseGroups, parseLive, parseThread, readPersona, readThread, threadIds } from "../../data/agentThreads";
 import { readAgents, parseAgents } from "../../data/agents";
 import { readTeams, diskAdapter } from "../../data/teams";
 import { agentsBadge, touchesBadges } from "../../data/badges";
 import { PERSONA_ON_ARGS, PERSONA_SETUP_COMMAND } from "../../data/agentWriter";
-import { renderList, withMade, findRow, AgentsCtx, ListFilter } from "./List";
+import { renderList, withMade, findRow, linkTarget, AgentsCtx, ListFilter } from "./List";
 
 // The Agents tab's list (spec 2026-11-29-agents-chat D4, D5, D17): the Chief of Staff's hero card, the All · Needs you ·
 // Working chips, a row per agent with its colour, its ring and its last line, and the keyboard; drawn into a small fake
@@ -168,6 +168,7 @@ test("+ New agent sits at the list's foot beside + New team, under every chip, a
     const nav = draw({ ...h.ctx, newAgent: () => { made++; }, newTeam: () => { teams++; } });
     const acts = nav.one("aos-ag-listacts");
     assert.deepEqual(acts.find("aos-ag-btn").map((b) => b.text), ["+ New agent", "+ New team"], filter);
+    assert.equal(nav.all().filter((e) => e.attrs.get("role") === "tree").flatMap((t) => t.all()).filter((e) => e.tag === "button").length, 0, "no button inside the tree");
     const add = acts.find("aos-ag-btn")[0];
     assert.equal(add.attrs.get("data-tour"), "agents-new");
     add.fire("click");
@@ -261,7 +262,8 @@ test("chips All · Needs you · Working filter the rows", async () => {
   assert.equal(chips.find("aos-ag-chip")[1].one("aos-ag-chipcount").text, String(needsYou(m).length));
   // All (D4): AGENTS (the Chief of Staff's team, agents seated nowhere, a thread whose agent is gone), every other team
   // folded under its name, the plugin agents folded; nothing under a fold is drawn until it is opened.
-  assert.deepEqual(all.find("aos-ag-sec").map((s) => s.text), ["AGENTS"]);
+  assert.deepEqual(all.find("aos-ag-sec").map((s) => s.text), ["AGENTS", "GROUPS"]);
+  assert.equal(all.one("aos-ag-nogroups").text, "No groups yet: + New group makes one, led by the Chief of Staff.");
   assert.deepEqual(rowKeys(all), ["assistant", "researcher", "gone"]);
   assert.deepEqual(all.find("aos-ag-fold").map((f) => [f.attrs.get("data-key"), f.attrs.get("aria-expanded"), f.one("aos-ag-foldname").text]),
     [["team:dev", "false", "Dev"], ["plugins", "false", "Plugin agents"]]);
@@ -404,4 +406,84 @@ test("the rail badge counts pending gates plus open cards", async () => {
   const m = listModel({ ...(await input()), agents: codexOnly });
   assert.equal(m.hero.status, "needs");
   assert.deepEqual(rowKeys(draw(harness(m).ctx)), ["assistant", "researcher", "gone"]);
+});
+
+// ── GROUPS (spec 2026-11-29-agents-chat D4, D5, D14; ruling H1) ──
+
+const grows = (...lines: Record<string, unknown>[]): ThreadRow[] => parseThread(lines.map((l) => JSON.stringify({ schema: 1, ...l })).join("\n")).rows;
+const GROUPS = parseGroups({
+  schema: 1, agents: [],
+  groups: [
+    { id: "crew", name: "The crew", members: ["assistant", "researcher", "dev-lead", "dev-builder"], last: null, running: ["assistant"] },
+    { id: "pair", name: "Pair", members: ["researcher"], last: null, running: [] },
+    { id: "broken", name: "broken", members: [], last: null, running: [], error: "group broken's GROUP.md does not parse (bad line 2)" },
+  ],
+});
+const CREW_ROWS = grows(
+  { id: "g1", ts: "2026-11-27T10:00:00.000Z", kind: "user", from: "user", text: "@assistant what is due?" },
+  { id: "g2", ts: "2026-11-27T10:00:05.000Z", kind: "text", from: "agent:assistant", text: "Two invoices, both Friday." },
+);
+
+test("GROUPS lists each group with stacked avatars and its last line", async () => {
+  const m = listModel(await input({ groups: groupInputs(GROUPS, new Map([["crew", CREW_ROWS]])) }));
+  const h = harness(m, { selected: "group:crew" });
+  const nav = draw(h.ctx);
+  assert.deepEqual(nav.find("aos-ag-sec").map((s) => s.text), ["AGENTS", "GROUPS"]);
+  assert.deepEqual(rowKeys(nav), ["assistant", "researcher", "gone", "group:crew", "group:pair", "group:broken"]);
+  const row = (k: string) => nav.find("aos-ag-row").find((r) => r.attrs.get("data-key") === k)!;
+  const crew = row("group:crew");
+  assert.ok(crew.cls.has("is-group") && crew.cls.has("is-working") && crew.cls.has("is-selected"));
+  assert.equal(crew.attrs.get("role"), "treeitem");
+  assert.equal(crew.attrs.get("aria-selected"), "true");
+  assert.equal(crew.one("aos-ag-name").text, "The crew");
+  assert.equal(crew.one("aos-ag-last").text, "assistant: Two invoices, both Friday.");
+  assert.equal(crew.attrs.get("aria-label"), "The crew, group, working, assistant: Two invoices, both Friday.");
+  // Stacked avatars (D5): the Chief of Staff first (ink, its star, the ring the group's status lights), then members in
+  // GROUP.md order, three faces at most, then +N.
+  const stack = crew.one("aos-ag-stack");
+  assert.equal(stack.attrs.get("aria-hidden"), "true");
+  const faces = stack.find("aos-ag-avatar");
+  assert.deepEqual(faces.map((f) => f.text), ["★", "A", "R"]);
+  assert.deepEqual(faces.map((f) => f.props.get("--aos-ag-colour")), [INK, "var(--udx-chart-3)", colourOf({ id: "researcher" })]);
+  assert.ok(faces[0].cls.has("is-chief") && faces[0].cls.has("is-working"));
+  assert.ok(faces.slice(1).every((f) => f.cls.has("is-idle")), "the ring is the group's, on the lead's face");
+  assert.equal(faces[1].attrs.get("data-accent"), "3", "a member's face names its accent (C1's light-theme initials)");
+  assert.equal(stack.one("aos-ag-stackmore").text, "+2");
+  // A group with one member: two faces, no +N; a group with nothing said yet has no last line.
+  const pair = row("group:pair");
+  assert.deepEqual(pair.one("aos-ag-stack").find("aos-ag-avatar").map((f) => f.text), ["★", "R"]);
+  assert.equal(pair.one("aos-ag-stack").find("aos-ag-stackmore").length, 0);
+  assert.equal(pair.find("aos-ag-last").length, 0);
+  // A GROUP.md that won't parse: a dim row with the reason.
+  const broken = row("group:broken");
+  assert.ok(broken.cls.has("is-broken"));
+  assert.equal(broken.one("aos-ag-last").text, "group broken's GROUP.md does not parse (bad line 2)");
+  assert.match(broken.attrs.get("aria-label")!, /could not be read/);
+  // A click selects the group's chat; ↑↓ and Enter walk the groups with the rest.
+  crew.fire("click");
+  assert.deepEqual(h.selects, ["group:crew"]);
+  nav.fire("keydown", { key: "Enter", target: row("group:pair") });
+  assert.deepEqual(h.selects, ["group:crew", "group:pair"]);
+  // The chips: Working lists the group a member runs in; Needs you, a group with an open card.
+  assert.deepEqual(rowKeys(draw(harness(m, { filter: "working" }).ctx)), ["group:crew"]);
+  const card = grows(...CREW_ROWS.map((r) => ({ ...r })), { id: "c1", ts: "2026-11-27T06:00:05.000Z", kind: "card", from: "agent:assistant", agent: "assistant", type: "approval", card: "c_grp00001", title: "assistant wants to use Bash", actions: ["allow", "deny"], expiresAt: "2026-11-28T06:00:05.000Z" });
+  const needs = listModel(await input({ groups: groupInputs(GROUPS, new Map([["crew", card]])) }));
+  assert.deepEqual(rowKeys(draw(harness(needs, { filter: "needs" }).ctx)), ["group:crew", "assistant"]);
+  // A link to a group selects it (H5): group:<id>.
+  assert.deepEqual(linkTarget(m, { node: "group:pair", pane: null }), { key: "group:pair", open: [] });
+  assert.deepEqual(linkTarget(m, { node: "group:nope", pane: null }), { key: null, open: [] });
+});
+
+test("+ New group sits at the list's foot beside + New agent and + New team, under every chip; the tour's groups step finds it", async () => {
+  const m = listModel(await input());
+  let groups = 0;
+  for (const filter of ["all", "needs", "working"] as const) {
+    const nav = draw({ ...harness(m, { filter }).ctx, newAgent: () => {}, newTeam: () => {}, newGroup: () => { groups++; } });
+    const acts = nav.one("aos-ag-listacts");
+    assert.deepEqual(acts.find("aos-ag-btn").map((b) => b.text), ["+ New agent", "+ New group", "+ New team"], filter);
+    const add = acts.find("aos-ag-btn")[1];
+    assert.equal(add.attrs.get("data-tour"), "agents-groups");
+    add.fire("click");
+  }
+  assert.equal(groups, 3);
 });
