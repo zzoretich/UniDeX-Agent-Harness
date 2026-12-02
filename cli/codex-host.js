@@ -10,8 +10,9 @@
  *            entries and unknown top-level keys survive a merge and a removal. SessionEnd entries carry the
  *            3 s cap Codex enforces; every one of those handlers detaches its real work.
  *   mcp      `codex mcp add agenticos --env AOS_CONFIG=<config> --env AOS_HOST=codex -- sh <launcher> mcp-server`,
- *            skipped when `codex mcp get agenticos --json` (config.toml, from a CLI without --json) already names that
- *            launcher with that env (one without AOS_HOST, from 0.5.0, is stale and replaced); then one edit of
+ *            skipped when `codex mcp get agenticos --json` (config.toml, from a CLI without --json: a registration only
+ *            the file vouches for, reported `unverified`, C2) already names that launcher with that env (one without
+ *            AOS_HOST, from 0.5.0, is stale and replaced); then one edit of
  *            config.toml, in place, keeping every other key of the server: `[mcp_servers.agenticos.tools.<tool>]` tables
  *            with `approval_mode = "approve"` for the acting computer tools (agent-computer D33: `codex mcp add` takes no
  *            per-tool approval, and the app's own ask gate is those tools' only gate) and the agent tools that write
@@ -176,23 +177,34 @@ function mcpAddArgs({ config, launcher }) {
 /**
  * 'ok' | 'stale' (names the launcher but its env lacks AOS_HOST=codex — a 0.5.0 registration) | 'unapproved' (right, but
  * config.toml lacks what mcpGaps lists: the tool approvals of agent-computer D33, or the agent identity's forwarding,
- * timeout and marker of agents-chat — a registration from before either) | 'missing' | 'no-binary'. registerMcp replaces
- * a stale registration and completes an unapproved one in place, so `aos upgrade` repairs either; mcpApprovalProblem
- * says why one is unapproved.
+ * timeout and marker of agents-chat — a registration from before either) | 'unverified' (right as config.toml has it, but
+ * read back from the file because this Codex CLI predates `codex mcp get --json`: Codex itself never confirmed it, C2) |
+ * 'missing' | 'no-binary'. registerMcp replaces a stale registration and completes an unapproved one in place, so `aos
+ * upgrade` repairs either; mcpApprovalProblem says why one is unapproved, mcpCheck's `unverified` why one is unverified.
  */
-function mcpState({ bin, run = defaultRun, launcher, cfg = null, env = process.env }) {
-  if (!bin) return 'no-binary';
-  const { reg } = readBack({ bin, run, cfg, env });
-  if (!reg || !(reg.args.includes(launcher) && reg.args.includes('mcp-server'))) return 'missing';
-  if (reg.env.AOS_HOST !== 'codex') return 'stale';
-  return mcpApproved(cfg, env) ? 'ok' : 'unapproved';
+function mcpState(o) { return mcpCheck(o).state; }
+
+/** mcpState's { state, unverified }: `unverified` is why the read-back is not Codex's own word (UNVERIFIED, whenever this
+ *  Codex CLI has no `mcp get --json`), else null. */
+function mcpCheck({ bin, run = defaultRun, launcher, cfg = null, env = process.env }) {
+  if (!bin) return { state: 'no-binary', unverified: null };
+  const { reg, unverified = null } = readBack({ bin, run, cfg, env });
+  const state = !reg || !(reg.args.includes(launcher) && reg.args.includes('mcp-server')) ? 'missing'
+    : reg.env.AOS_HOST !== 'codex' ? 'stale'
+      : !mcpApproved(cfg, env) ? 'unapproved'
+        : unverified ? 'unverified' : 'ok';
+  return { state, unverified };
 }
+
+/** Why readBack's fallback proves less than Codex's own read (C2): it is what install, upgrade and doctor say. */
+const UNVERIFIED = 'this Codex CLI predates `codex mcp get --json`, so aos read config.toml itself, which says back only what aos wrote, not that Codex reads it so';
 
 /**
  * The agenticos registration as the Codex CLI reads it: `codex mcp get agenticos --json` → { reg: { args, env, envVars } }
  * (envVars: the server's `env_vars`). A CLI that predates `--json` (a usage error naming it, or text where JSON was asked
- * for) must still read config.toml (plain `codex mcp get agenticos` succeeds), and then the file says what the server has.
- * { reg: null, why } when Codex has no such server or refuses the file.
+ * for) must still read config.toml (plain `codex mcp get agenticos` succeeds), and then the file says what the server has;
+ * that answer carries `unverified` (UNVERIFIED), and so does every answer from such a CLI. { reg: null, why } when Codex
+ * has no such server or refuses the file.
  */
 function readBack({ bin, run, cfg, env }) {
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
@@ -206,27 +218,37 @@ function readBack({ bin, run, cfg, env }) {
   }
   if (r.status !== 0 && !/--json/.test(said(r))) return { reg: null, why: said(r) };
   // The fallback proves less than --json: that this Codex parses config.toml (plain `mcp get` succeeds), not that it
-  // forwards the variables env_vars names; the file only says back what the edit wrote.
+  // forwards the variables env_vars names; the file only says back what the edit wrote. So its answer is unverified (C2).
+  const unverified = UNVERIFIED;
   const plain = run(bin, ['mcp', 'get', 'agenticos'], mcpRunOpts(cfg, env));
-  if (plain.status !== 0) return { reg: null, why: said(plain) };
+  if (plain.status !== 0) return { reg: null, why: said(plain), unverified };
   let tables;
-  try { tables = tomlTables(fs.readFileSync(path.join(codexHome(cfg, env), 'config.toml'), 'utf8').split('\n')); } catch (e) { return { reg: null, why: e.message }; }
+  try { tables = tomlTables(fs.readFileSync(path.join(codexHome(cfg, env), 'config.toml'), 'utf8').split('\n')); } catch (e) { return { reg: null, why: e.message, unverified }; }
   const own = tables.find((t) => t.table === SERVER_TABLE && !t.array);
   const vars = tables.find((t) => t.table === `${SERVER_TABLE}.env` && !t.array);
-  if (!own) return { reg: null, why: `config.toml has no [${SERVER_TABLE}]` };
-  return { reg: { args: list(own.top.args), env: map(vars && vars.top), envVars: list(own.top.env_vars) } };
+  if (!own) return { reg: null, why: `config.toml has no [${SERVER_TABLE}]`, unverified };
+  return { reg: { args: list(own.top.args), env: map(vars && vars.top), envVars: list(own.top.env_vars) }, unverified };
 }
 function mcpRegistered(o) { return mcpState(o) === 'ok'; }
 /**
- * 'present' | 'added' | 'approved' (the registration was right; its approvals were written in place) | 'unapproved' (the
- * approvals could not be written: a warning says why) | 'failed'. A missing or stale registration (another launcher
- * path, one without AOS_HOST) is replaced; an unapproved one is never removed and re-added, which would drop every other
- * key of the server (enabled, enabled_tools/disabled_tools, timeouts, other tools' modes).
+ * 'present' | 'added' | 'approved' (the registration was right; its approvals were written in place) | 'unverified' (it
+ * is present, added or approved as config.toml has it, but this Codex CLI could not confirm it: a warning says so, C2) |
+ * 'unapproved' (the approvals could not be written: a warning says why) | 'failed'. A missing or stale registration
+ * (another launcher path, one without AOS_HOST) is replaced; an unapproved one is never removed and re-added, which would
+ * drop every other key of the server (enabled, enabled_tools/disabled_tools, timeouts, other tools' modes), and neither
+ * is an unverified one (the same CLI could not confirm it either).
  */
 function registerMcp({ bin, run = defaultRun, launcher, config, io, cfg = null, env = process.env }) {
-  const state = mcpState({ bin, run, launcher, cfg, env });
+  const { state, unverified } = mcpCheck({ bin, run, launcher, cfg, env });
+  /** `done` as it stands, unless this CLI could not confirm it: then 'unverified', and the output says so (C2). */
+  const confirmed = (done) => {
+    if (!unverified) return done;
+    if (io) io.warn(`the agenticos MCP registration could not be confirmed by Codex itself: ${unverified}; update Codex, then run: aos upgrade`);
+    return 'unverified';
+  };
   if (state === 'ok') return 'present';
-  if (state === 'unapproved') return approveMcp({ bin, run, cfg, env, io }) ? 'approved' : 'unapproved';
+  if (state === 'unverified') return confirmed('present');
+  if (state === 'unapproved') return approveMcp({ bin, run, cfg, env, io }) ? confirmed('approved') : 'unapproved';
   run(bin, ['mcp', 'remove', 'agenticos'], mcpRunOpts(cfg, env));
   const addArgs = mcpAddArgs({ config, launcher });
   const r = run(bin, addArgs, mcpRunOpts(cfg, env));
@@ -236,7 +258,7 @@ function registerMcp({ bin, run = defaultRun, launcher, config, io, cfg = null, 
   }
   // `codex mcp add` takes no per-tool approval, and `codex mcp remove` (above) drops the approval tables with the server:
   // they are written after every add (agent-computer D33).
-  return approveMcp({ bin, run, cfg, env, io }) ? 'added' : 'unapproved';
+  return approveMcp({ bin, run, cfg, env, io }) ? confirmed('added') : 'unapproved';
 }
 
 // ── the server's approvals and identity (agent-computer D33, agents-chat D24 and D31) ──
@@ -741,7 +763,7 @@ function removeCodexHost({ cfg, bin, run = defaultRun, env = process.env, dir = 
 function codexHostStatus({ cfg, launcher, run = defaultRun, env = process.env, dir = skillsDir() }) {
   const bin = codexBin(cfg, { env });
   const file = hooksFile(cfg, env);
-  const mcp = launcher ? mcpState({ bin, run, launcher, cfg, env }) : 'missing';
+  const { state: mcp, unverified } = launcher ? mcpCheck({ bin, run, launcher, cfg, env }) : { state: 'missing', unverified: null };
   return {
     bin,
     loggedIn: bin ? codexLoggedIn(bin, run) : false,
@@ -749,8 +771,9 @@ function codexHostStatus({ cfg, launcher, run = defaultRun, env = process.env, d
     hookEvents: countOurEvents(readJson(file, null)),
     hookEventsTotal: HOOKS.length,
     mcp,
-    // Why an unapproved registration is so, and whether `aos upgrade` can fix it (mcpApprovalProblem).
-    mcpProblem: mcp === 'unapproved' ? mcpApprovalProblem(cfg, env) : null,
+    // Why an unapproved registration is so, and whether `aos upgrade` can fix it (mcpApprovalProblem); why an unverified
+    // one is (C2).
+    mcpProblem: mcp === 'unapproved' ? mcpApprovalProblem(cfg, env) : mcp === 'unverified' ? unverified : null,
     skillsDir: dir,
     skills: countGenerated(dir),
     memories: memoriesEnabled(cfg, env),
@@ -918,7 +941,7 @@ function codexPluginStatus({ cfg, launcher, run = defaultRun, env = process.env,
     mcp,
     direct: {
       hookEvents: countOurEvents(readJson(hooksFile(cfg, env), null)),
-      mcp: launcher && bin ? ['ok', 'stale', 'unapproved'].includes(mcpState({ bin, run, launcher, cfg, env })) : false,
+      mcp: launcher && bin ? ['ok', 'stale', 'unapproved', 'unverified'].includes(mcpState({ bin, run, launcher, cfg, env })) : false,
       skills: countGenerated(dir),
     },
     memories: memoriesEnabled(cfg, env),
@@ -932,7 +955,7 @@ module.exports = {
   removeDirectWiring, trustedPluginHooks, codexPluginStatus,
   codexHome, hooksFile, skillsDir, codexBin, codexLoggedIn, memoriesEnabled,
   hookCommand, isOurs, mergeHooks, stripHooks, countOurEvents,
-  mcpAddArgs, mcpState, mcpRegistered, registerMcp, approvedComputerTools, approvedAgentTools, approvedTools, forwardedVars, identityVar,
+  mcpAddArgs, mcpState, mcpCheck, mcpRegistered, registerMcp, approvedComputerTools, approvedAgentTools, approvedTools, forwardedVars, identityVar,
   toolTimeoutSec, mcpApprovalsIn, mcpGaps, withMcpApprovals, mcpApprovalProblem,
   parseFrontmatter, rewriteBody, commandToSkill, skillToCodex, generateSkills, removeSkills, countGenerated,
   installCodexHost, removeCodexHost, codexHostStatus, defaultRun,

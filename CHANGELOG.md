@@ -42,6 +42,7 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 - A message you send while an agent is stopping no longer waits in its queue until your next message: it runs once the stopped turn has ended.
 - `aos agent new` and **+ New agent** write the agent's copy for your other host at once when both hosts are on, so the agent shows as shared right away instead of pending until `aos agents sync`.
 - Two runs of the same duty that overlap no longer share one guard snapshot: the second no longer deletes the first one's, and each run's check puts back what changed during its own run.
+- With a Codex CLI too old for `codex mcp get --json`, aos no longer reports the agenticos MCP registration as confirmed when it could only read it back from Codex's `config.toml`: `aos init` and `aos upgrade` say Codex could not confirm it (`MCP unverified`), and `aos doctor` shows a warning saying why. Updating Codex clears it.
 
 ### Security
 - An instructions card is approved against the exact text shown: the answer carries that text's SHA-256, and a different text is refused.

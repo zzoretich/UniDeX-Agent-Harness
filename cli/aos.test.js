@@ -1518,6 +1518,27 @@ test('direct wiring (a Codex CLI without plugins): init --host both wires the pl
   assert.ok(!fs.existsSync(cfgPath));
 });
 
+// C2: a Codex CLI that predates `codex mcp get --json` is read back from config.toml, which proves only what aos wrote: init
+// and upgrade say the registration could not be confirmed by Codex itself, and doctor warns why instead of saying ok.
+test('direct wiring with a Codex CLI without `mcp get --json`: init and upgrade say Codex could not confirm the registration; doctor warns (C2)', () => {
+  const sb = twoHostSandbox();
+  Object.assign(sb.env, { FAKE_CODEX_NO_PLUGINS: '1', FAKE_CODEX_NO_MCP_JSON: '1' });
+  const r = aos(sb, ['init', '--host', 'both', '--vault', sb.vault, '--no-obsidian', '--provider', 'none', '--yes']);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /hooks written · MCP unverified · skills 29 generated/);
+  assert.match(r.stderr, /warning: the agenticos MCP registration could not be confirmed by Codex itself: this Codex CLI predates `codex mcp get --json`/);
+  const dr = aos(sb, ['doctor'], { FAKE_PLUGIN_PATH: path.join(ROOT, 'plugin') });
+  assert.match(dr.stdout, /warn\s+codex MCP declared\s+registered as config\.toml shows, but not confirmed by Codex itself: this Codex CLI predates `codex mcp get --json`/);
+  assert.doesNotMatch(dr.stdout, /ok\s+codex MCP declared/);
+  const up = aos(sb, ['upgrade', '--no-obsidian', '--from-local', ROOT]);
+  assert.equal(up.status, 0, up.stderr + up.stdout);
+  assert.match(up.stdout, /hooks unchanged · MCP unverified · skills 29 regenerated/);
+  assert.match(up.stderr, /could not be confirmed by Codex itself/);
+  // a Codex CLI that has it confirms the same registration: ok, nothing re-added
+  delete sb.env.FAKE_CODEX_NO_MCP_JSON;
+  assert.match(aos(sb, ['doctor'], { FAKE_PLUGIN_PATH: path.join(ROOT, 'plugin') }).stdout, /ok\s+codex MCP declared/);
+});
+
 // ── the Codex plugin (design 2026-09-23-codex-plugin D4–D6) ──────────────────
 /** 15 trusted [hooks.state] tables for our plugin's entries, the shape Codex writes after /hooks. */
 function trustAllPluginHooks(codexHome) {

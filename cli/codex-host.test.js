@@ -790,12 +790,41 @@ test('direct mode keeps its config.toml edit only when `codex mcp get --json` sh
   assert.equal(CH.mcpState(old.at), 'unapproved', 'and aos upgrade tries again');
 });
 
-test('a CLI without `mcp get --json`: the read-back falls back to config.toml, where a 0.5.0 registration reads stale (D1)', () => {
+// C2: the fallback reads config.toml, which only says back what aos wrote: Codex itself never confirmed it, so the result is
+// `unverified` (a doctor warning naming why, never ok), and install and upgrade say the registration could not be confirmed.
+test('a CLI without `mcp get --json`: the read-back falls back to config.toml, where a 0.5.0 registration reads stale; a right one reads unverified, never ok (D1, C2)', () => {
   const f = fakeCodex({ FAKE_CODEX_NO_MCP_JSON: '1' });
   // a registration written the 0.5.0 way: no AOS_HOST
   assert.equal(f.run(FAKE_CODEX, ['mcp', 'add', 'agenticos', '--env', `AOS_CONFIG=${CONFIG}`, '--', 'sh', LAUNCHER, 'mcp-server'], { env: f.at.env }).status, 0);
   assert.equal(CH.mcpState(f.at), 'stale');
-  assert.equal(CH.registerMcp({ ...f.at, config: CONFIG }), 'added', 'aos upgrade replaces it');
-  assert.equal(CH.mcpState(f.at), 'ok');
+  const warnings = [];
+  const io = { warn: (m) => warnings.push(m) };
+  assert.equal(CH.registerMcp({ ...f.at, config: CONFIG, io }), 'unverified', 'aos upgrade replaces it, and says Codex did not confirm it');
+  assert.match(warnings.join('\n'), /the agenticos MCP registration could not be confirmed by Codex itself: this Codex CLI predates `codex mcp get --json`/);
   assert.deepEqual(CH.mcpGaps(fs.readFileSync(path.join(f.home, 'config.toml'), 'utf8')), [], 'the edit stands');
+  assert.equal(CH.mcpState(f.at), 'unverified');
+  assert.equal(CH.mcpRegistered(f.at), false);
+  const st = CH.codexHostStatus({ cfg: {}, launcher: LAUNCHER, run: f.run, env: { ...f.at.env, AOS_CODEX_BIN: FAKE_CODEX }, dir: tmp('aos-skills-unverified-') });
+  assert.equal(st.mcp, 'unverified');
+  assert.match(st.mcpProblem, /predates `codex mcp get --json`/);
+  // the next upgrade: still unverified, said again, nothing removed or re-added
+  warnings.length = 0;
+  assert.equal(CH.registerMcp({ ...f.at, config: CONFIG, io }), 'unverified');
+  assert.match(warnings.join('\n'), /could not be confirmed by Codex itself/);
+  // a CLI with --json confirms the same file: ok
+  const now = { ...f.at, run: (cmd, args, opts = {}) => CH.defaultRun(cmd, args, { ...opts, env: { ...(opts.env || {}), FAKE_CODEX_STATE: path.join(f.home, 'fake-state') } }) };
+  assert.equal(CH.mcpState(now), 'ok');
+});
+
+// C2, plugin mode: the plugin's server is read through `codex mcp list --json`, never the fallback; only the check for a
+// direct registration left beside the plugin reaches it, and an unverified one counts as left.
+test('plugin mode with a CLI without `mcp get --json`: a direct registration left beside the plugin still counts (C2)', () => {
+  const f = fakeCodex({ FAKE_CODEX_NO_MCP_JSON: '1' });
+  const env = { ...f.at.env, AOS_CODEX_BIN: FAKE_CODEX };
+  const dir = tmp('aos-skills-plugin-unverified-');
+  assert.equal(CH.installCodexPlugin({ bin: FAKE_CODEX, source: 'owner/repo', run: f.run }).state, 'installed');
+  assert.equal(CH.codexPluginStatus({ cfg: {}, launcher: LAUNCHER, run: f.run, env, dir }).direct.mcp, false);
+  assert.equal(CH.registerMcp({ ...f.at, config: CONFIG }), 'unverified');
+  const st = CH.codexPluginStatus({ cfg: {}, launcher: LAUNCHER, run: f.run, env, dir });
+  assert.deepEqual([st.mcp, st.direct.mcp], ['ok', true]);
 });
