@@ -73,9 +73,22 @@ function findStale({ liveDir = LIVE_DIR, staleMs, now = Date.now(), findTranscri
     const tAt = transcript ? mtimeOf(transcript) : null;
     if (!exited && tAt && now - tAt.getTime() < staleMs) continue;
     const endedAt = tAt && tAt > liveAt ? tAt : liveAt;
-    out.push({ sessionId: header.session_id, host: hostName, liveFile, transcript, endedAt, why: exited ? 'exited' : 'idle' });
+    // agent: the Open in Code session's agent id from its start record (telemetry-hook), null for the user's own.
+    const agent = typeof header.agent === 'string' && header.agent ? header.agent : null;
+    out.push({ sessionId: header.session_id, host: hostName, liveFile, transcript, endedAt, why: exited ? 'exited' : 'idle', agent });
   }
   return out;
+}
+
+/**
+ * The env a worker gets: this process's, less every AOS_AGENT_* variable. A sweep that started inside an agent's Open in
+ * Code session must not make the workers treat the user's own stale sessions as agent sessions (auto-wrap skips those);
+ * a session's own start record, not the sweep's env, says whether it is an agent's (final fix 2 N1).
+ */
+function workerEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('AOS_AGENT_')) delete env[k];
+  return { ...env, ...extra };
 }
 
 function spawnWorker(script, args, env, spawn = spawnSync) {
@@ -95,9 +108,10 @@ function reconcile({ dryRun = false, deps = {} } = {}) {
     let ended = false;
     try { ended = endRun(s.sessionId, 'reconciled', { transcriptPath: s.transcript || '', endedAt: s.endedAt }); } catch { ended = false; }
     if (!ended) continue;
-    const env = { ...process.env, AOS_HOST: s.host, AOS_DETACHED: '1' };
+    const env = workerEnv({ AOS_HOST: s.host, AOS_DETACHED: '1' });
     spawnWorker('auto-cost.js', ['--cost-one', s.sessionId, s.transcript || ''], env, deps.spawn);
-    spawnWorker('auto-wrap.js', [], { ...env, AUTO_WRAP_DETACHED: '1', BRAIN_TRANSCRIPT: s.transcript || '', BRAIN_SESSION_ID: s.sessionId }, deps.spawn);
+    // An agent's Open in Code session is never extracted into the user's brain (its run header names the agent).
+    if (!s.agent) spawnWorker('auto-wrap.js', [], { ...env, AUTO_WRAP_DETACHED: '1', BRAIN_TRANSCRIPT: s.transcript || '', BRAIN_SESSION_ID: s.sessionId }, deps.spawn);
     done.push(s);
   }
   if (!dryRun) drainSpool(deps);
@@ -109,7 +123,7 @@ function drainSpool(deps = {}) {
   let queued = 0;
   try { queued = (deps.peek || require('./lib/wrap-queue.js').peek)().length; } catch { queued = 0; }
   if (!queued) return false;
-  spawnWorker('auto-wrap.js', ['--drain'], { ...process.env, AOS_DETACHED: '1', AUTO_WRAP_DETACHED: '1' }, deps.spawn);
+  spawnWorker('auto-wrap.js', ['--drain'], workerEnv({ AOS_DETACHED: '1', AUTO_WRAP_DETACHED: '1' }), deps.spawn);
   return true;
 }
 

@@ -163,3 +163,17 @@ test('a session that goes on after its run closed is segment 2, with its own run
     assert.ok(fs.existsSync(path.join(TMP, 'brain', '_index', 'agent-runs', r.started_at.slice(0, 10), `${r.id}.json`)), `${r.id} has its own timeline`);
   }
 });
+
+test('SessionStart records agent: <id> in the run header only when AOS_AGENT_ID is set (final fix 2 N1)', () => {
+  fs.writeFileSync(CONFIG, JSON.stringify({ provider: 'none' }));
+  const base = { ...process.env, AOS_VAULT: TMP, AOS_CONFIG: path.join(TMP, 'none.json'), AOS_HOST: '' };
+  delete base.AOS_AGENT_ID;
+  const start = (sid, env) => {
+    const r = spawnSync(process.execPath, [SCRIPT], { input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: sid }), encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(fs.readFileSync(LIVE(sid), 'utf8').split('\n')[0]);
+  };
+  assert.equal(start('ag-a', { ...base, AOS_AGENT_ID: 'researcher' }).agent, 'researcher');
+  assert.ok(!('agent' in start('ag-b', base)), 'no key for a user session');
+  assert.ok(!('agent' in start('ag-c', { ...base, AOS_AGENT_ID: '' })), 'an empty id is no agent');
+});
