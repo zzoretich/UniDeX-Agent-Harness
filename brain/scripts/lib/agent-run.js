@@ -41,7 +41,9 @@
  *     A group input (`group`, with `row`: the id of the row its sender already put in the group's thread, agent-groups.js)
  *     appends nothing: it is queued with its group, refused for an agent that is neither the group's lead nor a member.
  *   runWorker(vault, id, { env, deps })  →  Promise<void>: one turn per queued input until the queue is empty or held.
- *     Each turn: the daily cap (agents.perDayUsd over agent:* rows; a routine input's, routines.perDayUsd over routine:*
+ *     A worker told to stop (ctl.stopping: a signal) takes no more turns; what is queued when it ends (a message sent while
+ *     it ended its turn, after stop dropped the queue) gets one successor worker, started as a send starts one: the spawn
+ *     marker, unless a send started one already (R4). Each turn: the daily cap (agents.perDayUsd over agent:* rows; a routine input's, routines.perDayUsd over routine:*
  *     rows), the host (a disabled or missing one, or a saved session of the other host, is a `cap` card and no spawn; a
  *     routine input's model when it is one of that host's, and its budget), then the host with headlessEnv plus
  *     AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and
@@ -60,7 +62,10 @@
  *     by the reaper. The host leads its own process group, and once it has closed, however the turn ended, the worker
  *     empties that group before the check and before it lets the lock go (SIGTERM, a wait of at most KILL_WAIT_MS,
  *     SIGKILL, the same wait), so a command the host left running cannot write after the check; one still there after
- *     that gets a `cap` card, and the check runs anyway. The snapshot records the host when it starts (duty-guard
+ *     that gets a `cap` card, and the check runs anyway. Once the host has exited, however the turn ended, the run's open
+ *     approval cards are denied, since the call that asked is gone (agent-approve.js stopCards: `by: ended`, a decision row
+ *     each whose note says the turn ended; `by: stopped` for the user's stop); its instructions and routine cards stay
+ *     open, answered after the turn by design (R2). The snapshot records the host when it starts (duty-guard
  *     hostStarted), and a Codex turn whose snapshot cannot (the guard lock, a failed write, a start ps cannot read) has
  *     its host's group killed at once and fails with a `cap` card.
  *     A handoff (an input from agent:<asker> with a ref, not itself an answer) owes an answer (D8): when its turn ends,
@@ -74,7 +79,10 @@
  *     unless its thread already has that answer, and so does a turn a signal the user did not send ended (a shutdown's
  *     SIGTERM, a SIGHUP, a host that crashed: the run row says `killed`, `ended by <signal>`). Only a turn the user's
  *     `stop` ends answers `stopped`, and so does every queued handoff `stop` drops ("The user stopped this agent before
- *     it answered."). The receiver's row goes in under its state lock; the asker's, and any report-back, after it is
+ *     it answered."). A stop ends a turn only when its signal reached the host while the host ran: stop records when it
+ *     signalled the host (the lock's hostSignalled), which the worker compares with its host's exit, or it signalled the
+ *     worker before the host started; a stop that found the host gone, or a signal after the host exited, leaves the
+ *     turn its own outcome (R3). The receiver's row goes in under its state lock; the asker's, and any report-back, after it is
  *     released. A routine's input (from routine:<slug>, with a ref) owes its thread a `routine` row the same way (§4.5):
  *     { slug, ref, run, status, text: the turn's final text or why it failed }, once, however the turn ends (a reaped run's
  *     `killed`, a stopped or dropped one's `stopped`); a turn that ended ok with an approval card no one answered (expired,
@@ -94,7 +102,8 @@
  *   stopAgent(vault, id, { env, graceMs, deps })  →  Promise<{ stopped, run, reaped, dropped, finishing }>: drops the
  *     queue (each dropped handoff answered `stopped`), marks the lock stopping, denies the stopped turn's open cards
  *     (agent-approve.js stopCards: `by: stopped`, a decision row each), stops the running turn's host and everything it
- *     started (its process group, which the host leads: SIGTERM, then after graceMs SIGKILL and a wait of at most
+ *     started, recording in the lock when it first signals a running host (hostSignalled, R3) (its process group, which
+ *     the host leads: SIGTERM, then after graceMs SIGKILL and a wait of at most
  *     KILL_WAIT_MS for the group to empty; once the host ends, the worker empties what is left before its check; never the
  *     worker, whose finally still runs the turn's guard check and closes the run), and reaps the lock if the worker is
  *     gone. Once the host has exited, or that wait ended with it still there, it denies the turn's open cards again, so
@@ -716,6 +725,15 @@ function patchLock(ctl, run, patch) {
   try { fsx.writeAtomic(path.join(ctl, 'running.json'), JSON.stringify({ ...rec, ...patch })); } catch { /* best effort */ }
 }
 
+/** stop, just before it signals the running host of `run`: the time, in the lock (hostSignalled, the first one kept), which
+ *  the worker compares with its host's exit (R3: only a signal sent while the host ran makes the turn the user's stop). */
+function markSignalled(ctl, run) {
+  underStateLock(ctl, () => {
+    const rec = lockOf(ctl, run);
+    if (rec && !Number.isFinite(rec.hostSignalled)) patchLock(ctl, run, { hostSignalled: Date.now() });
+  });
+}
+
 // ── send ──
 
 /** Start the detached worker: `node agent.js --worker <id>`, outliving the caller (the app, a terminal, an MCP server).
@@ -959,12 +977,14 @@ function deliverAnswer(vault, id, input, stamped, { env, deps = {} }) {
   }
 }
 
-/** Run the host; resolve when it exits. → { status, signal, error, stderr } */
+/** Run the host; resolve when it exits. → { status, signal, error, stderr, exitedAt, stopping }: `exitedAt` when the worker
+ *  saw it exit (ms), `stopping` whether the worker had been told to stop (ctl.stopping) by then. */
 function runHost(bin, argv, { cwd, env, stdin, spawn = nodeSpawn, onStdout, onSpawn, ctl = {} }) {
   return new Promise((resolve) => {
-    const res = { status: null, signal: null, error: null, stderr: '' };
+    const res = { status: null, signal: null, error: null, stderr: '', exitedAt: null, stopping: false };
     let settled = false;
-    const finish = () => { if (!settled) { settled = true; ctl.child = null; resolve(res); } };
+    const exited = () => { if (res.exitedAt === null) { res.exitedAt = Date.now(); res.stopping = !!ctl.stopping; } };
+    const finish = () => { if (!settled) { settled = true; exited(); ctl.child = null; resolve(res); } };
     if (ctl.stopping) { res.signal = 'SIGTERM'; finish(); return; } // stopped before the host started: it never runs
     let child;
     // Claude gets no stdin: `claude -p` waits 3 s for data on a pipe. Codex reads its prompt from stdin. The host leads its
@@ -977,6 +997,7 @@ function runHost(bin, argv, { cwd, env, stdin, spawn = nodeSpawn, onStdout, onSp
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (s) => { res.stderr = (res.stderr + s).slice(-ERR_TAIL); });
     child.on('error', (e) => { res.error = e; if (child.pid === undefined) finish(); });
+    child.on('exit', exited); // before 'close', which waits for its pipes: what a stop's time is compared with (R3)
     child.on('close', (code, sig) => { res.status = code; res.signal = sig; finish(); });
     if (stdin !== null) {
       child.stdin.on('error', () => { /* the host exited before it read its prompt */ });
@@ -1177,10 +1198,19 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   });
   // K4: nothing the host started outlives it into the check, however the turn ended: its process group is emptied first.
   const emptied = !host || emptyHostGroup(host.pid, host.start);
-  if (broken) throw broken; // runTurn's finally checks the guard
   if (guard) guard.check(); // now, before any row: a row that cannot be written must not skip the restore (check() keeps its result)
-  const userStop = !!(lockOf(P.ctl, run) || {}).stopping; // `stop` marks the lock before it signals anything
-  const stopped = !unrecorded && !!(res.signal || ctl.stopping || userStop); // a host may exit cleanly on SIGTERM
+  // R3: `stop` marks the lock before it signals anything, and records when it signalled the host (hostSignalled). The turn
+  // is the user's stop only when a signal reached the host while it ran: stop's, sent before the host exited, or the
+  // worker's own (ctl.stopping, set when stop signalled the worker of a host not yet started). A stop that found the host
+  // gone leaves the turn its own outcome, as does a signal to the worker after its host exited.
+  const rec = lockOf(P.ctl, run) || {};
+  const signalled = Number.isFinite(rec.hostSignalled) && Number.isFinite(res.exitedAt) && rec.hostSignalled <= res.exitedAt;
+  const userStop = !!rec.stopping && (signalled || res.stopping);
+  const stopped = !unrecorded && !!(res.signal || res.stopping || userStop); // a host may exit cleanly on SIGTERM
+  // R2: the host is gone, so no approval card of this run can take an answer any more: each still open is denied (by:
+  // stopped for the user's stop, as stop's own denial; else by: ended). Instructions and routine cards stay open.
+  try { require('./agent-approve.js').stopCards(vault, id, run, { env, kinds: ['approval'], by: userStop ? 'stopped' : 'ended' }); } catch { /* they expire */ }
+  if (broken) throw broken; // runTurn's finally has the guard's result
   handle(parser.end());
 
   const ms = Date.now() - t0;
@@ -1244,14 +1274,24 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
 async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
   const P = pathsFor(vault, id, env);
   const ctl = deps.ctl || {};
-  for (;;) {
+  for (let lap = 0; ; lap++) {
     const run = newRunId();
     let input = null;
     let reaped = null;
+    let next = false;
+    const marker = Date.now();
     AT.updateState(P.ctl, (s) => {
-      delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
+      // After the first lap a fresh marker is a successor's: a send that found this worker's lock released started it.
+      const successor = lap > 0 && starting(s);
+      if (!(ctl.stopping && successor)) delete s.spawning; // this worker is up: it takes the lock or ends, and either way a send may start the next one
       reaped = reapIfDead(P, { notify: deps.guardNotify, env });
-      if (ctl.stopping) return; // told to stop (a signal): what is queued waits for the next send's worker
+      if (ctl.stopping) {
+        // Told to stop (a signal): this worker takes no more turns. What was queued meanwhile (a message sent after stop
+        // dropped the queue, while this one ended its turn) gets one successor, as a send would start it (R4).
+        next = !successor && s.queue.length > 0 && !liveHold(s) && !AT.lockInfo(P.ctl);
+        if (next) s.spawning = { at: marker };
+        return;
+      }
       if (liveHold(s) || !s.queue.length) return; // nothing to do, or the session is open in Code (D29): its close drains
       // The lock records which input this run serves (never its text), so a reaper can answer a handoff it ends.
       const q = s.queue[0];
@@ -1260,6 +1300,11 @@ async function runWorker(vault, id, { env = process.env, deps = {} } = {}) {
       input = s.queue.shift();
     });
     if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });
+    if (next) {
+      try { spawnWorker(vault, id, { env, spawn: deps.workerSpawn || nodeSpawn, marker }); } catch {
+        AT.updateState(P.ctl, (s) => { if (s.spawning && s.spawning.at === marker) delete s.spawning; }); // the next send starts one
+      }
+    }
     if (!input) return;
     try {
       let outcome;
@@ -1339,7 +1384,7 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   const run = info.run;
   // The host's whole process group (runHost), so what it started is told to stop too; never the worker's.
   const host = sameProcess(info.child, info.childStart) ? { pid: info.child, start: info.childStart } : null;
-  if (host) signalHost(host.pid, 'SIGTERM');
+  if (host) { markSignalled(P.ctl, run); signalHost(host.pid, 'SIGTERM'); }
   else if (sameProcess(info.pid, info.start)) signal(info.pid, 'SIGTERM'); // no host yet: the worker stops it when it comes
   const gone = () => { const i = AT.lockInfo(P.ctl); return !i || i.run !== run; };
   const wait = async (ms) => { const until = Date.now() + ms; while (!gone() && Date.now() < until) await sleep(pollMs); return gone(); };
@@ -1349,7 +1394,10 @@ async function stopAgent(vault, id, { env = process.env, graceMs = STOP_GRACE_MS
   if (await wait(graceMs)) { lateCards(); return { stopped: true, run, reaped: false, dropped }; }
   // Only the host's group is killed, never the worker: its finally still runs the turn's guard check and closes the run (A1).
   const i = AT.lockInfo(P.ctl);
-  if (i && i.run === run && i.alive) killHost(i.child, i.childStart, killWaitMs, { known: !!host && i.child === host.pid });
+  if (i && i.run === run && i.alive) {
+    if (sameProcess(i.child, i.childStart)) markSignalled(P.ctl, run); // a host that started since: this is the signal that reaches it
+    killHost(i.child, i.childStart, killWaitMs, { known: !!host && i.child === host.pid });
+  }
   await wait(killWaitMs);
   AT.updateState(P.ctl, () => { reaped = reapIfDead(P, { notify: deps.guardNotify, killWaitMs, env }); });
   if (reaped && reaped.owed) deliverAnswers(vault, id, reaped.owed, { env, deps });

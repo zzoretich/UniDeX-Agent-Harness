@@ -184,12 +184,16 @@ test('the spawn marker never outlives a worker that did not come up: an async sp
   assert.equal(h.send('assistant', 'two').started, true, 'the next send starts a worker at once');
   await h.settle();
   assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two'], 'the queued input ran too');
-  // a worker told to stop before it took an input (agent.js on a SIGTERM): its marker goes, the queue waits
+  // a worker told to stop before it took an input (agent.js on a SIGTERM): its marker goes, and the input it leaves
+  // queued gets one successor (R4), whose own marker goes once it is up
   AR.startTurn(w.vault, 'assistant', { text: 'three' }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
   assert.ok(w.state().spawning);
   await AR.runWorker(w.vault, 'assistant', { env: w.env, deps: { ...h.deps, ctl: { stopping: true } } });
+  assert.equal(h.spawns.length, 2, 'one successor started');
+  assert.ok(w.state().spawning, 'the successor\'s marker, until it is up');
+  await h.settle();
   assert.equal(w.state().spawning, undefined);
-  assert.equal(w.state().queue.length, 1, 'the input waits for the next worker');
+  assert.equal(w.state().queue.length, 0, 'the successor took the input');
   // a marker stamped in the future (the clock jumped back) is stale: the next send starts a worker
   AT.updateState(w.ctl(), (s) => { s.spawning = { at: Date.now() + 60 * 60 * 1000 }; });
   assert.equal(h.send('assistant', 'four').started, true);
@@ -1236,6 +1240,124 @@ test('a card the host posts after stop denied the open ones, before its SIGTERM 
   const answer = JSON.parse(fs.readFileSync(path.join(cards, `${card}.json`), 'utf8'));
   assert.deepEqual([answer.choice, answer.by], ['deny', 'stopped']);
   assert.deepEqual(w.rows().filter((x) => x.kind === 'decision').map((d) => [d.card, d.choice, d.by, d.run]), [[card, 'deny', 'stopped', lock.run]]);
+});
+
+/** A host spawn (deps.spawn) whose host runs as it would, but whose exit its worker hears only once release() is called;
+ *  `exited` resolves once the host has really exited. A test acts between a host's end and its worker's look at it. */
+function heldExit() {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let exited;
+  const gone = new Promise((r) => { exited = r; });
+  const spawn = (bin, argv, opts) => {
+    const child = nodeSpawn(bin, argv, opts);
+    const seen = new (require('events').EventEmitter)();
+    Object.assign(seen, { pid: child.pid, stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, kill: (s) => child.kill(s) });
+    child.on('error', (e) => seen.emit('error', e));
+    child.on('exit', (...a) => { exited(); gate.then(() => seen.emit('exit', ...a)); });
+    child.on('close', (...a) => gate.then(() => seen.emit('close', ...a)));
+    return seen;
+  };
+  return { spawn, release, exited: gone };
+}
+
+// R2: a turn whose host has exited, however it ended, leaves no approval card open: the call that asked is gone, so no
+// answer can reach it. It is denied with a decision row saying the turn ended. An instructions card stays the user's.
+test('a turn that ends on its own closes its open approval cards, `ended`; its instructions card stays answerable (R2)', async () => {
+  const w = world();
+  const held = heldExit();
+  const h = harness(w, { spawn: held.spawn });
+  h.send('assistant', 'draft your instructions');
+  const lock = await waitFor(() => { const l = AT.lockInfo(w.ctl()); return l && l.child ? l : null; }, 'the host');
+  await held.exited; // the host is done; its worker has not heard yet
+  // what its calls left open: an approval card (the approve tool's) and an instructions card (agent_instructions')
+  // (a handoff's turn: its card's short life ends the wait should it never be closed)
+  const asked = AA.requestApproval({ vault: w.vault, id: 'assistant', run: lock.run, toolName: 'Bash', input: { command: 'npm test' }, from: 'agent:persona', env: w.env, cfg: w.cfg, pollMs: 5, cardTtlMs: 20000 });
+  const text = 'You are assistant. You keep the reading list.';
+  const drafted = AA.requestInstructions({ vault: w.vault, caller: { id: 'assistant', via: 'turn' }, text, env: { ...w.env, AOS_AGENT_RUN: lock.run }, cfg: w.cfg, dirs: w.dirs });
+  const approval = (await waitFor(() => w.rows().find((r) => r.kind === 'card' && r.type === 'approval'), 'the approval card')).card;
+  held.release();
+  await h.settle();
+  assert.deepEqual(answerOf(w, approval), ['deny', 'ended']);
+  const rows = w.rows();
+  const decisions = rows.filter((x) => x.kind === 'decision');
+  assert.deepEqual(decisions.map((x) => [x.card, x.choice, x.by, x.run, x.type]), [[approval, 'deny', 'ended', lock.run, undefined]], 'the approval card alone');
+  assert.match(decisions[0].note, /turn ended/);
+  const end = rows.find((x) => x.kind === 'run' && x.phase === 'end');
+  assert.equal(end.status, 'ok');
+  assert.ok(rows.indexOf(decisions[0]) < rows.indexOf(end), 'closed before the run\'s end row');
+  const out = await asked;
+  assert.deepEqual([out.behavior, /turn ended/.test(out.message)], ['deny', true]);
+  assert.equal(answerOf(w, drafted.card), null, 'the instructions card is still open');
+  assert.equal(AA.decide(w.vault, 'assistant', drafted.card, 'allow', { env: w.env, cfg: w.cfg, dirs: w.dirs, expect: sha(text) }).choice, 'allow');
+  assert.match(fs.readFileSync(path.join(w.claudeDir, 'agents', 'assistant.md'), 'utf8'), /You keep the reading list/);
+});
+
+// R3: a stop counts only when its signal reached the host while the host ran. One that lands after the host finished
+// (it marks the lock, then finds no host to signal) leaves the turn's own outcome: ok, and its handoff gets the reply.
+test('a stop whose signal reaches the running host stops the turn; one that lands after the host finished leaves its outcome (R3)', async () => {
+  const pick = (w) => [w.rows().find((r) => r.kind === 'run' && r.phase === 'end'), w.rows().filter((r) => r.kind === 'answer').map((r) => [r.ref, r.status, r.text])];
+  const ask = (h, text, ref) => h.send('assistant', text, { kind: 'asked', from: 'agent:persona', ref, chain: 'persona', hops: 1 });
+  // the host still runs: stop signals it, and the turn is the user's stop
+  const a = world();
+  const pidfile = path.join(a.root, 'fake.pid');
+  Object.assign(a.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+  const ha = harness(a);
+  ask(ha, 'a long job', 'h_run');
+  await waitFor(() => fs.existsSync(pidfile) && (AT.lockInfo(a.ctl()) || {}).child, 'the hanging host');
+  assert.equal((await AR.stopAgent(a.vault, 'assistant', { env: a.env, deps: ha.deps })).stopped, true);
+  await ha.settle();
+  let [end, answers] = pick(a);
+  assert.deepEqual([end.status, end.error], ['killed', 'stopped (SIGTERM)']);
+  assert.deepEqual(answers, [['h_run', 'stopped', 'The user stopped this agent before it answered.']]);
+  // the host finished first: stop marks the lock, finds no host to signal, and the turn stays as it ended
+  const b = world();
+  const held = heldExit();
+  const hb = harness(b, { spawn: held.spawn });
+  ask(hb, 'a quick one', 'h_done');
+  await waitFor(() => (AT.lockInfo(b.ctl()) || {}).child, 'the host');
+  await held.exited;
+  const r = await AR.stopAgent(b.vault, 'assistant', { env: b.env, graceMs: 100, pollMs: 10, deps: hb.deps });
+  assert.equal(r.stopped, false, 'the worker still held the turn while stop looked');
+  held.release();
+  await hb.settle();
+  [end, answers] = pick(b);
+  assert.deepEqual([end.status, end.error], ['ok', null]);
+  assert.deepEqual(answers, [['h_done', 'ok', 'hello']]);
+});
+
+// R4: a message sent while a signalled worker winds down its turn (stop reached the worker, or a shutdown's SIGTERM) is
+// not stranded: the stopping worker exits, and one successor starts for it through the spawn marker.
+test('a message sent while the worker is being signalled still runs: the stopping worker starts one successor for it (R4)', async () => {
+  const w = world();
+  const pidfile = path.join(w.root, 'fake.pid');
+  Object.assign(w.env, { FAKE_MODE: 'hang', FAKE_PIDFILE: pidfile });
+  const ctl = { stopping: false, child: null, signal: null };
+  const successors = [];
+  const h = harness(w, {
+    ctl,
+    // a successor is a process of its own: its own ctl, and a host that answers (no FAKE_MODE)
+    workerSpawn: (bin, args, opts) => {
+      const env = { ...opts.env };
+      delete env.FAKE_MODE;
+      successors.push(new Promise((resolve) => setImmediate(() => resolve(AR.runWorker(w.vault, args[args.indexOf('--worker') + 1], { env, deps: { ...h.deps, ctl: { stopping: false, child: null } } })))));
+      return { unref() {}, on() {} };
+    },
+  });
+  h.send('assistant', 'a long job');
+  await waitFor(() => fs.existsSync(pidfile) && ctl.child, 'the hanging host');
+  Object.assign(ctl, { stopping: true, signal: 'SIGTERM' }); // the worker is signalled (agent.js's handler) ...
+  const late = h.send('assistant', 'one more thing'); // ... and a message lands before it has ended its turn
+  assert.deepEqual([late.started, late.queued, h.spawns.length], [false, true, 1], 'the lock is still held: queued, no worker started');
+  AR.stopHost(ctl); // the handler's stop of the host
+  await h.settle();
+  assert.equal(successors.length, 1, 'one successor');
+  await Promise.all(successors);
+  const runs = (phase) => w.rows().filter((r) => r.kind === 'run' && r.phase === phase);
+  assert.deepEqual(runs('end').map((r) => r.status), ['killed', 'ok']);
+  assert.equal(runs('start')[1].input, late.row.id, 'the late message ran');
+  assert.deepEqual(w.state().queue, []);
+  assert.equal(w.state().spawning, undefined, 'its spawn marker is cleared');
 });
 
 test('a turn ended by a signal the user did not send is `killed`, and its handoff hears the turn ended (A5)', async () => {
