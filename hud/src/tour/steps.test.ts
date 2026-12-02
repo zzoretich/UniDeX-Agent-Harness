@@ -114,7 +114,7 @@ test("the Agents copy never promises a card for everything outside an agent's fo
   const cards = chapterById(BOOK, "agents")!.steps.find((s) => s.id === "cards")!.body;
   assert.match(cards, /Claude Code agent's write or command outside its folders waits on a card/);
   assert.match(cards, /reads do not ask/);
-  assert.match(cards, /Codex agent's own review decides/);
+  assert.match(cards, /Codex's own review decides/);
   const news = JSON.stringify(WHATS_NEW);
   assert.doesNotMatch(`${cards} ${news}`, /Anything outside an agent's own folders/);
   assert.match(news, /on Codex, Codex's own review decides/);

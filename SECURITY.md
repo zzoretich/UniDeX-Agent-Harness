@@ -304,8 +304,10 @@ this on purpose.
   the agenticos tools, and the exact rules the user kept with Always. Any other call goes to the `approve` tool, which
   posts an approval card and waits for the user; it answers only a Claude Code turn (the worker names the turn's host,
   `AOS_AGENT_HOST`) and denies anything else. Its `--disallowedTools` deny every dot-path under its chat folder and each
-  working folder (`.git/**` and any `.*` file or folder, relative and through both forms of the vault's path), so no turn
-  plants a git config whose command a read-only `git status` there would run.
+  working folder (`.git/**` and any `.*` file or folder, relative and through both forms of the vault's path): a Claude agent's turn
+  is denied writes to dot-paths such as `.git/` inside its folders, so it should not plant a git config whose command a
+  read-only `git status` there would run. The rules use Claude Code's gitignore-style patterns; that matching was not
+  checked live.
   A working folder is vault-relative and refused wherever a duty's write scope is (`lib/write-areas.js`: the runtime,
   schedules, workspaces, the Chief of Staff's guarded files and every instruction area), and anywhere in `persona/teams/`
   (boards, channels, dispatch markers), `persona/agents/` (every agent's chat, its own included) or `persona/groups/`,
@@ -481,8 +483,11 @@ this on purpose.
   time, and copies the terminal's turns into the chat when it exits (the turns past the transcript's last one when it
   started: a transcript it cannot read first refuses before the hold, so it never copies the whole conversation in); a
   hold whose process died is let go by the next message. The terminal's session carries `AOS_AGENT_ID` (`persona` for
-  the Chief of Staff), so session-end auto-wrap and the Stop hook's Last Session summary skip it: an agent's
-  conversation is never extracted into the user's memories, `SESSION.md` or `BRAIN.md`.
+  the Chief of Staff), so session-end auto-wrap and the Stop hook's Last Session summary skip it, and the run's
+  start record names the agent, so a later reconcile sweep ends and costs it but does not extract it: an agent's
+  conversation is not extracted into the user's memories, `SESSION.md` or `BRAIN.md`. A sweep started inside such a
+  session does not affect the user's own sessions (it hands its workers no `AOS_AGENT_*`). On Codex this rests on Codex
+  passing `AOS_AGENT_ID` to its hook commands, which has not been checked live.
 - **The user's writes while a turn or duty runs.** A check moves aside any change to a guarded path its run did not
   make, so the runtime's writers of guarded paths go through duty-guard's accept, as `new` and an instructions card do,
   and are the user's: `aos agents sync` and `aos skills sync` (the mirrors they write in the hosts' agent and skill
