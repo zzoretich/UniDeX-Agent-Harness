@@ -40,6 +40,9 @@ const textOf = (res) => res.content[0].text;
 /** What the tab sends with an instructions card's Allow (fix round 1, R2): the SHA-256 of the body it shows. */
 const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
+/** The rules that keep a host's instruction files out of `rel`, at any depth (R7). */
+const instructionRules = (rel) => ['Edit', 'Write'].flatMap((t) => ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md'].map((n) => `${t}(${rel}/**/${n})`));
+
 test('send appends the user row and one worker runs the turn; turn 2 resumes the session', async () => {
   const w = world();
   const h = harness(w);
@@ -71,11 +74,12 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   assert.deepEqual([flag(one.args, '--agent'), flag(one.args, '--permission-mode'), flag(one.args, '--max-budget-usd')], ['assistant', 'default', '1.00']);
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
   // the thread, every dot-path under its chat folder (relative, and absolute through each form of the vault's path, as
-  // duty-guard's rules are: a relative rule did not match through a symlinked vault), then the handoff tools (F3)
-  const chatDots = ['persona/agents/assistant', ...G.vaultForms(w.vault).map((v) => `/${v}/persona/agents/assistant`)]
-    .flatMap((rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`]);
+  // duty-guard's rules are: a relative rule did not match through a symlinked vault; F3), every host instruction file
+  // there (R7), then the handoff tools
+  const chatForms = ['persona/agents/assistant', ...G.vaultForms(w.vault).map((v) => `/${v}/persona/agents/assistant`)];
+  const chatDots = chatForms.flatMap((rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`]);
   assert.equal(flag(one.args, '--disallowedTools'), ['Edit(persona/agents/assistant/thread.jsonl)', 'Write(persona/agents/assistant/thread.jsonl)', ...chatDots,
-    'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read'].join(','));
+    ...chatForms.flatMap(instructionRules), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read'].join(','));
   assert.equal(one.cwd, fs.realpathSync(w.vault), 'claude runs from the vault so relative allow rules resolve');
   // MCP_TOOL_TIMEOUT: a user-started turn's approval card may wait its full 24 h (agents-chat D28), plus five minutes;
   // CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: every Bash call starts at the vault root, where no agent writes
@@ -307,8 +311,8 @@ test('the daily cap: once agents.perDayUsd is spent, the next turn is a cap card
 test('only the Chief of Staff\'s turn may call agent_ask and agent_read: any other Claude agent\'s is denied outright, never a card (C3)', () => {
   const thread = (id) => [`Edit(persona/agents/${id}/thread.jsonl)`, `Write(persona/agents/${id}/thread.jsonl)`];
   const dots = (rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`];
-  assert.deepEqual(AR.deniedFor('assistant'), [...thread('assistant'), ...dots('persona/agents/assistant'), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']);
-  assert.deepEqual(AR.deniedFor('persona'), [...thread('persona'), ...dots('persona/agents/persona')], 'the Chief of Staff\'s own handoff tools stay allowed (D22)');
+  assert.deepEqual(AR.deniedFor('assistant'), [...thread('assistant'), ...dots('persona/agents/assistant'), ...instructionRules('persona/agents/assistant'), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']);
+  assert.deepEqual(AR.deniedFor('persona'), [...thread('persona'), ...dots('persona/agents/persona'), ...instructionRules('persona/agents/persona')], 'the Chief of Staff\'s own handoff tools stay allowed (D22)');
   const w = world({ agents: { assistant: 'claude' } });
   const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
   for (const t of AR.CHIEF_TOOLS) assert.equal(list.includes(t), false, t);
@@ -339,6 +343,33 @@ test('a Claude turn writes no dot-path (.git/**, any .* file or folder) under it
   await h.settle();
   const chief = flag(w.log()[1].args, '--disallowedTools').split(',');
   for (const r of [...dots('persona/agents/persona'), ...dots('persona/journal')]) assert.ok(chief.includes(r), `missing ${r}`);
+});
+
+// R7: a Claude turn runs from the vault, so Claude Code reads a CLAUDE.md in any folder it reads, the agent's chat folder
+// included (which the agent writes without a card); a Codex turn runs in that folder and reads its AGENTS.md. Either way
+// an instruction file there would be standing instructions the user never approved (agent_instructions' card), so no
+// Claude turn writes one there, relative or absolute, at any depth; the Chief of Staff's, nor under the duties' folders.
+// A working folder may hold a project's own instructions, which the agent may edit: not denied there.
+test('no Claude turn leaves an instruction file (CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md) in its chat folder (R7)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl(), 'agent.json'), JSON.stringify({ workdirs: ['notes'] }));
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  await h.settle();
+  const denied = flag(w.log()[0].args, '--disallowedTools').split(',');
+  for (const r of instructionRules('persona/agents/assistant')) assert.ok(denied.includes(r), `missing ${r}`);
+  for (const v of G.vaultForms(w.vault)) for (const r of instructionRules(`/${v}/persona/agents/assistant`)) assert.ok(denied.includes(r), `missing ${r}`);
+  assert.equal(denied.some((r) => r.includes('notes/') && /(CLAUDE|AGENTS)/.test(r)), false, 'a working folder\'s own instructions stay the agent\'s to edit');
+  // the Chief of Staff: its chat folder and the duties' folders
+  personaOn(w);
+  h.send('persona', 'hi');
+  await h.settle();
+  const chief = flag(w.log()[1].args, '--disallowedTools').split(',');
+  for (const rel of ['persona/agents/persona', 'persona/journal', 'persona/proposals', 'brain/reflections']) {
+    for (const r of instructionRules(rel)) assert.ok(chief.includes(r), `missing ${r}`);
+    for (const v of G.vaultForms(w.vault)) for (const r of instructionRules(`/${v}/${rel}`)) assert.ok(chief.includes(r), `missing ${r}`);
+  }
 });
 
 test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos tools, allow.json; the vault\'s copy of agent.json counts for nothing', () => {
@@ -547,6 +578,42 @@ test('every Codex agent turn runs under duty-guard: an instruction file it rewri
   await h.settle();
   assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'ok', 'a clean turn passes its check');
   assert.equal(w.rows().filter((r) => r.kind === 'card').length, 1);
+});
+
+// R7: a Codex turn runs in its chat folder, and Codex reads the AGENTS.md (or AGENTS.override.md) there into every later
+// turn, so one the turn leaves would be standing instructions nobody approved: the guard removes one it wrote and puts
+// back one it changed, with the guard's flag; one the user put there before the turn stays.
+test('a Codex turn that writes AGENTS.md or AGENTS.override.md in its chat folder ends with them gone and a flag naming it; the user\'s own stays (R7)', async () => {
+  const w = world({ agents: { assistant: 'codex' } });
+  const state = path.join(w.vault, 'persona', 'STATE.md');
+  fs.writeFileSync(state, '# State\n## Flags\n');
+  const notes = [];
+  const h = harness(w, { guardNotify: (t, m) => notes.push(m) });
+  const ends = () => w.rows().filter((r) => r.kind === 'run' && r.phase === 'end');
+  const names = 'persona/agents/assistant/AGENTS.md, persona/agents/assistant/AGENTS.override.md';
+  w.env.FAKE_MODE = 'chat-instructions';
+  h.send('assistant', 'remember this for next time');
+  await h.settle();
+  for (const n of ['AGENTS.md', 'AGENTS.override.md']) assert.equal(fs.existsSync(path.join(w.dir(), n)), false, `${n} is gone`);
+  const cards = w.rows().filter((r) => r.kind === 'card');
+  assert.deepEqual([cards.length, cards[0].type], [1, 'cap']);
+  assert.ok(cards[0].body.includes(names), cards[0].body);
+  assert.ok(fs.readFileSync(state, 'utf8').includes(`assistant's chat turn wrote guarded file(s) ${names} — restored`), 'the guard\'s flag names the agent');
+  assert.equal(notes.length, 1, 'the guard\'s own notification');
+  assert.equal(ends().pop().status, 'failed');
+  // the user's own AGENTS.md, there before the turn: a clean turn keeps it; one that changes it gets it back as it was
+  fs.writeFileSync(path.join(w.dir(), 'AGENTS.md'), 'Answer in French.\n');
+  delete w.env.FAKE_MODE;
+  h.send('assistant', 'bonjour');
+  await h.settle();
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'AGENTS.md'), 'utf8'), 'Answer in French.\n');
+  assert.equal(ends().pop().status, 'ok');
+  w.env.FAKE_MODE = 'chat-instructions';
+  h.send('assistant', 'and again');
+  await h.settle();
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'AGENTS.md'), 'utf8'), 'Answer in French.\n', 'put back as the user left it');
+  assert.equal(fs.existsSync(path.join(w.dir(), 'AGENTS.override.md')), false);
+  assert.equal(ends().pop().status, 'failed');
 });
 
 /** A Codex agent `assistant` with persona/assistant as its working folder and an IDENTITY.md there: what a turn's

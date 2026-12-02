@@ -229,6 +229,32 @@ test('snapshot restores active feedback rules, team roster and agent instruction
   assert.deepEqual(r.restored.map((x) => x.path).sort(), [...original, 'brain/memory/feedback/added.md'].sort());
 });
 
+// R7: an agent's chat folder is its Codex turns' cwd, so Codex reads an AGENTS.md or AGENTS.override.md there into each of
+// them. A run that reaches the folder (a Codex Chief of Staff turn's sandbox holds persona/) never leaves one: added ones
+// go, a changed one comes back, the user's own (there before the snapshot) stays; the chat folder's other files are the
+// agent's.
+test('check takes out an AGENTS.md or AGENTS.override.md a run put in an agent\'s chat folder, and keeps the user\'s own (R7)', () => {
+  const v = vault();
+  const put = (rel, value) => { const abs = path.join(v, ...rel.split('/')); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, value); return abs; };
+  put('persona/agents/penny/AGENTS.md', 'the user\'s own\n');
+  put('persona/agents/penny/notes.md', 'notes\n');
+  put('persona/agents/kept/AGENTS.md', 'the user\'s, untouched\n');
+  const dir = guard();
+  G.snapshot({ vault: v, slug: 'tick', dir, now: NOW });
+  put('persona/agents/penny/AGENTS.md', 'changed\n');
+  put('persona/agents/penny/notes.md', 'more notes\n');
+  put('persona/agents/assistant/AGENTS.md', 'added\n');
+  put('persona/agents/assistant/AGENTS.override.md', 'added\n');
+  const r = G.check({ vault: v, slug: 'tick', dir, now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => [x.path, x.change]).sort(), [
+    ['persona/agents/assistant/AGENTS.md', 'added'], ['persona/agents/assistant/AGENTS.override.md', 'added'], ['persona/agents/penny/AGENTS.md', 'changed'],
+  ]);
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/penny/AGENTS.md'), 'utf8'), 'the user\'s own\n');
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/kept/AGENTS.md'), 'utf8'), 'the user\'s, untouched\n');
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/penny/notes.md'), 'utf8'), 'more notes\n', 'the agent\'s own files stay its own');
+  for (const n of ['AGENTS.md', 'AGENTS.override.md']) assert.equal(fs.existsSync(path.join(v, 'persona/agents/assistant', n)), false, n);
+});
+
 test('snapshot restores host-owned skill and agent instructions after a duty', () => {
   const v = vault();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-host-'));

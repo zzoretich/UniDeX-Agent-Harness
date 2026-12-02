@@ -24,8 +24,9 @@
  *     (D22). allow.json's rules each pass agent-approve.js ruleRefusal first (a hand edit or an older writer never widens
  *     a turn). deniedFor(id, writableFor(vault, id)) is the --disallowedTools list: the chat folder's thread.jsonl, which
  *     only the runtime writes, every dot-path under each folder the turn may write (its chat folder and working folders;
- *     the Chief of Staff's, its chat folder and the duties' folders), so no turn plants a .git config, and for any other
- *     agent agent_ask and agent_read, denied outright rather than sent to a card.
+ *     the Chief of Staff's, its chat folder and the duties' folders), so no turn plants a .git config, every host
+ *     instruction file (INSTRUCTION_FILES) under its chat folder (the Chief of Staff's, the duties' folders too: R7), and
+ *     for any other agent agent_ask and agent_read, denied outright rather than sent to a card.
  *   startTurn(vault, id, input, { env, spawn, cfg, dirs })  →  { row, queued, started, held }
  *     input { text, from = 'user' | 'agent:<id>' | 'routine:<slug>', ref, kind = 'user', via, status, chain, hops, model,
  *     budget }; model and budget only on a routine input (run-routine: the routine's own, for its turn: §4.5). A text
@@ -61,7 +62,8 @@
  *     agent:<id> (a routine input's routine:<slug>) from the host's cost; a runs.jsonl row. Every Codex turn runs
  *     between duty-guard's snapshot and check, as a duty does (its own snapshot, agents-chat-<id>): its sandbox holds
  *     its working folders (the Chief of Staff's, all of persona/), and a persona/<name>/ one holds instruction files
- *     instruction-guard may not see a shell write; a restored trust file fails the run with a `cap` card. The check
+ *     instruction-guard may not see a shell write, as its chat folder (its cwd) would an AGENTS.md or AGENTS.override.md
+ *     Codex reads into its next turns (R7); a restored trust file fails the run with a `cap` card. The check
  *     runs however the turn ends (a finally), and the snapshot is the worker's: one a killed worker leaves is checked
  *     by the reaper. The host leads its own process group, and once it has closed, however the turn ended, the worker
  *     empties that group before the check and before it lets the lock go (SIGTERM, a wait of at most KILL_WAIT_MS,
@@ -197,6 +199,12 @@ const AGENTICOS_TOOLS = ['todo_add', 'notify_post', 'agent_instructions', 'routi
 /** The Chief of Staff's handoff tools (D22): in its allowlist, in every other agent's deny list (deniedFor); agent-ask.js
  *  refuses anyone else anyway. */
 const CHIEF_TOOLS = ['agent_ask', 'agent_read'].map((n) => `mcp__plugin_agenticos_agenticos__${n}`);
+/** The instruction files a host reads on its own (R7): Claude Code a CLAUDE.md or CLAUDE.local.md in any folder it reads
+ *  (a Claude turn runs from the vault), Codex an AGENTS.md or AGENTS.override.md in each folder down to its cwd (a Codex
+ *  turn's is the chat folder). One in an agent's chat folder would be standing instructions the user never approved
+ *  (agent_instructions posts a card for every change), so deniedFor keeps a Claude turn from writing one there and
+ *  duty-guard puts back what a Codex turn wrote there. */
+const INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md'];
 /** persona/ folders that are no agent's working folder, though write-areas.js reads persona/<name>/ as one. */
 const NOT_AGENT_FOLDERS = ['agents', 'groups', 'teams'];
 /** What no working folder may be or sit in: the runtime's own. */
@@ -467,20 +475,26 @@ function writableFor(vault, id, { env = process.env } = {}) {
 /** A Claude turn's --disallowedTools: its thread, which only the runtime writes (the chat folder is otherwise its own);
  *  every dot-path under its chat folder and each of `folders` (writableFor: .git/** and any .* file or folder, Claude's
  *  gitignore-style rules, so no turn plants a git config whose command a read-only `git status` would run, final review
- *  F3), relative and, with `vault`, absolute through each form of its path (duty-guard vaultForms: a relative rule did
- *  not match through a symlinked vault in duty-guard's live probe, and a deny must match); and for any agent but the
- *  Chief of Staff its handoff tools (D22), so a call is denied outright, never a card. */
+ *  F3); every INSTRUCTION_FILES name at any depth under its chat folder, the Chief of Staff's under each of `folders` too
+ *  (the duties' folders; R7: an agent's working folders may hold a project's own instructions, which it may edit); each
+ *  relative and, with `vault`, absolute through each form of its path (duty-guard vaultForms: a relative rule did not
+ *  match through a symlinked vault in duty-guard's live probe, and a deny must match); and for any agent but the Chief of
+ *  Staff its handoff tools (D22), so a call is denied outright, never a card. */
 function deniedFor(id, folders = [], { vault } = {}) {
   const chat = chatRel(checkId(id));
   const thread = `${chat}/thread.jsonl`;
   const forms = vault ? require('../persona/duty-guard.js').vaultForms(vault) : [];
+  const atForms = (rel) => [rel, ...forms.map((v) => `/${v}/${rel}`)];
+  const add = (list, r) => { if (!list.includes(r)) list.push(r); };
   const dots = [];
   for (const rel of [chat, ...folders]) {
-    for (const at of [rel, ...forms.map((v) => `/${v}/${rel}`)]) {
-      for (const t of ['Edit', 'Write']) for (const p of ['**/.*', '**/.*/**']) { const r = `${t}(${at}/${p})`; if (!dots.includes(r)) dots.push(r); }
-    }
+    for (const at of atForms(rel)) for (const t of ['Edit', 'Write']) for (const p of ['**/.*', '**/.*/**']) add(dots, `${t}(${at}/${p})`);
   }
-  return [`Edit(${thread})`, `Write(${thread})`, ...dots, ...(id === AT.PERSONA_ID ? [] : CHIEF_TOOLS)];
+  const instructions = [];
+  for (const rel of id === AT.PERSONA_ID ? [chat, ...folders] : [chat]) {
+    for (const at of atForms(rel)) for (const t of ['Edit', 'Write']) for (const n of INSTRUCTION_FILES) add(instructions, `${t}(${at}/**/${n})`);
+  }
+  return [`Edit(${thread})`, `Write(${thread})`, ...dots, ...instructions, ...(id === AT.PERSONA_ID ? [] : CHIEF_TOOLS)];
 }
 
 /** A Codex turn's --add-dir folders (absolute, made when missing): the workdirs; for the Chief of Staff the duties' scope

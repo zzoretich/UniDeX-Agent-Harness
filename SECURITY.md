@@ -366,6 +366,17 @@ this on purpose.
   whose stored copies or ledger copy are missing, unreadable or not what its manifest records (which only damage in the
   config home causes) is moved aside to `<config home>/agenticos-duty-guard-quarantine/` with a notice, and its paths
   are taken from disk, instead of stopping every later run.
+- **No instruction files in an agent's chat folder (R7).** A Claude Code turn runs from the vault, so Claude Code reads
+  a `CLAUDE.md` in any folder the turn reads, the agent's chat folder included; a Codex turn runs in its chat folder, so
+  Codex reads the `AGENTS.md` or `AGENTS.override.md` there into each later turn. An agent writes its chat folder without
+  a card, so a file there would be standing instructions the user never approved on an instructions card. A Claude Code
+  turn's `--disallowedTools` therefore deny `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any
+  depth under its chat folder (relative and through both forms of the vault's path, the Chief of Staff's under the
+  duties' folders too; the same gitignore-style matching as the dot-path rules), and duty-guard covers every chat
+  folder's `AGENTS.md` and `AGENTS.override.md` around a Codex turn (and a duty): one written during it is removed after
+  it and one changed is put back, with the guard's flag naming the agent and a card, while one the user put there before
+  the turn stays. Working folders are not covered: an agent may edit a project's own instruction files in a working
+  folder the user gave it, and its next turn that reads them takes them in.
 - **What decides how a turn runs lives outside the vault.** `<config home>/agenticos-agents/<id>/` (beside
   `agenticos.json`, made mode 0700) holds the session and queue (`state.json`), the one-turn lock (`running.json`), the
   working folders (`agent.json`), the run log, the card requests and answers (`cards/`: each file created once, mode
