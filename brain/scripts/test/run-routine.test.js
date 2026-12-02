@@ -650,7 +650,7 @@ test('an agent routine runs through aos agent and its result is a routine row in
   assert.equal(flag(call.args, '--model'), 'sonnet', 'the routine\'s model');
   assert.equal(flag(call.args, '--max-budget-usd'), '0.50', 'the routine\'s budget');
   assert.equal(flag(call.args, '--permission-prompt-tool'), 'mcp__plugin_agenticos_agenticos__approve', 'the agent\'s allowlist and cards, not routines.tools');
-  assert.match(call.args[1], /From routine:brief \(ref rt_[0-9a-z]+\):\n\nWrite the morning brief\./);
+  assert.match(call.stdin, /From routine:brief \(ref rt_[0-9a-z]+\):\n\nWrite the morning brief\./);
   assert.equal(call.env.from, 'routine:brief');
   assert.deepEqual([st().lastExit, st().lastCostUsd, st().lastError], [0, 0.05, null]);
   assert.match(fs.readFileSync(path.join(w.root, 'logs', 'routine-brief.log'), 'utf8'), /routine=brief kind=prompt agent=assistant trigger=scheduled exit=0 usd=0\.05\n[^]*hello/);

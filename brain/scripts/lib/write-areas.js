@@ -21,10 +21,18 @@
  */
 const path = require('path');
 
+/** The instruction files a host reads on its own from a folder (agents-chat R7): Claude Code a CLAUDE.md or
+ *  CLAUDE.local.md in any folder a session reads, Codex an AGENTS.md or AGENTS.override.md in each folder from the
+ *  project root down to its cwd. The one list every rule that keeps them uses: the vault root's (INSTRUCTIONS), a Claude
+ *  agent turn's deny list (agent-run.js deniedFor), the folders duty-guard snapshots (persona/, persona/agents/, each
+ *  chat folder), and what a local routine or an Always rule never writes (LOCAL_DENY, at any depth). */
+const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md'];
+const CODEX_INSTRUCTION_FILES = ['AGENTS.md', 'AGENTS.override.md'];
+const HOST_INSTRUCTION_FILES = [...CLAUDE_INSTRUCTION_FILES, ...CODEX_INSTRUCTION_FILES];
 /** D6: what decides what runs and what is trusted. The ledger is guarded separately (append-only, `filed` only). The
  *  playbook is the Chief of Staff's own routing, so it is guarded too (spec 2026-10-24-persona-learning-loop-design D2);
  *  `autoapply.json` left with the ladder it fed (D1). */
-const INSTRUCTIONS = ['CLAUDE.md', 'AGENTS.md', 'AGENTICOS.md', 'persona/IDENTITY.md', 'persona/duties/', 'persona/routines/', 'persona/PLAYBOOK.md'];
+const INSTRUCTIONS = [...HOST_INSTRUCTION_FILES, 'AGENTICOS.md', 'persona/IDENTITY.md', 'persona/duties/', 'persona/routines/', 'persona/PLAYBOOK.md'];
 const AGENT_INSTRUCTIONS = ['persona/teams/*/TEAM.md', 'persona/*/IDENTITY.md', 'persona/*/PLAYBOOK.md', 'persona/*/duties/', 'persona/*/routines/', 'persona/*/skills/'];
 const GUARDED = [...INSTRUCTIONS, 'persona/flag-closer/', 'persona/repos.json'];
 const LEDGER = 'persona/ledger.jsonl';
@@ -42,8 +50,7 @@ const LOCAL_DENY = [
   { label: 'brain/_index/', dir: true, why: "the session bootstrap and the runtime's caches" },
   { label: 'AGENTICOS.md', root: true, why: 'it feeds every session' },
   { label: 'MEMORY.md', why: 'it feeds every session' },
-  { label: 'CLAUDE.md', why: 'host instructions feed every session' },
-  { label: 'AGENTS.md', why: 'host instructions feed every session' },
+  ...HOST_INSTRUCTION_FILES.map((label) => ({ label, why: 'host instructions feed every session' })),
 ];
 
 const GLOB = /[*?]/;
@@ -162,6 +169,6 @@ function normEntry(entry) {
 function dutyWritesRefusal(entry) { return refusal(normEntry(String(entry).trim()).rel); }
 
 module.exports = {
-  INSTRUCTIONS, AGENT_INSTRUCTIONS, GUARDED, LEDGER, EXECUTABLE, LOCAL_DENY,
+  INSTRUCTIONS, AGENT_INSTRUCTIONS, GUARDED, LEDGER, EXECUTABLE, LOCAL_DENY, CLAUDE_INSTRUCTION_FILES, CODEX_INSTRUCTION_FILES, HOST_INSTRUCTION_FILES,
   fold, instructionKind, refusal, localDenied, vaultRel, localPathRefusal, writesEntry, localWritesRefusal, localOutputRefusal, normEntry, dutyWritesRefusal,
 };

@@ -494,7 +494,9 @@ async function doctor() {
     if (cx.bin) add('codex login', cx.loggedIn, 'codex login status');
     add('codex hooks', cx.hookEvents === cx.hookEventsTotal,
       `${cx.hookEvents} of ${cx.hookEventsTotal} events in ${cx.hooksFile}${cx.hookEvents < cx.hookEventsTotal ? ' — run: aos upgrade' : ' (trust them once under /hooks in codex)'}`);
-    if (cx.bin) add('codex MCP declared', cx.mcp === 'ok', cx.mcp === 'ok' ? 'codex mcp get agenticos names the vault launcher with AOS_HOST=codex'
+    // C2: a registration only config.toml vouches for (a Codex CLI without `mcp get --json`) is a warning, never ok.
+    if (cx.bin && cx.mcp === 'unverified') add('codex MCP declared', false, `registered as config.toml shows, but not confirmed by Codex itself: ${cx.mcpProblem} — update Codex, then run: aos upgrade`, 'warn');
+    else if (cx.bin) add('codex MCP declared', cx.mcp === 'ok', cx.mcp === 'ok' ? 'codex mcp get agenticos names the vault launcher with AOS_HOST=codex'
       : cx.mcp === 'stale' ? 'registered without AOS_HOST=codex (a 0.5.0 registration) — run: aos upgrade'
         : cx.mcp === 'unapproved' ? codexApprovalRow(cx.mcpProblem)
           : 'run: aos upgrade');

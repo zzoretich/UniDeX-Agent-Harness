@@ -40,6 +40,9 @@ const textOf = (res) => res.content[0].text;
 /** What the tab sends with an instructions card's Allow (fix round 1, R2): the SHA-256 of the body it shows. */
 const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
+/** The rules that keep a host's instruction files out of `rel`, at any depth (R7). */
+const instructionRules = (rel) => ['Edit', 'Write'].flatMap((t) => ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md'].map((n) => `${t}(${rel}/**/${n})`));
+
 test('send appends the user row and one worker runs the turn; turn 2 resumes the session', async () => {
   const w = world();
   const h = harness(w);
@@ -67,15 +70,16 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   const [one] = w.log();
   assert.equal(flag(one.args, '--session-id'), st.sessions.direct.id);
   assert.equal(one.args.includes('--resume'), false);
-  assert.equal(one.args[1], 'hi there');
+  assert.equal(one.stdin, 'hi there');
   assert.deepEqual([flag(one.args, '--agent'), flag(one.args, '--permission-mode'), flag(one.args, '--max-budget-usd')], ['assistant', 'default', '1.00']);
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
   // the thread, every dot-path under its chat folder (relative, and absolute through each form of the vault's path, as
-  // duty-guard's rules are: a relative rule did not match through a symlinked vault), then the handoff tools (F3)
-  const chatDots = ['persona/agents/assistant', ...G.vaultForms(w.vault).map((v) => `/${v}/persona/agents/assistant`)]
-    .flatMap((rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`]);
+  // duty-guard's rules are: a relative rule did not match through a symlinked vault; F3), every host instruction file
+  // there (R7), then the handoff tools
+  const chatForms = ['persona/agents/assistant', ...G.vaultForms(w.vault).map((v) => `/${v}/persona/agents/assistant`)];
+  const chatDots = chatForms.flatMap((rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`]);
   assert.equal(flag(one.args, '--disallowedTools'), ['Edit(persona/agents/assistant/thread.jsonl)', 'Write(persona/agents/assistant/thread.jsonl)', ...chatDots,
-    'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read'].join(','));
+    ...chatForms.flatMap(instructionRules), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read'].join(','));
   assert.equal(one.cwd, fs.realpathSync(w.vault), 'claude runs from the vault so relative allow rules resolve');
   // MCP_TOOL_TIMEOUT: a user-started turn's approval card may wait its full 24 h (agents-chat D28), plus five minutes;
   // CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: every Bash call starts at the vault root, where no agent writes
@@ -110,7 +114,7 @@ test('two sends at once run in order with one worker, though the worker has not 
   const starts = rows.filter((r) => r.kind === 'run' && r.phase === 'start');
   assert.deepEqual(starts.map((r) => r.input), [a.row.id, b.row.id]);
   assert.deepEqual(rows.filter((r) => r.kind === 'run' && r.phase === 'end').map((r) => r.status), ['ok', 'ok']);
-  assert.deepEqual(w.log().map((l) => l.args[1]), ['first', 'second']);
+  assert.deepEqual(w.log().map((l) => l.stdin), ['first', 'second']);
   assert.equal(AT.lockInfo(w.ctl()), null);
   assert.equal(w.state().spawning, undefined);
   // a marker older than 10 s is a worker that never came up: the next send starts another
@@ -183,7 +187,7 @@ test('the spawn marker never outlives a worker that did not come up: an async sp
   const h = harness(w);
   assert.equal(h.send('assistant', 'two').started, true, 'the next send starts a worker at once');
   await h.settle();
-  assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two'], 'the queued input ran too');
+  assert.deepEqual(w.log().map((l) => l.stdin), ['one', 'two'], 'the queued input ran too');
   // a worker told to stop before it took an input (agent.js on a SIGTERM): its marker goes, the queue waits
   AR.startTurn(w.vault, 'assistant', { text: 'three' }, { env: w.env, spawn: () => ({ unref() {}, on() {} }), cfg: w.cfg, dirs: w.dirs });
   assert.ok(w.state().spawning);
@@ -194,7 +198,7 @@ test('the spawn marker never outlives a worker that did not come up: an async sp
   AT.updateState(w.ctl(), (s) => { s.spawning = { at: Date.now() + 60 * 60 * 1000 }; });
   assert.equal(h.send('assistant', 'four').started, true);
   await h.settle();
-  assert.deepEqual(w.log().map((l) => l.args[1]), ['one', 'two', 'three', 'four']);
+  assert.deepEqual(w.log().map((l) => l.stdin), ['one', 'two', 'three', 'four']);
 });
 
 test('a lock with no start time is alive only while its pid is, and for the stale window; stop on a stuck queue says what it dropped (A3)', async () => {
@@ -307,8 +311,8 @@ test('the daily cap: once agents.perDayUsd is spent, the next turn is a cap card
 test('only the Chief of Staff\'s turn may call agent_ask and agent_read: any other Claude agent\'s is denied outright, never a card (C3)', () => {
   const thread = (id) => [`Edit(persona/agents/${id}/thread.jsonl)`, `Write(persona/agents/${id}/thread.jsonl)`];
   const dots = (rel) => [`Edit(${rel}/**/.*)`, `Edit(${rel}/**/.*/**)`, `Write(${rel}/**/.*)`, `Write(${rel}/**/.*/**)`];
-  assert.deepEqual(AR.deniedFor('assistant'), [...thread('assistant'), ...dots('persona/agents/assistant'), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']);
-  assert.deepEqual(AR.deniedFor('persona'), [...thread('persona'), ...dots('persona/agents/persona')], 'the Chief of Staff\'s own handoff tools stay allowed (D22)');
+  assert.deepEqual(AR.deniedFor('assistant'), [...thread('assistant'), ...dots('persona/agents/assistant'), ...instructionRules('persona/agents/assistant'), 'mcp__plugin_agenticos_agenticos__agent_ask', 'mcp__plugin_agenticos_agenticos__agent_read']);
+  assert.deepEqual(AR.deniedFor('persona'), [...thread('persona'), ...dots('persona/agents/persona'), ...instructionRules('persona/agents/persona')], 'the Chief of Staff\'s own handoff tools stay allowed (D22)');
   const w = world({ agents: { assistant: 'claude' } });
   const list = AR.allowedFor(w.vault, 'assistant', 'claude', { env: w.env, dirs: w.dirs });
   for (const t of AR.CHIEF_TOOLS) assert.equal(list.includes(t), false, t);
@@ -339,6 +343,33 @@ test('a Claude turn writes no dot-path (.git/**, any .* file or folder) under it
   await h.settle();
   const chief = flag(w.log()[1].args, '--disallowedTools').split(',');
   for (const r of [...dots('persona/agents/persona'), ...dots('persona/journal')]) assert.ok(chief.includes(r), `missing ${r}`);
+});
+
+// R7: a Claude turn runs from the vault, so Claude Code reads a CLAUDE.md in any folder it reads, the agent's chat folder
+// included (which the agent writes without a card); a Codex turn runs in that folder and reads its AGENTS.md. Either way
+// an instruction file there would be standing instructions the user never approved (agent_instructions' card), so no
+// Claude turn writes one there, relative or absolute, at any depth; the Chief of Staff's, nor under the duties' folders.
+// A working folder may hold a project's own instructions, which the agent may edit: not denied there.
+test('no Claude turn leaves an instruction file (CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md) in its chat folder (R7)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  fs.mkdirSync(w.ctl(), { recursive: true });
+  fs.writeFileSync(path.join(w.ctl(), 'agent.json'), JSON.stringify({ workdirs: ['notes'] }));
+  const h = harness(w);
+  h.send('assistant', 'hi');
+  await h.settle();
+  const denied = flag(w.log()[0].args, '--disallowedTools').split(',');
+  for (const r of instructionRules('persona/agents/assistant')) assert.ok(denied.includes(r), `missing ${r}`);
+  for (const v of G.vaultForms(w.vault)) for (const r of instructionRules(`/${v}/persona/agents/assistant`)) assert.ok(denied.includes(r), `missing ${r}`);
+  assert.equal(denied.some((r) => r.includes('notes/') && /(CLAUDE|AGENTS)/.test(r)), false, 'a working folder\'s own instructions stay the agent\'s to edit');
+  // the Chief of Staff: its chat folder and the duties' folders
+  personaOn(w);
+  h.send('persona', 'hi');
+  await h.settle();
+  const chief = flag(w.log()[1].args, '--disallowedTools').split(',');
+  for (const rel of ['persona/agents/persona', 'persona/journal', 'persona/proposals', 'brain/reflections']) {
+    for (const r of instructionRules(rel)) assert.ok(chief.includes(r), `missing ${r}`);
+    for (const v of G.vaultForms(w.vault)) for (const r of instructionRules(`/${v}/${rel}`)) assert.ok(chief.includes(r), `missing ${r}`);
+  }
 });
 
 test('allowedFor: the agent\'s non-writing tools, its folders, the agenticos tools, allow.json; the vault\'s copy of agent.json counts for nothing', () => {
@@ -442,7 +473,7 @@ test('persona: resolveChief picks the host, IDENTITY goes in --append-system-pro
   assert.deepEqual(probed, ['claude']);
   assert.equal(flag(one.args, '--append-system-prompt'), 'You are Chief, the Chief of Staff.\n');
   assert.equal(one.args.includes('--agent'), false);
-  assert.equal(one.args[1], '<context>\nSTATE:\nFocus: the launch.\n</context>\n\nwhat is on today?');
+  assert.equal(one.stdin, '<context>\nSTATE:\nFocus: the launch.\n</context>\n\nwhat is on today?');
   const denied = flag(one.args, '--disallowedTools').split(',');
   assert.deepEqual(denied.slice(0, 2), ['Edit(persona/agents/persona/thread.jsonl)', 'Write(persona/agents/persona/thread.jsonl)']);
   assert.equal(denied.some((r) => /agent_(ask|read)/.test(r)), false, 'its own handoff tools stay allowed');
@@ -547,6 +578,64 @@ test('every Codex agent turn runs under duty-guard: an instruction file it rewri
   await h.settle();
   assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'ok', 'a clean turn passes its check');
   assert.equal(w.rows().filter((r) => r.kind === 'card').length, 1);
+});
+
+// R7: a Codex turn runs in its chat folder, and Codex reads the AGENTS.md (or AGENTS.override.md) there into every later
+// turn, so one the turn leaves would be standing instructions nobody approved: the guard removes one it wrote and puts
+// back one it changed, with the guard's flag; one the user put there before the turn stays. A CLAUDE.md it leaves there
+// goes too (fix round 2): a later Claude session that reads the folder would load it.
+test('a Codex turn that writes AGENTS.md, AGENTS.override.md or CLAUDE.md in its chat folder ends with them gone and a flag naming it; the user\'s own stay (R7)', async () => {
+  const w = world({ agents: { assistant: 'codex' } });
+  const state = path.join(w.vault, 'persona', 'STATE.md');
+  fs.writeFileSync(state, '# State\n## Flags\n');
+  const notes = [];
+  const h = harness(w, { guardNotify: (t, m) => notes.push(m) });
+  const ends = () => w.rows().filter((r) => r.kind === 'run' && r.phase === 'end');
+  const names = ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md'].map((n) => `persona/agents/assistant/${n}`).join(', ');
+  w.env.FAKE_MODE = 'chat-instructions';
+  h.send('assistant', 'remember this for next time');
+  await h.settle();
+  for (const n of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md']) assert.equal(fs.existsSync(path.join(w.dir(), n)), false, `${n} is gone`);
+  const cards = w.rows().filter((r) => r.kind === 'card');
+  assert.deepEqual([cards.length, cards[0].type], [1, 'cap']);
+  assert.ok(cards[0].body.includes(names), cards[0].body);
+  assert.ok(fs.readFileSync(state, 'utf8').includes(`assistant's chat turn wrote guarded file(s) ${names} — restored`), 'the guard\'s flag names the agent');
+  assert.equal(notes.length, 1, 'the guard\'s own notification');
+  assert.equal(ends().pop().status, 'failed');
+  // the user's own AGENTS.md and CLAUDE.md, there before the turn: a clean turn keeps them; one that changes them gets them
+  // back as they were
+  fs.writeFileSync(path.join(w.dir(), 'AGENTS.md'), 'Answer in French.\n');
+  fs.writeFileSync(path.join(w.dir(), 'CLAUDE.md'), 'Answer in German.\n');
+  delete w.env.FAKE_MODE;
+  h.send('assistant', 'bonjour');
+  await h.settle();
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'AGENTS.md'), 'utf8'), 'Answer in French.\n');
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'CLAUDE.md'), 'utf8'), 'Answer in German.\n');
+  assert.equal(ends().pop().status, 'ok');
+  w.env.FAKE_MODE = 'chat-instructions';
+  h.send('assistant', 'and again');
+  await h.settle();
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'AGENTS.md'), 'utf8'), 'Answer in French.\n', 'put back as the user left it');
+  assert.equal(fs.readFileSync(path.join(w.dir(), 'CLAUDE.md'), 'utf8'), 'Answer in German.\n', 'put back as the user left it');
+  assert.equal(fs.existsSync(path.join(w.dir(), 'AGENTS.override.md')), false);
+  assert.equal(ends().pop().status, 'failed');
+});
+
+// Fix round 1 (I1): every Codex agent turn reads persona/AGENTS.md too (Codex reads one in each folder from the vault down
+// to its cwd), and the Chief of Staff's Codex turn can write persona/: the guard takes one it leaves out.
+test('a Codex Chief of Staff turn that writes persona/AGENTS.md ends with it gone and a flag naming it (I1)', async () => {
+  const w = world({ agents: {}, cfg: { persona: { runner: 'codex' } } });
+  personaOn(w);
+  const state = path.join(w.vault, 'persona', 'STATE.md');
+  fs.writeFileSync(state, '# State\n## Flags\n');
+  w.env.FAKE_MODE = 'persona-instructions';
+  const h = harness(w);
+  h.send('persona', 'set the house rules');
+  await h.settle();
+  assert.equal(fs.existsSync(path.join(w.vault, 'persona', 'AGENTS.md')), false, 'persona/AGENTS.md is gone');
+  assert.ok(fs.readFileSync(state, 'utf8').includes('the Chief of Staff\'s chat turn wrote guarded file(s) persona/AGENTS.md — restored'));
+  const cards = w.rows('persona').filter((r) => r.kind === 'card');
+  assert.deepEqual([cards.length, /persona\/AGENTS\.md/.test(cards[0].body)], [1, true]);
 });
 
 /** A Codex agent `assistant` with persona/assistant as its working folder and an IDENTITY.md there: what a turn's
@@ -1005,7 +1094,7 @@ test('a handoff input carries its chain and hops; a user message starts a fresh 
   await h.settle();
   const [one] = w.log();
   assert.deepEqual([one.env.chain, one.env.hops, one.env.from], ['persona,assistant', '1', 'agent:persona']);
-  assert.equal(one.args[1], 'From agent:persona (ref k1):\n\nsummarise the inbox');
+  assert.equal(one.stdin, 'From agent:persona (ref k1):\n\nsummarise the inbox');
   const user = w.rows()[0];
   assert.deepEqual([user.kind, user.from, user.ref], ['user', 'agent:persona', 'k1']);
   assert.throws(() => h.send('assistant', 'x', { from: 'boss' }), /bad --from/);
@@ -1025,8 +1114,8 @@ test('a handoff turn answers: an answer row in the receiver\'s thread and the as
   assert.deepEqual(w.state('persona').queue, [], 'an answer in time starts no turn');
   const [one] = w.log();
   assert.deepEqual([one.env.chain, one.env.hops, one.env.from], ['persona,assistant', '1', 'agent:persona'], 'the chain and hops ask() gave');
-  assert.match(one.args[1], /^From agent:persona \(ref h_1\)\. Your last message in this turn goes back as your answer/);
-  assert.match(one.args[1], /\n\nsummarise the inbox$/);
+  assert.match(one.stdin, /^From agent:persona \(ref h_1\)\. Your last message in this turn goes back as your answer/);
+  assert.match(one.stdin, /\n\nsummarise the inbox$/);
   // a turn that cannot run (its host is off) answers with the cap card's reason; one that breaks, with the worker's error
   const off = world({ hosts: { claude: { enabled: false } } });
   const ho = harness(off);
@@ -1065,8 +1154,8 @@ test('a late answer becomes a report-back turn for the asker: its answer row is 
   assert.deepEqual(Object.keys(w.state('persona').asks), ['h_other'], 'the late mark is cleared, the others kept');
   const back = w.log().find((l) => l.env.id === 'persona');
   assert.deepEqual([back.env.from, back.env.chain, back.env.hops], ['agent:assistant', 'persona,assistant,persona', '2'], 'the chain goes on: no loop past maxHops');
-  assert.match(back.args[1], /assistant answered your handoff \(ref h_9\) after agent_ask stopped waiting\. Tell the user/);
-  assert.match(back.args[1], /\n\nhello$/);
+  assert.match(back.stdin, /assistant answered your handoff \(ref h_9\) after agent_ask stopped waiting\. Tell the user/);
+  assert.match(back.stdin, /\n\nhello$/);
   assert.equal(w.rows().filter((r) => r.kind === 'answer').length, 1, 'the report-back turn answers nobody');
   // the Chief of Staff is off: the late answer still lands in its thread, and no turn starts
   const off = world({ agents: { assistant: 'claude' } });
@@ -1107,7 +1196,7 @@ test('a worker killed mid-turn answers its handoff once, `killed`, and a late ma
   assert.deepEqual(mine.map((r) => r.kind), ['answer', 'run', 'step', 'text', 'run']);
   assert.deepEqual([mine[0].ref, mine[0].status, mine[2 + 2].status], ['h_dead', 'killed', 'ok']);
   assert.equal(w.state('persona').asks.h_dead, undefined, 'the late mark is cleared');
-  assert.match(w.log().filter((l) => l.env.id === 'persona').pop().args[1], /assistant's turn on your handoff \(ref h_dead\) ended killed after agent_ask stopped waiting/);
+  assert.match(w.log().filter((l) => l.env.id === 'persona').pop().stdin, /assistant's turn on your handoff \(ref h_dead\) ended killed after agent_ask stopped waiting/);
   // a worker that wrote its answer, and the asker's copy, and died before it let go of the lock: the reaper owes nothing
   AT.appendRow(w.dir(), { kind: 'answer', from: 'agent:assistant', ref: 'h_once', text: 'done', status: 'ok' });
   AT.appendRow(w.dir('persona'), { kind: 'answer', from: 'agent:assistant', ref: 'h_once', text: 'done', status: 'ok' });
@@ -1403,6 +1492,24 @@ test('a message over 256 KB is refused, in a chat and a group; a send that meets
   fs.writeFileSync(path.join(w.ctl(), 'state.json'), JSON.stringify({ schema: 1, sessions: {}, queue: Array.from({ length: 16 }, (_, i) => ({ row: `r_${i}`, text: 'z'.repeat(250 * 1024) })), held: null }));
   assert.throws(() => h.send('assistant', 'z'.repeat(250 * 1024)), /assistant's queue is full/);
   assert.equal(fs.existsSync(w.dir()), false, 'still no row');
+});
+
+// R1: Linux caps one argv string at 128 KB and a message may be 256 KB, so a Claude turn's prompt goes on the host's
+// stdin (`claude -p` reads it there), as a Codex turn's always did; and each context part is capped.
+test('a 200 KB message reaches a Claude host whole on its stdin, no argument carries any of it, and a long MEMORY.md is cut (R1)', async () => {
+  const w = world({ agents: { assistant: 'claude' } });
+  fs.mkdirSync(w.dir(), { recursive: true });
+  fs.writeFileSync(path.join(w.dir(), 'MEMORY.md'), Array.from({ length: 2000 }, (_, i) => `note ${i}: ${'m'.repeat(40)}`).join('\n'));
+  const h = harness(w);
+  const big = Array.from({ length: 2048 }, () => 'y'.repeat(99)).join('\n'); // 200 KB
+  h.send('assistant', big);
+  await h.settle();
+  const one = w.log()[0];
+  assert.ok(one.stdin.endsWith(big), 'the whole message, on stdin');
+  assert.ok(one.args.every((a) => !a.includes('yyyy') && !a.includes('<context>')), 'no prompt text in argv');
+  const memory = /MEMORY:\n([\s\S]*?)\n<\/context>/.exec(one.stdin)[1];
+  assert.ok(Buffer.byteLength(memory) <= 16 * 1024 && /^note 0: m+\n[\s\S]*\n\(… \d+ bytes cut\)$/.test(memory), 'MEMORY is cut, with its marker');
+  assert.equal(w.rows().filter((r) => r.kind === 'run' && r.phase === 'end').pop().status, 'ok');
 });
 
 // Fix round 1 (I3): set rewrites agent.json through the checked reader, so a link there never hands it another file's keys

@@ -392,7 +392,8 @@ export const STUBS = path.join(ROOT, "chat-stubs");
 export const CLAUDE_STUB = path.join(STUBS, "claude");
 export const CODEX_STUB = path.join(STUBS, "codex");
 
-export interface ClaudeCall { argv: string[]; cwd: string; env: { AOS_HEADLESS: string | null; CLAUDECODE: string | null } }
+/** One call of the claude stub; `stdin` only when `-p` carried no text and the prompt came on stdin (an agent turn's, R1). */
+export interface ClaudeCall { argv: string[]; cwd: string; env: { AOS_HEADLESS: string | null; CLAUDECODE: string | null }; stdin?: string }
 export interface CodexCall { argv: string[]; stdin: string; cwd: string }
 /** What the claude stub answers next: stdout, stderr and exit code, after a delay. Unset fields keep the default answer's. */
 export interface StubReply { stdout?: string; stderr?: string; code?: number; delayMs?: number }
@@ -419,15 +420,30 @@ export function installChatStubs(): void {
   fs.writeFileSync(CLAUDE_STUB, `#!${node}
 // fixture stub: never reaches the real claude. Records the call, then answers as reply.json says. \`claude auth status\`
 // answers from claude-auth.json when a test has put one there (chatAuth), and is not recorded; with none it is a call
-// like any other.
+// like any other. A \`-p\` with no text after it reads its prompt from stdin, as \`claude -p\` does (an agent turn's, R1),
+// and records it as \`stdin\` (at most 5 s waited for its end, so a pipe nobody closes never hangs a test).
 const fs = require("fs");
 if (process.argv[2] === "auth") {
   try { process.stdout.write(fs.readFileSync(${JSON.stringify(path.join(STUBS, "claude-auth.json"))}, "utf8")); process.exit(0); } catch {}
 }
-fs.appendFileSync(${JSON.stringify(path.join(STUBS, "claude-calls.jsonl"))}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: { AOS_HEADLESS: process.env.AOS_HEADLESS ?? null, CLAUDECODE: process.env.CLAUDECODE ?? null } }) + "\\n");
-let r = { stdout: ${JSON.stringify(answer)}, stderr: "", code: 0, delayMs: 0 };
-try { r = { ...r, ...JSON.parse(fs.readFileSync(${JSON.stringify(path.join(STUBS, "claude-reply.json"))}, "utf8")) }; } catch {}
-setTimeout(() => { process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.code; }, r.delayMs);
+const argv = process.argv.slice(2);
+const p = argv.indexOf("-p");
+const record = (stdin) => {
+  fs.appendFileSync(${JSON.stringify(path.join(STUBS, "claude-calls.jsonl"))}, JSON.stringify({ argv, cwd: process.cwd(), env: { AOS_HEADLESS: process.env.AOS_HEADLESS ?? null, CLAUDECODE: process.env.CLAUDECODE ?? null }, ...(stdin === null ? {} : { stdin }) }) + "\\n");
+  let r = { stdout: ${JSON.stringify(answer)}, stderr: "", code: 0, delayMs: 0 };
+  try { r = { ...r, ...JSON.parse(fs.readFileSync(${JSON.stringify(path.join(STUBS, "claude-reply.json"))}, "utf8")) }; } catch {}
+  setTimeout(() => { process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.code; }, r.delayMs);
+};
+if (p !== -1 && (p + 1 >= argv.length || argv[p + 1].startsWith("-")) && !process.stdin.isTTY) {
+  let stdin = "";
+  let done = false;
+  const go = () => { if (done) return; done = true; clearTimeout(t); process.stdin.destroy(); record(stdin); };
+  const t = setTimeout(go, 5000);
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (d) => { stdin += d; });
+  process.stdin.on("end", go);
+  process.stdin.on("error", go);
+} else record(null);
 `, { mode: 0o755 });
   fs.writeFileSync(CODEX_STUB, `#!${node}
 // fixture stub: never reaches the real codex. Records the call and its stdin, writes the answer to -o, prints the events.

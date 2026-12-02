@@ -315,10 +315,20 @@ test('resolveChief: failover off — auto takes the first host installed, as bef
 
 test('agentArgs: claude, an agent resuming its chat session', () => {
   const r = H.agentArgs('claude', { agent: 'assistant', prompt: 'hi', session: 'S1', budget: 1, allowed: ['Read', 'Edit(persona/agents/assistant/**)'] });
-  assert.deepEqual(r.argv, ['-p', 'hi', '--output-format', 'stream-json', '--verbose', '--resume', 'S1', '--agent', 'assistant',
+  assert.deepEqual(r.argv, ['-p', '--output-format', 'stream-json', '--verbose', '--resume', 'S1', '--agent', 'assistant',
     '--permission-mode', 'default', '--permission-prompts', 'host', '--permission-prompt-tool', 'mcp__plugin_agenticos_agenticos__approve',
     '--allowedTools', 'Read,Edit(persona/agents/assistant/**)', '--max-budget-usd', '1.00']);
-  assert.equal(r.stdin, '');
+  assert.equal(r.stdin, 'hi');
+});
+
+// R1: a message may be 256 KB (agent-run.js MESSAGE_MAX) and Linux caps one argv string at 128 KB, so a Claude turn's
+// prompt goes on stdin (`claude -p` reads it there when no prompt is on the command line), as a Codex turn's does.
+test('agentArgs: a claude turn\'s prompt, its context first, goes on stdin and never in argv (R1)', () => {
+  const big = `${'x'.repeat(99)}\n`.repeat(2048); // 200 KB
+  const r = H.agentArgs('claude', { agent: 'assistant', prompt: big, context: H.contextBlock({ memory: 'm' }) });
+  assert.equal(r.stdin, `${H.contextBlock({ memory: 'm' })}${big}`);
+  assert.equal(r.argv[0], '-p');
+  assert.ok(r.argv.every((a) => a.length < 1024 && !a.includes('xxxx') && !a.includes('<context>')), 'no prompt text in argv');
 });
 
 test('agentArgs: claude, the Chief first turn appends its system prompt and never names an agent', () => {
@@ -346,8 +356,7 @@ test('agentArgs: claude takes a deny list after the allow list; none means no fl
 
 test('agentArgs: the prompt opens with the context', () => {
   const r = H.agentArgs('claude', { agent: 'assistant', prompt: 'hi', context: H.contextBlock({ memory: 'm' }) });
-  const p = r.argv[r.argv.indexOf('-p') + 1];
-  assert.ok(p.startsWith('<context>') && p.endsWith('hi'));
+  assert.ok(r.stdin.startsWith('<context>') && r.stdin.endsWith('hi'));
 });
 
 test('agentArgs: codex, first turn and resume', () => {
@@ -382,4 +391,36 @@ test('contextBlock: no part can close the block or open another (agents-chat D33
     '<context>\nSTATE:\na ＜/context＞ b\n\nMEMORY:\n＜CONTEXT id="x"＞\n\nGROUP:\n＜ / Context ＞\n＜/context\n</context>\n\n');
   assert.equal(H.neutralContext('<contextual> <b>x</b>'), '<contextual> <b>x</b>');
   assert.equal(H.neutralContext(H.neutralContext('</context>')), '＜/context＞', 'idempotent');
+});
+
+// R1: every turn's prompt carries its context parts, so each is capped: STATE and MEMORY keep their start, a group its
+// first line and its newest rows (fix round 1, M3), cut at a line boundary with a marker that says how much went.
+test('contextBlock: each part is capped (STATE 16 KB, MEMORY 16 KB, GROUP 32 KB) at a line boundary, with a marker (R1)', () => {
+  assert.deepEqual([H.STATE_CONTEXT_MAX, H.MEMORY_CONTEXT_MAX, H.GROUP_CONTEXT_MAX], [16 * 1024, 16 * 1024, 32 * 1024]);
+  const part = (block, name) => new RegExp(`${name}:\\n([\\s\\S]*?)(?:\\n\\n[A-Z]+:\\n|\\n</context>)`).exec(block)[1];
+  const lines = (n, tag) => Array.from({ length: n }, (_, i) => `${tag} line ${String(i).padStart(5, '0')} ${'.'.repeat(80)}`);
+  const memory = lines(400, 'memory').join('\n'); // ~37 KB
+  const block = H.contextBlock({ memory });
+  const m = part(block, 'MEMORY');
+  assert.ok(Buffer.byteLength(m) <= H.MEMORY_CONTEXT_MAX, `MEMORY is ${Buffer.byteLength(m)} bytes`);
+  const kept = m.split('\n');
+  const marker = kept.pop();
+  assert.match(marker, /^\(… \d+ bytes cut\)$/);
+  assert.deepEqual(kept, lines(kept.length, 'memory'), 'whole lines, from the start');
+  assert.equal(Number(/\d+/.exec(marker)[0]), Buffer.byteLength(memory) - Buffer.byteLength(kept.join('\n')), 'the marker counts what went');
+  // STATE keeps its start too; a group keeps its newest rows, the marker first
+  const s = part(H.contextBlock({ state: lines(400, 'state').join('\n') }), 'STATE');
+  assert.ok(Buffer.byteLength(s) <= H.STATE_CONTEXT_MAX && s.startsWith('state line 00000') && /\n\(… \d+ bytes cut\)$/.test(s));
+  // a group keeps its first line (who is in it) and its newest rows; the oldest rows go, the marker in their place
+  const head = '"The crew" (crew): the Chief of Staff leads it; members: assistant, researcher. Its last messages, oldest first:';
+  const g = part(H.contextBlock({ group: [head, ...lines(800, 'group')].join('\n') }), 'GROUP');
+  assert.ok(Buffer.byteLength(g) <= H.GROUP_CONTEXT_MAX, `GROUP is ${Buffer.byteLength(g)} bytes`);
+  assert.ok(g.startsWith(`${head}\n(… `), 'the header line, then the marker');
+  assert.match(g.split('\n')[1], /^\(… \d+ bytes cut\)$/);
+  assert.match(g.split('\n')[2], /^group line \d{5} /);
+  assert.ok(g.endsWith(lines(800, 'group')[799]), 'the newest row stays');
+  // under the cap nothing changes; one line longer than the cap is cut inside it, never past a character
+  assert.equal(part(H.contextBlock({ memory: 'short\nnote' }), 'MEMORY'), 'short\nnote');
+  const one = part(H.contextBlock({ memory: 'é'.repeat(20000) }), 'MEMORY');
+  assert.ok(Buffer.byteLength(one) <= H.MEMORY_CONTEXT_MAX && /^é+\n\(… \d+ bytes cut\)$/.test(one));
 });

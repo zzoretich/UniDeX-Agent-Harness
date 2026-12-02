@@ -960,6 +960,9 @@ test.describe("Agents with the Agents chat surface on", () => {
     const call = claudeCalls().find((c) => c.argv.includes("--agent") && c.argv[c.argv.indexOf("--agent") + 1] === "assistant");
     expect(call).toBeTruthy();
     expect(call!.argv).toEqual(expect.arrayContaining(["-p", "--permission-prompt-tool", "mcp__plugin_agenticos_agenticos__approve"]));
+    // R1: the message reached the host on its stdin, and no argument carries it
+    expect(call!.stdin).toContain("Which comes first?");
+    expect(call!.argv.some((a) => a.includes("Which comes first?"))).toBe(false);
     expect(call!.env.AOS_HEADLESS).toBe("1");
     expect(rowsOf("assistant").filter((r) => r.kind === "user").pop()).toMatchObject({ from: "user", text: "Which comes first?" });
     expect(rowsOf("assistant").filter((r) => r.kind === "text").pop()).toMatchObject({ from: "assistant", text: REPLY });

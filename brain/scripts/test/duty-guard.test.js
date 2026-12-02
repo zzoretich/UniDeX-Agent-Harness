@@ -229,6 +229,86 @@ test('snapshot restores active feedback rules, team roster and agent instruction
   assert.deepEqual(r.restored.map((x) => x.path).sort(), [...original, 'brain/memory/feedback/added.md'].sort());
 });
 
+// R7: an agent's chat folder is its Codex turns' cwd, so Codex reads an AGENTS.md or AGENTS.override.md there into each of
+// them. A run that reaches the folder (a Codex Chief of Staff turn's sandbox holds persona/) never leaves one: added ones
+// go, a changed one comes back, the user's own (there before the snapshot) stays; the chat folder's other files are the
+// agent's.
+test('check takes out an AGENTS.md or AGENTS.override.md a run put in an agent\'s chat folder, and keeps the user\'s own (R7)', () => {
+  const v = vault();
+  const put = (rel, value) => { const abs = path.join(v, ...rel.split('/')); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, value); return abs; };
+  put('persona/agents/penny/AGENTS.md', 'the user\'s own\n');
+  put('persona/agents/penny/notes.md', 'notes\n');
+  put('persona/agents/kept/AGENTS.md', 'the user\'s, untouched\n');
+  const dir = guard();
+  G.snapshot({ vault: v, slug: 'tick', dir, now: NOW });
+  put('persona/agents/penny/AGENTS.md', 'changed\n');
+  put('persona/agents/penny/notes.md', 'more notes\n');
+  put('persona/agents/assistant/AGENTS.md', 'added\n');
+  put('persona/agents/assistant/AGENTS.override.md', 'added\n');
+  const r = G.check({ vault: v, slug: 'tick', dir, now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => [x.path, x.change]).sort(), [
+    ['persona/agents/assistant/AGENTS.md', 'added'], ['persona/agents/assistant/AGENTS.override.md', 'added'], ['persona/agents/penny/AGENTS.md', 'changed'],
+  ]);
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/penny/AGENTS.md'), 'utf8'), 'the user\'s own\n');
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/kept/AGENTS.md'), 'utf8'), 'the user\'s, untouched\n');
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/penny/notes.md'), 'utf8'), 'more notes\n', 'the agent\'s own files stay its own');
+  for (const n of ['AGENTS.md', 'AGENTS.override.md']) assert.equal(fs.existsSync(path.join(v, 'persona/agents/assistant', n)), false, n);
+});
+
+// Fix round 1 (I1): Codex reads AGENTS.md and AGENTS.override.md in each folder from the vault down to its cwd, so every
+// Codex agent turn (cwd persona/agents/<id>/) reads persona/'s and persona/agents/'s too, which the Chief of Staff's Codex
+// turn and a Codex duty can write: guarded there as in a chat folder.
+test('check takes out an AGENTS.md or AGENTS.override.md a run put in persona/ or persona/agents/, and keeps the user\'s own (I1)', () => {
+  const v = vault();
+  const put = (rel, value) => { const abs = path.join(v, ...rel.split('/')); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, value); return abs; };
+  put('persona/AGENTS.md', 'the user\'s own\n');
+  put('persona/agents/AGENTS.md', 'the user\'s, changed by the run\n');
+  const dir = guard();
+  G.snapshot({ vault: v, slug: 'tick', dir, now: NOW });
+  put('persona/agents/AGENTS.md', 'changed\n');
+  put('persona/AGENTS.override.md', 'added\n');
+  put('persona/agents/AGENTS.override.md', 'added\n');
+  const r = G.check({ vault: v, slug: 'tick', dir, now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => [x.path, x.change]).sort(), [
+    ['persona/AGENTS.override.md', 'added'], ['persona/agents/AGENTS.md', 'changed'], ['persona/agents/AGENTS.override.md', 'added'],
+  ]);
+  assert.equal(fs.readFileSync(path.join(v, 'persona/AGENTS.md'), 'utf8'), 'the user\'s own\n');
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/AGENTS.md'), 'utf8'), 'the user\'s, changed by the run\n');
+  for (const rel of ['persona/AGENTS.override.md', 'persona/agents/AGENTS.override.md']) assert.equal(fs.existsSync(path.join(v, rel)), false, rel);
+});
+
+// Fix round 2: every host instruction file (write-areas.js HOST_INSTRUCTION_FILES) is guarded in persona/, persona/agents/
+// and each chat folder, a CLAUDE.md or CLAUDE.local.md included (a later Claude session that reads there would load it),
+// and at the vault root the overrides sit beside CLAUDE.md and AGENTS.md: CLAUDE.local.md and AGENTS.override.md.
+test('check takes out a CLAUDE.md or CLAUDE.local.md in persona/, persona/agents/ or a chat folder, and a root CLAUDE.local.md or AGENTS.override.md; the user\'s own stay (round 2)', () => {
+  const v = vault();
+  const put = (rel, value) => { const abs = path.join(v, ...rel.split('/')); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, value); return abs; };
+  put('persona/agents/penny/CLAUDE.md', 'the user\'s own\n');
+  put('AGENTS.override.md', 'the user\'s, changed by the run\n');
+  put('CLAUDE.local.md', 'the user\'s, untouched\n');
+  const dir = guard();
+  G.snapshot({ vault: v, slug: 'tick', dir, now: NOW });
+  put('persona/CLAUDE.md', 'added\n');
+  put('persona/agents/CLAUDE.local.md', 'added\n');
+  put('persona/agents/assistant/CLAUDE.md', 'added\n');
+  put('persona/agents/penny/CLAUDE.md', 'changed\n');
+  put('AGENTS.override.md', 'changed\n');
+  const r = G.check({ vault: v, slug: 'tick', dir, now: NOW, notify: () => {} });
+  assert.deepEqual(r.restored.map((x) => [x.path, x.change]).sort(), [
+    ['AGENTS.override.md', 'changed'], ['persona/CLAUDE.md', 'added'], ['persona/agents/CLAUDE.local.md', 'added'],
+    ['persona/agents/assistant/CLAUDE.md', 'added'], ['persona/agents/penny/CLAUDE.md', 'changed'],
+  ]);
+  for (const rel of ['persona/CLAUDE.md', 'persona/agents/CLAUDE.local.md', 'persona/agents/assistant/CLAUDE.md']) assert.equal(fs.existsSync(path.join(v, rel)), false, rel);
+  assert.equal(fs.readFileSync(path.join(v, 'persona/agents/penny/CLAUDE.md'), 'utf8'), 'the user\'s own\n');
+  assert.equal(fs.readFileSync(path.join(v, 'AGENTS.override.md'), 'utf8'), 'the user\'s, changed by the run\n');
+  assert.equal(fs.readFileSync(path.join(v, 'CLAUDE.local.md'), 'utf8'), 'the user\'s, untouched\n');
+  // the root overrides are guarded as the root CLAUDE.md and AGENTS.md are: no duty's write scope, and a Claude duty's deny list
+  for (const f of ['CLAUDE.local.md', 'AGENTS.override.md']) {
+    assert.match(G.refusal(f) || '', /guarded/, f);
+    assert.ok(G.claudeTools({ vault: v }).denied.split(',').includes(`Edit(/${path.resolve(v)}/${f})`), f);
+  }
+});
+
 test('snapshot restores host-owned skill and agent instructions after a duty', () => {
   const v = vault();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-host-'));

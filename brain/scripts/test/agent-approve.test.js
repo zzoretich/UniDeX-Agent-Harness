@@ -330,6 +330,24 @@ test('Always never keeps a rule on brain/_index, brain/memory, or a CLAUDE.md, A
   assert.ok(allowed.includes('Write(notes/today.md)'));
 });
 
+// Fix round 1 (M8): one list names the instruction files a host reads on its own (write-areas.js HOST_INSTRUCTION_FILES):
+// a Claude turn's deny list takes it, duty-guard Codex's part of it, and Always refuses every name in it at any depth, a
+// CLAUDE.local.md or AGENTS.override.md included, as a local routine's writes do.
+test('Always refuses a CLAUDE.local.md or AGENTS.override.md at any depth too: one list of host instruction files (M8)', () => {
+  const WA = require('../lib/write-areas.js');
+  assert.deepEqual([...WA.HOST_INSTRUCTION_FILES], ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md']);
+  assert.deepEqual([...WA.CODEX_INSTRUCTION_FILES], ['AGENTS.md', 'AGENTS.override.md']);
+  const w = world();
+  const refused = (rule) => AA.ruleRefusal(rule, { vault: w.vault, id: 'assistant', env: w.env });
+  for (const rule of ['Write(notes/CLAUDE.local.md)', 'Edit(notes/deep/AGENTS.override.md)', 'Write(persona/agents/AGENTS.override.md)',
+    'Write(persona/AGENTS.override.md)', 'Edit(persona/agents/assistant/sub/CLAUDE.local.md)', 'Write(notes/claude.LOCAL.md)']) {
+    assert.match(refused(rule) || '', /feeds every session \(a file named (CLAUDE\.local|AGENTS\.override)\.md\)/, rule);
+  }
+  for (const f of ['notes/CLAUDE.local.md', 'notes/AGENTS.override.md']) assert.match(WA.localDenied(f) || '', /host instructions feed every session/, f);
+  const denied = AR.deniedFor('assistant');
+  for (const n of WA.HOST_INSTRUCTION_FILES) assert.ok(denied.includes(`Write(persona/agents/assistant/**/${n})`), n);
+});
+
 test('approve never approves a call to itself', async () => {
   const w = world();
   for (const name of AA.SELF_TOOLS) {
