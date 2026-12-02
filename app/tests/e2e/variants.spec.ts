@@ -82,7 +82,8 @@ test.describe("an empty vault: no persona, to-dos, notifications or teams", () =
     await expect(list.locator(".aos-ag-hero .aos-ag-about")).toHaveText("Chief of Staff is off");
     await expect(list.locator(".aos-ag-heroacts button")).toHaveText(["Set up…"]);
     await expect(content(win).locator(".aos-ag-main")).toHaveAttribute("data-key", "persona");
-    await expect(content(win).locator(".aos-ag-main .aos-ag-composewhy")).toHaveText("The Chief of Staff is off: turn it on to chat with it here; your other agents still chat");
+    // Final review F12: never set up, there is nothing to turn on, so the composer points at Set up….
+    await expect(content(win).locator(".aos-ag-main .aos-ag-composewhy")).toHaveText("The Chief of Staff is not set up yet: Set up… on its card starts it; your other agents still chat");
     // AGENTS: every agent of yours, none seated because no team exists (the fixture's are all yours), and no team fold.
     const yours = (JSON.parse(fs.readFileSync(FX.v("brain/_index/agents.json"), "utf8")) as { agents: { id: string; origin: { scope: string } }[] }).agents
       .filter((a) => a.origin.scope === "user" || a.origin.scope === "mirror").map((a) => a.id);
