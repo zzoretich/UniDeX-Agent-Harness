@@ -50,10 +50,11 @@
  *     (R4); after a signal no stop sent (a shutdown, a hang-up), what is queued waits for the next send. Each turn: the
  *     daily cap (agents.perDayUsd over agent:* rows, only when it is a number: none by default, D10; a routine input's,
  *     routines.perDayUsd over routine:* rows), the host (a disabled or missing one, or a saved session of the other
- *     host, is a `cap` card and no spawn; a routine input's model when it is one of that host's, and its budget, else
- *     agents.perTurnUsd when it is a number: a Claude turn's --max-budget-usd, none by default), then the host with
- *     headlessEnv plus AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's
- *     card lifetime) and AOS_AGENT_HOST (the turn's host: approve answers only claude, agent-tools.js), and for Claude
+ *     host, is a `cap` card and no spawn; a routine input's model when it is one of that host's), a Claude turn's
+ *     --max-budget-usd (a routine input's budget, else routines.perRunUsd, as a prompt routine's own run; any other
+ *     turn's agents.perTurnUsd when it is a number, none by default), then the host with headlessEnv plus
+ *     AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and
+ *     AOS_AGENT_HOST (the turn's host: approve answers only claude, agent-tools.js), and for Claude
  *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h) and
  *     CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 (every Bash call starts at the vault root, where no agent writes, so an
  *     exact Always rule never runs a file the agent wrote by its bare name, agent-approve.js). A row that cannot be
@@ -1156,6 +1157,9 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   }
 
   const claude = who.host === 'claude';
+  // A Claude turn's --max-budget-usd (D10, §4.5): a routine input's own budget, else routines.perRunUsd, as for a prompt
+  // routine's own run; any other turn agents.perTurnUsd, and none while that is not a number (the default).
+  const budget = routine ? money(input.budget, money(((cfg && cfg.routines) || {}).perRunUsd, 2)) : money(agents.perTurnUsd, null);
   const session = savedHost && typeof saved.id === 'string' && saved.id ? saved.id : null;
   const newSession = !session && claude ? crypto.randomUUID() : undefined;
   let built;
@@ -1170,7 +1174,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     else if (!claude && !session) system = require('./team-run.js').agentBody(id, dirs, 'codex'); // codex exec has no agent flag
     built = H.agentArgs(who.host, {
       agent: who.agent, persona: who.persona, system, prompt: promptFor(input, group, id), context, session, newSession, model: who.model, effort: who.effort,
-      budget: claude ? money(input.budget, money(agents.perTurnUsd, null)) : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
+      budget: claude ? budget : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
       disallowed: claude ? [...deniedFor(id, writableFor(vault, id, { env }), { vault }), ...(group ? GR.groupDenied(group.id) : [])] : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
     });
   } catch (e) {

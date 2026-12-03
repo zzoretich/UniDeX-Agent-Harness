@@ -333,10 +333,11 @@ test('no cap by default: with agents.perDayUsd absent or null, a turn runs howev
   assert.match(capped.rows().pop().body, /\$500\.00 of \$10 today \(agents\.perDayUsd\)/);
 });
 
-test('a Claude turn has no --max-budget-usd unless agents.perTurnUsd or a routine input sets one (D10, §4.5)', async () => {
+test('a Claude turn\'s --max-budget-usd: none for a chat turn unless agents.perTurnUsd is set; a routine input\'s budget, else routines.perRunUsd (D10, §4.5)', async () => {
   const argvOf = async (cfg, input = {}) => {
     const w = world({ cfg });
     if (cfg.agents && !('perTurnUsd' in cfg.agents)) delete w.cfg.agents.perTurnUsd;
+    if (cfg.routines && !('perRunUsd' in cfg.routines)) delete w.cfg.routines.perRunUsd;
     const h = harness(w, { routineSpendToday: () => 0 });
     h.send('assistant', 'go', input);
     await h.settle();
@@ -350,11 +351,17 @@ test('a Claude turn has no --max-budget-usd unless agents.perTurnUsd or a routin
   assert.equal(budget(await argvOf({ agents: { perTurnUsd: null } })), null, 'null: no flag');
   assert.equal(budget(await argvOf({ agents: { perTurnUsd: 'x' } })), null, 'not a number: no flag');
   assert.equal(budget(await argvOf({ agents: { perTurnUsd: 2.5 } })), '2.50', 'a number caps the turn');
-  // a routine sent into the chat keeps its own budgetUsd, with or without a turn cap
+  assert.equal(budget(await argvOf({ routines: { perRunUsd: 3.5 } })), null, 'a chat turn never takes the routine run cap');
+  // a routine sent into the chat keeps its own budgetUsd, whatever the caps say
   const routine = { from: 'routine:brief', ref: 'rt_test', budget: 0.5 };
-  assert.equal(budget(await argvOf({}, routine)), '0.50', 'the routine\'s budget, no turn cap');
-  assert.equal(budget(await argvOf({ agents: { perTurnUsd: 2.5 } }, routine)), '0.50', 'the routine\'s budget wins');
-  assert.equal(budget(await argvOf({}, { from: 'routine:brief', ref: 'rt_none' })), null, 'a routine with no budgetUsd: none either');
+  assert.equal(budget(await argvOf({}, routine)), '0.50', 'the routine\'s budget');
+  assert.equal(budget(await argvOf({ agents: { perTurnUsd: 2.5 }, routines: { perRunUsd: 3.5 } }, routine)), '0.50', 'the routine\'s budget wins');
+  // with none, the routine run cap, as a prompt routine's own run: never agents.perTurnUsd
+  const bare = { from: 'routine:brief', ref: 'rt_none' };
+  assert.equal(budget(await argvOf({}, bare)), '2.00', 'routines.perRunUsd\'s default');
+  assert.equal(budget(await argvOf({ routines: { perRunUsd: 3.5 } }, bare)), '3.50', 'routines.perRunUsd');
+  assert.equal(budget(await argvOf({ agents: { perTurnUsd: 0.25 }, routines: { perRunUsd: 3.5 } }, bare)), '3.50', 'not the agent turn cap');
+  assert.equal(budget(await argvOf({ routines: {} }, bare)), '2.00', 'absent: $2, as run-routine\'s own default');
 });
 
 test('only the Chief of Staff\'s turn may call agent_ask and agent_read: any other Claude agent\'s is denied outright, never a card (C3)', () => {

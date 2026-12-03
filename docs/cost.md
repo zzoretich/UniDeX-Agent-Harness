@@ -25,8 +25,8 @@ counts (`brain/scripts/sdk/lib/codex-pricing.js`). Each family has its daily cap
   They have **no spend cap by default**. Set `agents.perDayUsd` to cap all of them together per day (`0` means no
   spend), and `agents.perTurnUsd` to cap one Claude Code turn through `--max-budget-usd` (Codex has no per-run budget
   flag: its turn is priced after it ends); **No cap** in ⚙ Settings ▸ Spend limits takes either off again. A routine
-  that runs as an agent is `routine:<slug>` under `routines.perDayUsd` instead, with its own `budgetUsd`, never the
-  agents' cap.
+  that runs as an agent keeps the routine caps, never the agents': it is `routine:<slug>` under `routines.perDayUsd`,
+  and its Claude Code turn is capped by its own `budgetUsd`, else `routines.perRunUsd`.
 
 - **Local calls are free and are not ledgered.** Under provider `local` (a new install's default since 2.0), background
   work runs on the model on this Mac. Each call is counted, per day and per feature, in
