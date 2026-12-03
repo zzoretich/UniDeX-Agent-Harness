@@ -637,7 +637,7 @@ async function doctor() {
 // reasoner role (gated by reasoner.perDayUsd), rows starting with `routine:` belong to prompt routines
 // (gated by routines.perDayUsd), `graph:` to the vault graph's semantic pass (graph.semantic.perDayUsd) and
 // `cross-review:` to cross-review and handoff calls (crossReview.perDayUsd), `agent:` to the Agents chat's background turns
-// (agents.perDayUsd, spec 2026-11-29-agents-chat D10), `team:` to agent-team seats (no daily cap:
+// (agents.perDayUsd when set: no cap by default, spec 2026-11-29-agents-chat D10), `team:` to agent-team seats (no daily cap:
 // each board item's phase budget caps them, spec 2026-09-28-agent-teams D8); every other row is a background hook
 // call (gated by claude.perDayUsd — spendToday in spend-ledger.js excludes the same families). One line per cap.
 const DUTY_FEATURE = /^duty:/;
@@ -706,7 +706,11 @@ function status() {
   const semOf = (c) => (c && c.graph && c.graph.semantic) || null;
   const graphCap = num(semOf(cfg), 'perDayUsd') ?? num(semOf(vaultCfg), 'perDayUsd') ?? 1;
   const crossReviewCap = num(cfg.crossReview, 'perDayUsd') ?? num(vaultCfg.crossReview, 'perDayUsd') ?? 10;
-  const agentsCap = num(cfg.agents, 'perDayUsd') ?? num(vaultCfg.agents, 'perDayUsd') ?? 10;
+  // agents.perDayUsd (agents-chat D10): no cap by default. The first file that has the key wins, as loadConfig() reads it
+  // (a null in agenticos.json lifts a cap the vault sets), and anything but a number of at least 0 is no cap.
+  const has = (obj, key) => !!obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
+  const agentsSet = has(cfg.agents, 'perDayUsd') ? cfg.agents.perDayUsd : has(vaultCfg.agents, 'perDayUsd') ? vaultCfg.agents.perDayUsd : null;
+  const agentsCap = typeof agentsSet === 'number' && Number.isFinite(agentsSet) && agentsSet >= 0 ? agentsSet : null;
   const str = (obj, key) => (obj && typeof obj[key] === 'string' && obj[key].trim() ? obj[key].trim() : undefined);
   // The reasoner role (sdk/lib/models.js): BRAIN_REASONER, then reasoner.model by config precedence, then the default.
   const reasonerModel = (process.env.BRAIN_REASONER || '').trim() || str(cfg.reasoner, 'model') || str(vaultCfg.reasoner, 'model') || 'claude-opus-5';
@@ -740,7 +744,7 @@ function status() {
   out.log(`spend      today (routines) $${sumUsd(spend, isRoutineFeature).toFixed(4)} / cap $${routineCap}`);
   out.log(`spend      today (graph) $${sumUsd(spend, isGraphFeature).toFixed(4)} / cap $${graphCap}`);
   out.log(`spend      today (cross-review) $${sumUsd(spend, isCrossReviewFeature).toFixed(4)} / cap $${crossReviewCap}`);
-  out.log(`spend      today (agents) $${sumUsd(spend, isAgentFeature).toFixed(4)} / cap $${agentsCap}`);
+  out.log(`spend      today (agents) $${sumUsd(spend, isAgentFeature).toFixed(4)} / ${agentsCap === null ? 'no cap' : `cap $${agentsCap}`}`);
   out.log(`spend      today (teams) $${sumUsd(spend, isTeamFeature).toFixed(4)} (no daily cap: each board item has a phase budget)`);
   // Ledger shape (lib/pipeline-report.js): { version: 1, pipelines: { <name>: { lastRun: {…} | null, history: [] } } }.
   const ledger = readJson(path.join(idx, 'pipelines.json'), {}) || {};
