@@ -4,6 +4,8 @@ All notable changes to UniDeX (AgenticOS Workbench before 1.1). Versions follow 
 
 ## [Unreleased]
 
+## [2.11.0] — 2026-12-02
+
 ### Added
 - **`aos agent`: background chats with your agents.** Each agent gets one ongoing chat with its own thread, and a turn runs in the background on Claude Code or Codex, whichever host the agent is on. `aos agent send <id> -- <text>` starts a turn (or queues it behind the running one), `list` shows who is running, held or queued, `stop` drops the queue and ends the running turn, `new <id> --name <text>` makes an agent, `set <id> --workdirs <a,b>` picks the folders it may write, `attach <id>` opens its session in a Code terminal and copies that terminal's turns back into the chat, and `note` adds a row that starts no turn. The Chief of Staff sits on top. `new` lists the agent in `agents.json` at once, and its seat in the Chief of Staff's team takes the `--name` you gave. <!-- no-tour: runtime only; the Agents tab's tour covers it -->
 - **Approval cards.** When a Claude Code agent wants to write or run a command outside its own folders, it posts a card and waits: `aos agent decide <id> <card> allow|deny`, or `always --rule <rule>` to keep that rule for the agent. Reads (Read, Glob, Grep, WebSearch, WebFetch) and Claude Code's own read-only commands do not ask. A Codex agent is sandboxed to its folders instead: when it asks to go outside, Codex's own automatic review decides, with no card. `allow --expect <sha256>` names the body the card showed and is refused for any other; a card for new instructions only writes the text it showed. An agent's turn cannot answer a card (see Security for the one exception on Codex). <!-- no-tour: runtime only; the Agents tab's tour covers it -->
@@ -907,7 +909,8 @@ The first public release: an `aos` CLI, the AgenticOS runtime, a Claude Code plu
 - Update notifications: a GitHub release check surfaced as a session-start notice.
 - Docs: README, install guide, and a release acceptance runbook.
 
-[Unreleased]: https://github.com/zzoretich/UniDeX-Agent-Harness/compare/v2.10.0...HEAD
+[Unreleased]: https://github.com/zzoretich/UniDeX-Agent-Harness/compare/v2.11.0...HEAD
+[2.11.0]: https://github.com/zzoretich/UniDeX-Agent-Harness/releases/tag/v2.11.0
 [2.10.0]: https://github.com/zzoretich/UniDeX-Agent-Harness/releases/tag/v2.10.0
 [2.9.1]: https://github.com/zzoretich/UniDeX-Agent-Harness/releases/tag/v2.9.1
 [2.9.0]: https://github.com/zzoretich/UniDeX-Agent-Harness/releases/tag/v2.9.0
