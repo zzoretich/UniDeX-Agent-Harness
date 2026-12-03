@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   parseConfigList, groupBySection, changedCount, masterRows, MASTER_SWITCHES, valueArg, confirmFor,
-  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, FollowUps, argsFor,
+  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, resetTitle, nullIsNoCap, FollowUps, argsFor,
   controlFor, choiceLabel, pickerOptions, stepIn, stepValue, manySelected, manyOptions, toggleMany, readonlyText,
 } from "./settingsModel";
 import type { ConfigRow, ConfigList } from "./settingsModel";
@@ -101,6 +101,28 @@ test("the agent caps' picker, spend line and steps: No cap first, today's spend 
   assert.equal(controlFor(AGENT_DAY), "stepper");
 });
 
+test("a hand-written null on a cap that is not nullable never reads no cap (the runtime applies its default)", () => {
+  const hook = row({ key: "claude.perDayUsd", section: "spend", label: "Background daily cap (Claude)", type: "number", min: 0, risk: "spend", unit: "usd", choices: [0, 0.5, 1], default: 0.5, value: null, spentToday: 0.3 });
+  assert.equal(nullIsNoCap(hook), false);
+  assert.equal(nullIsNoCap(AGENT_DAY), true);
+  assert.equal(spendLine(hook), null, "no line rather than a wrong one");
+  assert.equal(pickerOptions(hook).some((o) => o.value === null), false, "null is not offered");
+  assert.equal(stepValue(hook, 1), 0, "the steps treat it as unset, as before");
+  assert.equal(resultSummary({ key: "claude.perDayUsd", old: 0.5, value: null, file: "/f", source: "vault", dryRun: false, effects: [], followUps: [] }, hook), "claude.perDayUsd: 0.5 → null");
+});
+
+test("No cap, not null, in the save Notice and the reset tooltip of a no-cap row; other rows unchanged", () => {
+  const set = (key: string, old: unknown, value: unknown) => ({ key, old, value, file: "/f", source: "vault", dryRun: false, effects: [], followUps: [] });
+  assert.equal(resultSummary(set("agents.perDayUsd", 10, null), AGENT_DAY), "agents.perDayUsd: 10 → No cap");
+  assert.equal(resultSummary(set("agents.perTurnUsd", null, 2), AGENT_TURN), "agents.perTurnUsd: No cap → 2");
+  assert.equal(resultSummary(set("agents.perDayUsd", 10, null)), "agents.perDayUsd: 10 → null", "no row: as before");
+  const model = row({ key: "codex.model", type: "model", nullable: true, default: null, value: "gpt-5", source: "vault" });
+  assert.equal(resultSummary(set("codex.model", "gpt-5", null), model), "codex.model: gpt-5 → null", "a model's null is unchanged");
+  assert.equal(resetTitle({ ...AGENT_DAY, value: 10, source: "vault" }), "Back to the default (No cap): aos config unset agents.perDayUsd");
+  assert.equal(resetTitle(model), "Back to the default (null): aos config unset codex.model");
+  assert.equal(resetTitle(row({ key: "claude.perDayUsd", type: "number", risk: "spend", unit: "usd", default: 0.5, value: 1 })), "Back to the default (0.5): aos config unset claude.perDayUsd");
+});
+
 test("confirmFor (D6): the provider asks only when moving from free to paid", () => {
   const p = row({ key: "provider", type: "enum", value: "none", risk: "spend" });
   assert.equal(confirmFor(p, "auto")!.cta, "Turn on");
@@ -188,7 +210,8 @@ test("choiceLabel: money, no spend, units, null", () => {
   assert.equal(choiceLabel({ unit: "usd", min: 0 }, 0), "$0 — no spend");
   assert.equal(choiceLabel({ unit: "usd", min: null }, 0.5), "$0.50");
   assert.equal(choiceLabel({ unit: "usd", min: null }, null), "none", "a money figure shown only (cost.monthlyBudget)");
-  assert.equal(choiceLabel({ unit: "usd", min: 0, risk: "spend" }, null), "No cap", "a spend cap's null (agents-chat D10)");
+  assert.equal(choiceLabel({ unit: "usd", min: 0, risk: "spend", nullable: true }, null), "No cap", "a nullable spend cap's null (agents-chat D10)");
+  assert.equal(choiceLabel({ unit: "usd", min: 0, risk: "spend", nullable: false }, null), "none", "never on a cap that is not nullable");
   assert.equal(choiceLabel({ unit: null, min: null }, null), "host default");
   assert.equal(choiceLabel({ unit: "min", min: null }, 45), "45 min");
   assert.equal(choiceLabel({ unit: "days", min: null }, 1), "1 day");

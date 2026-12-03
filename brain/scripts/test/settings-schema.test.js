@@ -165,5 +165,5 @@ test('agents-chat D10: the five agents.* keys, their defaults and ranges; agents
   assert.ok(S.validate(S.entry('agents.perTurnUsd'), 0), 'a turn cap is at least $0.05');
   assert.equal(S.validate(S.entry('agents.perDayUsd'), 0), null, 'a daily cap of 0 still means no spend');
   for (const k of ['agents.cardTtlMin', 'agents.askTimeoutSec', 'agents.maxHops']) assert.match(S.validate(S.entry(k), null), /cannot be null/, k);
-  assert.equal(S.dayCap(S.defaultOf(S.entry('agents.perDayUsd')), null), null, 'a reader that falls back to null reads no cap');
+  assert.match(S.entry('agents.perTurnUsd').help, /routine run as an agent uses its own budgetUsd, else routines\.perRunUsd/, 'a routine keeps the routine run cap');
 });

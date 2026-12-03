@@ -94,12 +94,15 @@ const UNIT_LABEL: Record<string, (n: number) => string> = {
   files: (n) => plural(n, "file", "files"), notes: (n) => plural(n, "note", "notes"), tokens: (n) => plural(n, "token", "tokens"), lines: (n) => plural(n, "line", "lines"),
 };
 
-/** A spend cap whose null is no cap at all (agents.perTurnUsd, agents.perDayUsd: agents-chat D10), not a money figure
- *  that is only shown (cost.monthlyBudget's null is "none"). */
-export function nullIsNoCap(row: Partial<Pick<ConfigRow, "unit" | "risk">>): boolean { return row.unit === "usd" && row.risk === "spend"; }
+/** A nullable spend cap whose null is no cap at all (agents.perTurnUsd, agents.perDayUsd: agents-chat D10), not a money
+ *  figure that is only shown (cost.monthlyBudget's null is "none"), nor a hand-written null on a cap that is not
+ *  nullable (claude.perDayUsd: null, where the runtime applies its default). */
+export function nullIsNoCap(row: Partial<Pick<ConfigRow, "unit" | "risk" | "nullable">>): boolean {
+  return row.nullable === true && row.unit === "usd" && row.risk === "spend";
+}
 
 /** A preset as the picker shows it: "$0.50", "$0 — no spend", "45 min", "No cap", "host default", or the value itself. */
-export function choiceLabel(row: Pick<ConfigRow, "unit" | "min"> & Partial<Pick<ConfigRow, "risk">>, v: unknown): string {
+export function choiceLabel(row: Pick<ConfigRow, "unit" | "min"> & Partial<Pick<ConfigRow, "risk" | "nullable">>, v: unknown): string {
   if (v === null) return nullIsNoCap(row) ? "No cap" : row.unit === "usd" ? "none" : "host default";
   if (typeof v === "number" && row.unit === "usd") return v === 0 && row.min === 0 ? "$0 — no spend" : `$${v.toFixed(2)}`;
   if (typeof v === "number" && row.unit && UNIT_LABEL[row.unit]) return UNIT_LABEL[row.unit](v);
@@ -239,7 +242,7 @@ export function sourceTitle(s: Source, files: ConfigList["files"]): string {
  *  when the runtime sent no total. */
 export function spendLine(row: ConfigRow): string | null {
   if (row.spentToday === null) return null;
-  if (row.value === null) return `today $${row.spentToday.toFixed(2)} · no cap`;
+  if (row.value === null) return nullIsNoCap(row) ? `today $${row.spentToday.toFixed(2)} · no cap` : null;
   if (typeof row.value !== "number") return null;
   if (row.value === 0) return `today $${row.spentToday.toFixed(2)} · no spend allowed`;
   return `today $${row.spentToday.toFixed(2)} of $${row.value.toFixed(2)}`;
@@ -253,11 +256,19 @@ export function hostNote(row: ConfigRow, hosts: SessionHost[]): string | null {
   return `${HOST_NAME[row.host]} is off on this machine; Add ${HOST_NAME[row.host]} under Hosts (\`aos hosts add ${row.host}\`) turns it on`;
 }
 
-/** The Notice after a write: the change, then what it did. */
-export function resultSummary(r: SetResult): string {
-  const head = `${r.key}: ${valueArg(r.old)} → ${valueArg(r.value)}`;
+/** A value in a sentence: as `aos config set` takes it, except "No cap" for a null that is no cap (agents-chat D10). */
+function valueText(row: Partial<Pick<ConfigRow, "unit" | "risk" | "nullable">> | null | undefined, v: unknown): string {
+  return v === null && row && nullIsNoCap(row) ? "No cap" : valueArg(v);
+}
+
+/** The Notice after a write: the change, then what it did. `row` (the setting written) lets a no-cap null read "No cap". */
+export function resultSummary(r: SetResult, row?: Partial<Pick<ConfigRow, "unit" | "risk" | "nullable">> | null): string {
+  const head = `${r.key}: ${valueText(row, r.old)} → ${valueText(row, r.value)}`;
   return r.effects.length ? `${head}\n${r.effects.join("\n")}` : head;
 }
+
+/** The ⟲ button's tooltip: the default it goes back to, and the command. */
+export function resetTitle(row: ConfigRow): string { return `Back to the default (${valueText(row, row.default)}): aos config unset ${row.key}`; }
 
 // ── follow-ups (D9) ─────────────────────────────────────────────────────────────────────────────────────────────────
 

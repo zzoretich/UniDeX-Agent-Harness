@@ -123,13 +123,16 @@ function spendToday(text, now) {
   return out;
 }
 
-/** The daily cap of each family from the settings schema; the hook cap follows the resolved provider (cli status). */
+/** The daily cap of each family from the settings schema; the hook cap follows the resolved provider (cli status). A
+ *  nullable cap (agents.perDayUsd: no cap by default, agents-chat D10) is a cap only as a number of at least 0, as the
+ *  turn reads it (agent-run money()); anything else, a numeric string included, is null: no cap, never shown. */
 function capsOf(cfg, providerName) {
   const caps = {};
   for (const e of S.SETTINGS) {
     if (!e.spend) continue;
     if (e.spend === 'hooks' && e.host && e.host !== (providerName === 'codex' ? 'codex' : 'claude')) continue;
-    caps[e.spend] = S.dayCap(S.getPath(cfg || {}, e.key), S.defaultOf(e));
+    const v = S.getPath(cfg || {}, e.key);
+    caps[e.spend] = e.nullable ? (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null) : S.dayCap(v, S.defaultOf(e));
   }
   return caps;
 }

@@ -8,7 +8,7 @@ import type { SessionHost } from "../data/aosConfig";
 import { failureText, listFailure } from "../data/aosRun";
 import {
   FollowUps, parseConfigList, groupBySection, changedCount, masterRows, valueArg, sameValue, confirmFor,
-  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, argsFor,
+  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, resetTitle, argsFor,
   controlFor, pickerOptions, stepValue, choiceLabel, nullIsNoCap, manyOptions, manySelected, toggleMany, readonlyText,
 } from "../data/settingsModel";
 import type { ConfigList, ConfigRow, FollowUp, SetResult } from "../data/settingsModel";
@@ -119,7 +119,7 @@ export class SettingsTab {
     const r = await this.plugin.aosJson<SetResult>(args);
     this.busy.delete(key);
     if (r.code === 0 && r.json) {
-      new Notice(resultSummary(r.json), 6000);
+      new Notice(resultSummary(r.json, this.list?.settings.find((x) => x.key === key)), 6000);
       this.followUps.add(r.json.followUps);
       this.view.setBadge("settings", this.followUps.size);
       if (key === "telemetry.enabled") this.plugin.rebindLiveSources();
@@ -388,7 +388,7 @@ export class SettingsTab {
     }
     if (row.source !== "default" && row.source !== "unset") {
       s.addExtraButton((b) => b.setIcon("rotate-ccw").setDisabled(busy)
-        .setTooltip(`Back to the default (${valueArg(row.default)}): aos config unset ${row.key}`)
+        .setTooltip(resetTitle(row))
         .onClick(() => void this.reset(row)));
     }
   }

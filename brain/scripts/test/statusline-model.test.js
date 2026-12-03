@@ -125,6 +125,18 @@ test('spend: families follow the ledger prefixes, the hook cap follows the provi
   assert.deepEqual(M.spendToday('{"ts":"bad","usd":1}\n{"ts":"' + iso(9) + '","usd":"1"}\n', NOW), {});
 });
 
+test('spend: the agents family has no cap by default, and shows only once agents.perDayUsd is a number (agents-chat D10)', () => {
+  assert.equal(M.capsOf({}, 'claude').agents, null, 'the default: no cap');
+  for (const v of [null, '10', 'x', -1, true]) assert.equal(M.capsOf({ agents: { perDayUsd: v } }, 'claude').agents, null, `${JSON.stringify(v)} is no cap, as a turn reads it`);
+  assert.equal(M.capsOf({ agents: { perDayUsd: 10 } }, 'claude').agents, 10);
+  assert.equal(M.capsOf({ agents: { perDayUsd: 0 } }, 'claude').agents, 0, '0 is a cap: no spend');
+  assert.equal(M.capsOf({ reasoner: { perDayUsd: '3' } }, 'claude').reasoner, 3, 'other families keep dayCap: a numeric string counts');
+  assert.equal(M.capsOf({ reasoner: { perDayUsd: null } }, 'claude').reasoner, 5, 'and a null there is still their default');
+  assert.equal(M.spendOf({ agents: 500 }, M.capsOf({}, 'claude')), null, 'no near-cap warning with no cap, however much was spent');
+  assert.equal(M.spendOf({ agents: 500 }, M.capsOf({ agents: { perDayUsd: '10' } }, 'claude')), null, 'a numeric string is no cap');
+  assert.deepEqual(M.spendOf({ agents: 8 }, M.capsOf({ agents: { perDayUsd: 10 } }, 'claude')), { family: 'agents', usd: 8, cap: 10, ratio: 0.8 }, 'a set cap warns');
+});
+
 test('read/write/isStale: round trip, another schema reads as null, stale after 15 s or from the future', () => {
   const v = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-rw-'));
   assert.equal(M.read(v), null);
