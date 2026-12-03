@@ -71,7 +71,7 @@ test('send appends the user row and one worker runs the turn; turn 2 resumes the
   assert.equal(flag(one.args, '--session-id'), st.sessions.direct.id);
   assert.equal(one.args.includes('--resume'), false);
   assert.equal(one.stdin, 'hi there');
-  assert.deepEqual([flag(one.args, '--agent'), flag(one.args, '--permission-mode'), flag(one.args, '--max-budget-usd')], ['assistant', 'default', '1.00']);
+  assert.deepEqual([flag(one.args, '--agent'), flag(one.args, '--permission-mode'), one.args.includes('--max-budget-usd')], ['assistant', 'default', false], 'no turn cap by default (D10)');
   assert.ok(flag(one.args, '--allowedTools').split(',').includes('Edit(persona/agents/assistant/**)'));
   // the thread, every dot-path under its chat folder (relative, and absolute through each form of the vault's path, as
   // duty-guard's rules are: a relative rule did not match through a symlinked vault; F3), every host instruction file
@@ -306,6 +306,55 @@ test('the daily cap: once agents.perDayUsd is spent, the next turn is a cap card
   hz.send('assistant', 'hi');
   await hz.settle();
   assert.deepEqual([z.log().length, z.rows().pop().type], [0, 'cap']);
+});
+
+test('no cap by default: with agents.perDayUsd absent or null, a turn runs however much agents spent today (D10)', async () => {
+  const absent = world();
+  assert.equal(absent.cfg.agents.perDayUsd, null, 'the shipped default is no cap');
+  delete absent.cfg.agents.perDayUsd; // a config with no key at all
+  delete absent.cfg.agents.perTurnUsd;
+  const nulled = world({ cfg: { agents: { perDayUsd: null } } });
+  const junk = world({ cfg: { agents: { perDayUsd: '10' } } }); // not a number: no cap
+  for (const w of [absent, nulled, junk]) {
+    const h = harness(w, { spentToday: () => 500 });
+    h.send('assistant', 'one');
+    await h.settle();
+    h.send('assistant', 'two');
+    await h.settle();
+    assert.equal(w.log().length, 2, 'both turns ran');
+    assert.equal(w.rows().some((r) => r.kind === 'card' && r.type === 'cap'), false, 'no cap card');
+  }
+  // a number still caps the day: $500 spent of $10
+  const capped = world({ cfg: { agents: { perDayUsd: 10 } } });
+  const hc = harness(capped, { spentToday: () => 500 });
+  hc.send('assistant', 'one');
+  await hc.settle();
+  assert.equal(capped.log().length, 0);
+  assert.match(capped.rows().pop().body, /\$500\.00 of \$10 today \(agents\.perDayUsd\)/);
+});
+
+test('a Claude turn has no --max-budget-usd unless agents.perTurnUsd or a routine input sets one (D10, §4.5)', async () => {
+  const argvOf = async (cfg, input = {}) => {
+    const w = world({ cfg });
+    if (cfg.agents && !('perTurnUsd' in cfg.agents)) delete w.cfg.agents.perTurnUsd;
+    const h = harness(w, { routineSpendToday: () => 0 });
+    h.send('assistant', 'go', input);
+    await h.settle();
+    const [call] = w.log();
+    assert.ok(call, 'the turn ran');
+    return call.args;
+  };
+  const budget = (args) => (args.includes('--max-budget-usd') ? flag(args, '--max-budget-usd') : null);
+  assert.equal(budget(await argvOf({})), null, 'the default: no flag');
+  assert.equal(budget(await argvOf({ agents: {} })), null, 'absent: no flag');
+  assert.equal(budget(await argvOf({ agents: { perTurnUsd: null } })), null, 'null: no flag');
+  assert.equal(budget(await argvOf({ agents: { perTurnUsd: 'x' } })), null, 'not a number: no flag');
+  assert.equal(budget(await argvOf({ agents: { perTurnUsd: 2.5 } })), '2.50', 'a number caps the turn');
+  // a routine sent into the chat keeps its own budgetUsd, with or without a turn cap
+  const routine = { from: 'routine:brief', ref: 'rt_test', budget: 0.5 };
+  assert.equal(budget(await argvOf({}, routine)), '0.50', 'the routine\'s budget, no turn cap');
+  assert.equal(budget(await argvOf({ agents: { perTurnUsd: 2.5 } }, routine)), '0.50', 'the routine\'s budget wins');
+  assert.equal(budget(await argvOf({}, { from: 'routine:brief', ref: 'rt_none' })), null, 'a routine with no budgetUsd: none either');
 });
 
 test('only the Chief of Staff\'s turn may call agent_ask and agent_read: any other Claude agent\'s is denied outright, never a card (C3)', () => {

@@ -14,8 +14,8 @@
  *   resolveAgent(vault, id, { cfg, env, dirs, deps })  →  Promise<{ host, bin, model, effort, home, agent, persona, reason }>
  *     host: the seat's provider in a team (a TEAM.md member whose agent is <id>), else the agent's own host (the one host
  *     whose agent file is not an `aos agents sync` mirror), else resolveRunner's pick; `persona` (the Chief of Staff) is
- *     resolveChief's, with the duty cap left to agents.perDayUsd. model: the seat's preset (when it is that host's), else
- *     the agent file's, else claude.model / codex.model. host null → `reason` says why, for the cap card.
+ *     resolveChief's, with the duty cap left to agents.perDayUsd (when set). model: the seat's preset (when it is that
+ *     host's), else the agent file's, else claude.model / codex.model. host null → `reason` says why, for the cap card.
  *   allowedFor(vault, id, host, { env, dirs })  →  the Claude turn's --allowedTools (D24): the agent file's tools minus
  *     every writing tool (no tools: line → Read, Glob, Grep, WebSearch, WebFetch, Skill), Edit/Write on its chat folder and
  *     its agent.json workdirs (relative rules: a Claude turn runs from the vault), the agenticos tools, and the rules
@@ -48,11 +48,12 @@
  *     lock stopping, what is queued when it ends (a message sent while it ended its turn, after stop dropped the queue)
  *     gets one successor worker, started as a send starts one: the spawn marker, unless a send started one already
  *     (R4); after a signal no stop sent (a shutdown, a hang-up), what is queued waits for the next send. Each turn: the
- *     daily cap (agents.perDayUsd over agent:* rows; a routine input's, routines.perDayUsd over routine:* rows), the
- *     host (a disabled or missing one, or a saved session of the other host, is a `cap` card and no spawn; a routine
- *     input's model when it is one of that host's, and its budget), then the host with headlessEnv plus
- *     AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's card lifetime) and
- *     AOS_AGENT_HOST (the turn's host: approve answers only claude, agent-tools.js), and for Claude
+ *     daily cap (agents.perDayUsd over agent:* rows, only when it is a number: none by default, D10; a routine input's,
+ *     routines.perDayUsd over routine:* rows), the host (a disabled or missing one, or a saved session of the other
+ *     host, is a `cap` card and no spawn; a routine input's model when it is one of that host's, and its budget, else
+ *     agents.perTurnUsd when it is a number: a Claude turn's --max-budget-usd, none by default), then the host with
+ *     headlessEnv plus AOS_AGENT_ID, AOS_AGENT_RUN, AOS_AGENT_CHAIN, AOS_AGENT_HOPS, AOS_AGENT_FROM (the approve tool's
+ *     card lifetime) and AOS_AGENT_HOST (the turn's host: approve answers only claude, agent-tools.js), and for Claude
  *     MCP_TOOL_TIMEOUT (MCP_WAIT_MS, so the approve call can wait out a user-started card's 24 h) and
  *     CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 (every Bash call starts at the vault root, where no agent writes, so an
  *     exact Always rule never runs a file the agent wrote by its bare name, agent-approve.js). A row that cannot be
@@ -343,7 +344,7 @@ async function resolveAgent(vault, id, { cfg, env = process.env, dirs, deps = {}
   if (id === AT.PERSONA_ID) {
     const off = personaOff(vault);
     if (off) return none(off, true);
-    // Chat turns are agent:persona rows under agents.perDayUsd (checked before this), not duties under persona.perDayUsd.
+    // Chat turns are agent:persona rows under agents.perDayUsd when set (checked before this), never persona.perDayUsd.
     const r = await H.resolveChief(c, { env, vault, spentToday: () => 0, loggedIn: deps.loggedIn, lookup: deps.lookup, candidates: deps.candidates });
     if (!r.host) return none(`the Chief of Staff has no host to run on (${(r.skipped || []).map((s) => `${s.host || 'any host'}: ${s.why}`).join('; ') || r.reason})`, true);
     return { host: r.host, bin: r.bin, model: r.model || null, effort: r.effort || null, home: r.home || null, agent: null, persona: true, reason: r.reason };
@@ -1128,7 +1129,8 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
   const key = where.group ? `group:${where.group}` : DIRECT;
 
   // A routine's turn is the routine's spend (§4.2): routine:<slug> rows under routines.perDayUsd, which run-routine checked
-  // before it sent it, checked again for one that waited in the queue. Any other turn: agent:<id> rows, agents.perDayUsd.
+  // before it sent it, checked again for one that waited in the queue. Any other turn: agent:<id> rows, under
+  // agents.perDayUsd only when it is a number (D10: no cap by default; 0 means no spend).
   const routine = String(input.from || '').startsWith('routine:');
   const feature = routine ? input.from : `agent:${id}`;
   if (routine) {
@@ -1138,9 +1140,9 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
       return capped('Today\'s routine budget is spent', `Prompt routines have spent $${spent.toFixed(2)} of $${perDay} today (routines.perDayUsd), so ${label} did not run ${input.from}. Raise the cap or let it run tomorrow.`);
     }
   } else {
-    const perDay = money(agents.perDayUsd, 10);
-    const spent = spentToday(deps);
-    if (spent >= perDay) {
+    const perDay = money(agents.perDayUsd, null);
+    const spent = perDay === null ? 0 : spentToday(deps);
+    if (perDay !== null && spent >= perDay) {
       return capped('Today\'s agent budget is spent', `Agent turns have spent $${spent.toFixed(2)} of $${perDay} today (agents.perDayUsd), so ${label} did not take this message. Raise the cap or send it again tomorrow.`);
     }
   }
@@ -1168,7 +1170,7 @@ async function takeTurn(vault, id, P, run, input, { env, deps }, held) {
     else if (!claude && !session) system = require('./team-run.js').agentBody(id, dirs, 'codex'); // codex exec has no agent flag
     built = H.agentArgs(who.host, {
       agent: who.agent, persona: who.persona, system, prompt: promptFor(input, group, id), context, session, newSession, model: who.model, effort: who.effort,
-      budget: claude ? money(input.budget, money(agents.perTurnUsd, 1)) : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
+      budget: claude ? money(input.budget, money(agents.perTurnUsd, null)) : undefined, allowed: claude ? allowedFor(vault, id, 'claude', { env, dirs }) : [],
       disallowed: claude ? [...deniedFor(id, writableFor(vault, id, { env }), { vault }), ...(group ? GR.groupDenied(group.id) : [])] : [], cwd: claude ? vault : P.thread, addDirs: claude ? [] : codexDirsFor(vault, id, env),
     });
   } catch (e) {

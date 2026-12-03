@@ -40,7 +40,7 @@ test("defaults mirror config.default.json", () => {
   assert.equal(VAULT_CONFIG_DEFAULTS.persona.perDayUsd, 6); // contract §1: persona caps ship in config.default.json
   assert.equal(VAULT_CONFIG_DEFAULTS.routines.perDayUsd, 6);
   assert.deepEqual(VAULT_CONFIG_DEFAULTS.routines.externalLabels, []);
-  assert.deepEqual(VAULT_CONFIG_DEFAULTS.agents, { sync: true, exclude: [], perTurnUsd: 1, perDayUsd: 10, cardTtlMin: 30, askTimeoutSec: 600, maxHops: 8 }); // agents-chat D10
+  assert.deepEqual(VAULT_CONFIG_DEFAULTS.agents, { sync: true, exclude: [], perTurnUsd: null, perDayUsd: null, cardTtlMin: 30, askTimeoutSec: 600, maxHops: 8 }); // agents-chat D10: no cap by default
   const upstream = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../brain/scripts/config.default.json"), "utf8"));
   assert.deepEqual(VAULT_CONFIG_DEFAULTS, upstream);
 });

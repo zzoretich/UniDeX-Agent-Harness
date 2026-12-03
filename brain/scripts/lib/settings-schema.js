@@ -111,8 +111,9 @@ const SETTINGS = [
   perDay('graph.semantic.perDayUsd', 'spend', 'Semantic graph daily cap', 'Most the semantic graph pass may spend per day, in USD.', { spend: 'graph' }),
   perCall('crossReview.perCallUsd', 'spend', 'Cross-review call cap', 'Most one cross-review call may spend, in USD.'),
   perDay('crossReview.perDayUsd', 'spend', 'Cross-review daily cap', 'Most cross-review calls may spend per day, in USD.', { spend: 'crossReview' }),
-  perCall('agents.perTurnUsd', 'spend', 'Agent turn cap', 'Most one Claude Code agent turn may spend, in USD. A Codex turn has no budget flag: it is priced after it ends.', { min: 0.05, max: 20, gt: undefined }),
-  perDay('agents.perDayUsd', 'spend', 'Agents daily cap', 'Most background agent turns may spend per day, in USD.', { max: 200, spend: 'agents' }),
+  // The Agents chat's caps (spec 2026-11-29-agents-chat D10): none by default, for every user; a number sets one.
+  perCall('agents.perTurnUsd', 'spend', 'Agent turn cap', 'Most one Claude Code agent turn may spend, in USD. No cap by default (null); a number caps each turn. A Codex turn has no budget flag: it is priced after it ends.', { min: 0.05, max: 20, gt: undefined, nullable: true }),
+  perDay('agents.perDayUsd', 'spend', 'Agents daily cap', 'Most background agent turns may spend per day, in USD. No cap by default (null); a number caps them all together.', { max: 200, spend: 'agents', nullable: true }),
   { key: 'cost.enabled', section: 'spend', label: 'Session costing', type: 'bool', applies: 'next-session',
     help: 'Cost every session at its end (needs python3; turning it on installs the analyzer).' },
   { key: 'cost.monthlyBudget', section: 'spend', label: 'Monthly budget', type: 'number', gt: 0, nullable: true, applies: 'next-session',
