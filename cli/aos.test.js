@@ -282,6 +282,31 @@ test('status and provider need a config; provider validates its argument', () =>
   assert.equal(aos(sb, ['provider']).stdout.trim(), 'ollama');
 });
 
+// agents-chat D10: agent chat turns have no daily cap by default; a number in either file sets one, agenticos.json first.
+test('status: today (agents) reads no cap unless agents.perDayUsd is a number', () => {
+  const sb = sandbox();
+  const machine = { vault: sb.vault, node: process.execPath, provider: 'none' };
+  const write = (file, obj) => fs.writeFileSync(file, JSON.stringify(obj, null, 2));
+  const agentsLine = () => /^spend {6}today \(agents\) .*$/m.exec(aos(sb, ['status']).stdout)?.[0];
+  write(path.join(sb.cfg, 'agenticos.json'), machine);
+  fs.mkdirSync(path.join(sb.vault, 'brain', '_index'), { recursive: true });
+  const day = new Date();
+  const ts = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 12).toISOString();
+  fs.writeFileSync(path.join(sb.vault, 'brain', '_index', 'provider-spend.jsonl'), `${JSON.stringify({ ts, feature: 'agent:assistant', provider: 'claude', model: 'haiku', usd: 42 })}\n`);
+  const vaultCfg = path.join(sb.vault, 'brain', 'config.json');
+  assert.equal(agentsLine(), 'spend      today (agents) $42.0000 / no cap', 'neither file sets it');
+  write(vaultCfg, { agents: { perDayUsd: null } });
+  assert.equal(agentsLine(), 'spend      today (agents) $42.0000 / no cap', 'null');
+  write(vaultCfg, { agents: { perDayUsd: 'ten' } });
+  assert.equal(agentsLine(), 'spend      today (agents) $42.0000 / no cap', 'not a number');
+  write(vaultCfg, { agents: { perDayUsd: 50 } });
+  assert.equal(agentsLine(), 'spend      today (agents) $42.0000 / cap $50');
+  write(path.join(sb.cfg, 'agenticos.json'), { ...machine, agents: { perDayUsd: 0 } });
+  assert.equal(agentsLine(), 'spend      today (agents) $42.0000 / cap $0', 'agenticos.json wins; 0 is a cap of no spend');
+  write(path.join(sb.cfg, 'agenticos.json'), { ...machine, agents: { perDayUsd: null } });
+  assert.equal(agentsLine(), 'spend      today (agents) $42.0000 / no cap', 'a null in agenticos.json wins over the vault\'s number, as loadConfig() reads it');
+});
+
 test('parseArgs handles value flags, --no-flags, booleans and positionals', () => {
   const { parseArgs } = require('./aos.js');
   const a = parseArgs(['init', '--vault', '/tmp/v', '--no-obsidian', '--yes', '--persona-json', 'p.json', 'extra']);

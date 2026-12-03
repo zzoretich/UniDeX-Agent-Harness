@@ -676,6 +676,7 @@ test('its spend is routine:<slug> and counts against routines.perDayUsd, not age
   assert.equal(await runRoutine('brief', { deps: d }), 0, d.err);
   await h.settle();
   assert.deepEqual(ledger.slice(1).map((r) => [r.feature, r.provider, r.usd]), [['routine:brief', 'claude', 0.05]], 'ledgered as the routine, never agent:assistant');
+  assert.equal(flag(w.log()[0].args, '--max-budget-usd'), '2.00', 'no budgetUsd: the routine run cap (routines.perRunUsd), not the agents\' none');
   assert.equal(await runRoutine('brief', { deps: d }), 0, d.err);
   await h.settle();
   assert.equal(ledger.length, 3);

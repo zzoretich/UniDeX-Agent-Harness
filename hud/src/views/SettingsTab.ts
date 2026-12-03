@@ -8,8 +8,8 @@ import type { SessionHost } from "../data/aosConfig";
 import { failureText, listFailure } from "../data/aosRun";
 import {
   FollowUps, parseConfigList, groupBySection, changedCount, masterRows, valueArg, sameValue, confirmFor,
-  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, argsFor,
-  controlFor, pickerOptions, stepValue, choiceLabel, manyOptions, manySelected, toggleMany, readonlyText,
+  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, resetTitle, argsFor,
+  controlFor, pickerOptions, stepValue, choiceLabel, nullIsNoCap, manyOptions, manySelected, toggleMany, readonlyText,
 } from "../data/settingsModel";
 import type { ConfigList, ConfigRow, FollowUp, SetResult } from "../data/settingsModel";
 import { ConfirmModal } from "../ui/ConfirmModal";
@@ -119,7 +119,7 @@ export class SettingsTab {
     const r = await this.plugin.aosJson<SetResult>(args);
     this.busy.delete(key);
     if (r.code === 0 && r.json) {
-      new Notice(resultSummary(r.json), 6000);
+      new Notice(resultSummary(r.json, this.list?.settings.find((x) => x.key === key)), 6000);
       this.followUps.add(r.json.followUps);
       this.view.setBadge("settings", this.followUps.size);
       if (key === "telemetry.enabled") this.plugin.rebindLiveSources();
@@ -388,16 +388,18 @@ export class SettingsTab {
     }
     if (row.source !== "default" && row.source !== "unset") {
       s.addExtraButton((b) => b.setIcon("rotate-ccw").setDisabled(busy)
-        .setTooltip(`Back to the default (${valueArg(row.default)}): aos config unset ${row.key}`)
+        .setTooltip(resetTitle(row))
         .onClick(() => void this.reset(row)));
     }
   }
 
-  /** D9: − / + step to the adjacent preset; disabled at the ends. The change goes through the same confirm rules. */
+  /** D9: − / + step to the adjacent preset; disabled at the ends (no cap is above the highest). The change goes through
+   *  the same confirm rules. */
   private addStep(s: Setting, row: ConfigRow, dir: -1 | 1, busy: boolean): void {
     const next = stepValue(row, dir);
+    const end = dir === -1 ? "lowest preset" : row.value === null && nullIsNoCap(row) ? "no cap" : "highest preset";
     s.addExtraButton((b) => b.setIcon(dir === -1 ? "minus" : "plus").setDisabled(busy || next === null)
-      .setTooltip(next === null ? (dir === -1 ? "lowest preset" : "highest preset") : `${dir === -1 ? "Lower" : "Raise"} to ${choiceLabel(row, next)}`)
+      .setTooltip(next === null ? end : `${dir === -1 ? "Lower" : "Raise"} to ${choiceLabel(row, next)}`)
       .onClick(() => { if (next !== null) void this.change(row, next); }));
   }
 

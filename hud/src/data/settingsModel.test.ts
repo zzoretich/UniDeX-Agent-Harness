@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   parseConfigList, groupBySection, changedCount, masterRows, MASTER_SWITCHES, valueArg, confirmFor,
-  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, FollowUps, argsFor,
+  appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, resetTitle, nullIsNoCap, FollowUps, argsFor,
   controlFor, choiceLabel, pickerOptions, stepIn, stepValue, manySelected, manyOptions, toggleMany, readonlyText,
 } from "./settingsModel";
 import type { ConfigRow, ConfigList } from "./settingsModel";
@@ -62,6 +62,65 @@ test("confirmFor (D6): raising spend asks; lowering does not", () => {
   assert.equal(confirmFor(cap, 0.5), null, "no change, no question");
   const files = row({ key: "scan.fileMapBudgetUnderClaude", type: "number", min: 0, value: 0, risk: "spend" });
   assert.match(confirmFor(files, 10)!.message, /: 0 → 10\.$/, "not money");
+});
+
+/** The Agents chat's caps (agents-chat D10): nullable money rows whose null, the default, is no cap. */
+const AGENT_DAY = row({
+  key: "agents.perDayUsd", section: "spend", label: "Agents daily cap", type: "number", min: 0, max: 200, nullable: true, risk: "spend",
+  unit: "usd", choices: [0, 1, 10, 50], default: null, value: null, spentToday: 0.42,
+});
+const AGENT_TURN = row({ key: "agents.perTurnUsd", section: "spend", label: "Agent turn cap", type: "number", min: 0.05, max: 20, nullable: true, risk: "spend", unit: "usd", choices: [0.05, 1, 10], default: null, value: null });
+
+test("confirmFor (D6): taking a cap back to no cap is a raise and asks; setting a cap does not", () => {
+  assert.deepEqual(confirmFor({ ...AGENT_DAY, value: 10 }, null), { title: "Remove Agents daily cap?", message: "agents.perDayUsd: $10.00 → no cap.", cta: "Remove cap" });
+  assert.deepEqual(confirmFor({ ...AGENT_TURN, value: 0.05 }, null), { title: "Remove Agent turn cap?", message: "agents.perTurnUsd: $0.05 → no cap.", cta: "Remove cap" });
+  assert.equal(confirmFor({ ...AGENT_DAY, value: 0 }, null)!.cta, "Remove cap", "from no spend at all");
+  assert.equal(confirmFor(AGENT_DAY, 10), null, "no cap → a cap lowers spend");
+  assert.equal(confirmFor(AGENT_DAY, 0), null);
+  assert.equal(confirmFor(AGENT_DAY, null), null, "no change, no question");
+  assert.equal(confirmFor({ ...AGENT_DAY, value: 10 }, 50)!.cta, "Raise", "a number still raises as before");
+  // the ⟲ reset goes to the default, which is no cap
+  assert.equal(confirmFor({ ...AGENT_DAY, value: 10, source: "vault" }, AGENT_DAY.default)!.cta, "Remove cap");
+});
+
+test("the agent caps' picker, spend line and steps: No cap first, today's spend against no cap, − from no cap", () => {
+  assert.deepEqual(pickerOptions(AGENT_DAY).map((o) => [o.label, o.value]), [["No cap", null], ["$0 — no spend", 0], ["$1.00", 1], ["$10.00", 10], ["$50.00", 50]]);
+  assert.deepEqual(pickerOptions({ ...AGENT_DAY, value: 10 }).map((o) => o.label), ["No cap", "$0 — no spend", "$1.00", "$10.00", "$50.00"], "No cap stays offered: the way back");
+  assert.equal(pickerOptions(AGENT_DAY)[0].key, "null", "what `aos config set` takes");
+  assert.deepEqual(pickerOptions(AGENT_TURN).map((o) => o.label), ["No cap", "$0.05", "$1.00", "$10.00"]);
+  assert.equal(spendLine(AGENT_DAY), "today $0.42 · no cap");
+  assert.equal(spendLine({ ...AGENT_DAY, value: 10 }), "today $0.42 of $10.00");
+  assert.equal(spendLine({ ...AGENT_DAY, spentToday: null }), null, "no ledger read");
+  assert.equal(spendLine(AGENT_TURN), null, "a turn cap has no daily total");
+  // no cap is above every preset: − lowers it to the highest, + has nowhere to go
+  assert.equal(stepValue(AGENT_DAY, -1), 50);
+  assert.equal(stepValue(AGENT_DAY, 1), null);
+  assert.equal(stepValue(AGENT_TURN, -1), 10);
+  assert.equal(stepValue({ ...AGENT_DAY, value: 10 }, 1), 50);
+  assert.equal(stepValue({ ...AGENT_DAY, value: 0 }, -1), null);
+  assert.equal(controlFor(AGENT_DAY), "stepper");
+});
+
+test("a hand-written null on a cap that is not nullable never reads no cap (the runtime applies its default)", () => {
+  const hook = row({ key: "claude.perDayUsd", section: "spend", label: "Background daily cap (Claude)", type: "number", min: 0, risk: "spend", unit: "usd", choices: [0, 0.5, 1], default: 0.5, value: null, spentToday: 0.3 });
+  assert.equal(nullIsNoCap(hook), false);
+  assert.equal(nullIsNoCap(AGENT_DAY), true);
+  assert.equal(spendLine(hook), null, "no line rather than a wrong one");
+  assert.equal(pickerOptions(hook).some((o) => o.value === null), false, "null is not offered");
+  assert.equal(stepValue(hook, 1), 0, "the steps treat it as unset, as before");
+  assert.equal(resultSummary({ key: "claude.perDayUsd", old: 0.5, value: null, file: "/f", source: "vault", dryRun: false, effects: [], followUps: [] }, hook), "claude.perDayUsd: 0.5 → null");
+});
+
+test("No cap, not null, in the save Notice and the reset tooltip of a no-cap row; other rows unchanged", () => {
+  const set = (key: string, old: unknown, value: unknown) => ({ key, old, value, file: "/f", source: "vault", dryRun: false, effects: [], followUps: [] });
+  assert.equal(resultSummary(set("agents.perDayUsd", 10, null), AGENT_DAY), "agents.perDayUsd: 10 → No cap");
+  assert.equal(resultSummary(set("agents.perTurnUsd", null, 2), AGENT_TURN), "agents.perTurnUsd: No cap → 2");
+  assert.equal(resultSummary(set("agents.perDayUsd", 10, null)), "agents.perDayUsd: 10 → null", "no row: as before");
+  const model = row({ key: "codex.model", type: "model", nullable: true, default: null, value: "gpt-5", source: "vault" });
+  assert.equal(resultSummary(set("codex.model", "gpt-5", null), model), "codex.model: gpt-5 → null", "a model's null is unchanged");
+  assert.equal(resetTitle({ ...AGENT_DAY, value: 10, source: "vault" }), "Back to the default (No cap): aos config unset agents.perDayUsd");
+  assert.equal(resetTitle(model), "Back to the default (null): aos config unset codex.model");
+  assert.equal(resetTitle(row({ key: "claude.perDayUsd", type: "number", risk: "spend", unit: "usd", default: 0.5, value: 1 })), "Back to the default (0.5): aos config unset claude.perDayUsd");
 });
 
 test("confirmFor (D6): the provider asks only when moving from free to paid", () => {
@@ -150,7 +209,9 @@ test("controlFor: every row is a toggle, a picker, a stepper, chips, a button or
 test("choiceLabel: money, no spend, units, null", () => {
   assert.equal(choiceLabel({ unit: "usd", min: 0 }, 0), "$0 — no spend");
   assert.equal(choiceLabel({ unit: "usd", min: null }, 0.5), "$0.50");
-  assert.equal(choiceLabel({ unit: "usd", min: null }, null), "none");
+  assert.equal(choiceLabel({ unit: "usd", min: null }, null), "none", "a money figure shown only (cost.monthlyBudget)");
+  assert.equal(choiceLabel({ unit: "usd", min: 0, risk: "spend", nullable: true }, null), "No cap", "a nullable spend cap's null (agents-chat D10)");
+  assert.equal(choiceLabel({ unit: "usd", min: 0, risk: "spend", nullable: false }, null), "none", "never on a cap that is not nullable");
   assert.equal(choiceLabel({ unit: null, min: null }, null), "host default");
   assert.equal(choiceLabel({ unit: "min", min: null }, 45), "45 min");
   assert.equal(choiceLabel({ unit: "days", min: null }, 1), "1 day");

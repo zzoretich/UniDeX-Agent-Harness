@@ -24,7 +24,8 @@
  *                                      the next fire retries). The tool calls and the final message go to the log.
  *            A routine that names its agent (agents-chat D13, §4.5) runs as that agent's turn: `aos agent send <agent>
  *            --from routine:<slug>` in process (agent-run startTurn) with the routine's model (when it is one of the
- *            agent's host) and budget, on the agent's host with its allowlist and cards (one no one answers expires after
+ *            agent's host) and budget (its budgetUsd; without one, a Claude turn takes routines.perRunUsd when it runs,
+ *            never agents.perTurnUsd), on the agent's host with its allowlist and cards (one no one answers expires after
  *            agents.cardTtlMin as a deny, and the routine fails); under routines.perDayUsd here and again when its turn
  *            starts, ledgered routine:<slug> by the turn, never agent:<id>. It waits for the `routine` row the turn owes
  *            the agent's thread (agent-ask awaitRow: a dead worker is reaped, its row `killed`), at most timeoutSec, else

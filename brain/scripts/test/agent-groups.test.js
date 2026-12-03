@@ -137,7 +137,7 @@ test('a member\'s reply posts to the group thread and wakes nobody', async () =>
   assert.ok(denied.includes('mcp__plugin_agenticos_agenticos__agent_ask'), 'a member never hands off');
   assert.match(turn.stdin, /The crew/);
   assert.match(turn.stdin, /@assistant draft the reply$/);
-  assert.equal(flag(turn.args, '--max-budget-usd'), '1.00');
+  assert.equal(turn.args.includes('--max-budget-usd'), false, 'no turn cap by default, as a direct turn (agents-chat D10)');
   const runs = fs.readFileSync(path.join(w.ctl(), 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(runs.map((x) => [x.agent, x.status, x.group]), [['assistant', 'ok', 'crew']]);
 

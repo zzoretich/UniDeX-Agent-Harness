@@ -139,7 +139,7 @@ test('model pickers: Claude rows list Claude models, Codex rows the pricing tabl
 });
 
 test('agents-chat D10: the five agents.* keys, their defaults and ranges; agents.perDayUsd caps the agents family', () => {
-  const want = { 'agents.perTurnUsd': [1, 0.05, 20], 'agents.perDayUsd': [10, 0, 200], 'agents.cardTtlMin': [30, 1, 1440], 'agents.askTimeoutSec': [600, 30, 3600], 'agents.maxHops': [8, 1, 20] };
+  const want = { 'agents.perTurnUsd': [null, 0.05, 20], 'agents.perDayUsd': [null, 0, 200], 'agents.cardTtlMin': [30, 1, 1440], 'agents.askTimeoutSec': [600, 30, 3600], 'agents.maxHops': [8, 1, 20] };
   for (const [k, [def, min, max]] of Object.entries(want)) {
     const e = S.entry(k);
     assert.ok(e, k);
@@ -151,4 +151,19 @@ test('agents-chat D10: the five agents.* keys, their defaults and ranges; agents
   }
   assert.equal(S.entry('agents.perDayUsd').spend, 'agents');
   assert.ok(S.SPEND_FAMILIES.includes('agents'));
+  // No cap by default (null), for every user; a number caps them. The other agents.* keys are not budgets.
+  for (const k of ['agents.perTurnUsd', 'agents.perDayUsd']) {
+    const e = S.entry(k);
+    assert.equal(e.nullable, true, `${k} nullable`);
+    assert.equal(S.parseValue(e, 'null'), null, `${k} takes null`);
+    assert.equal(S.validate(e, null), null, `${k} accepts null`);
+    assert.equal(S.parseValue(e, '2.5'), 2.5, `${k} takes a number`);
+    assert.match(e.help, /No cap by default/, `${k} help`);
+    assert.equal(e.risk, 'spend', `${k} asks before a raise`);
+    assert.equal(e.unit, 'usd', `${k} presets are money`);
+  }
+  assert.ok(S.validate(S.entry('agents.perTurnUsd'), 0), 'a turn cap is at least $0.05');
+  assert.equal(S.validate(S.entry('agents.perDayUsd'), 0), null, 'a daily cap of 0 still means no spend');
+  for (const k of ['agents.cardTtlMin', 'agents.askTimeoutSec', 'agents.maxHops']) assert.match(S.validate(S.entry(k), null), /cannot be null/, k);
+  assert.match(S.entry('agents.perTurnUsd').help, /routine run as an agent uses its own budgetUsd, else routines\.perRunUsd/, 'a routine keeps the routine run cap');
 });

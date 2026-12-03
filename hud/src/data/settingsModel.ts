@@ -94,9 +94,16 @@ const UNIT_LABEL: Record<string, (n: number) => string> = {
   files: (n) => plural(n, "file", "files"), notes: (n) => plural(n, "note", "notes"), tokens: (n) => plural(n, "token", "tokens"), lines: (n) => plural(n, "line", "lines"),
 };
 
-/** A preset as the picker shows it: "$0.50", "$0 — no spend", "45 min", "host default", or the value itself. */
-export function choiceLabel(row: Pick<ConfigRow, "unit" | "min">, v: unknown): string {
-  if (v === null) return row.unit === "usd" ? "none" : "host default";
+/** A nullable spend cap whose null is no cap at all (agents.perTurnUsd, agents.perDayUsd: agents-chat D10), not a money
+ *  figure that is only shown (cost.monthlyBudget's null is "none"), nor a hand-written null on a cap that is not
+ *  nullable (claude.perDayUsd: null, where the runtime applies its default). */
+export function nullIsNoCap(row: Partial<Pick<ConfigRow, "unit" | "risk" | "nullable">>): boolean {
+  return row.nullable === true && row.unit === "usd" && row.risk === "spend";
+}
+
+/** A preset as the picker shows it: "$0.50", "$0 — no spend", "45 min", "No cap", "host default", or the value itself. */
+export function choiceLabel(row: Pick<ConfigRow, "unit" | "min"> & Partial<Pick<ConfigRow, "risk" | "nullable">>, v: unknown): string {
+  if (v === null) return nullIsNoCap(row) ? "No cap" : row.unit === "usd" ? "none" : "host default";
   if (typeof v === "number" && row.unit === "usd") return v === 0 && row.min === 0 ? "$0 — no spend" : `$${v.toFixed(2)}`;
   if (typeof v === "number" && row.unit && UNIT_LABEL[row.unit]) return UNIT_LABEL[row.unit](v);
   return valueArg(v);
@@ -105,9 +112,9 @@ export function choiceLabel(row: Pick<ConfigRow, "unit" | "min">, v: unknown): s
 export interface PickOption { key: string; value: unknown; label: string; custom: boolean }
 
 /**
- * The picker's options: null ("host default" / "none") first when the row is nullable, then the presets (or an enum's
- * values), and the current value marked "(custom)" when it is none of them — so opening the tab never hides or
- * rewrites a value set by hand (D3). Numbers are kept in order with the custom value slotted in.
+ * The picker's options: null ("host default" / "none" / "No cap") first when the row is nullable, then the presets (or
+ * an enum's values), and the current value marked "(custom)" when it is none of them — so opening the tab never hides
+ * or rewrites a value set by hand (D3). Numbers are kept in order with the custom value slotted in.
  */
 export function pickerOptions(row: ConfigRow): PickOption[] {
   const base = (row.type === "enum" ? row.values : row.choices) ?? [];
@@ -130,7 +137,10 @@ export function stepIn(presets: number[], current: unknown, dir: -1 | 1): number
   return next === undefined ? null : next;
 }
 export function stepValue(row: ConfigRow, dir: -1 | 1): number | null {
-  return stepIn((row.choices ?? []).filter((v): v is number => typeof v === "number"), row.value, dir);
+  const presets = (row.choices ?? []).filter((v): v is number => typeof v === "number");
+  // No cap sits above every preset: − lowers it to the highest one, + has nowhere to go (agents-chat D10).
+  if (row.value === null && nullIsNoCap(row)) return dir === -1 && presets.length ? Math.max(...presets) : null;
+  return stepIn(presets, row.value, dir);
 }
 
 /** The items a chips row currently has on: a list as is, a comma string split (routines.tools). */
@@ -186,6 +196,10 @@ export function confirmFor(row: ConfigRow, next: unknown): Confirm | null {
     if (row.type === "number" && typeof next === "number" && typeof row.value === "number" && next > row.value) {
       return { title: `Raise ${row.label}?`, message: `${row.key}: ${money(row.key, row.value)} → ${money(row.key, next)}.`, cta: "Raise" };
     }
+    // A cap taken back to null (no cap: agents-chat D10) is the largest raise there is.
+    if (row.type === "number" && row.nullable && next === null && typeof row.value === "number") {
+      return { title: `Remove ${row.label}?`, message: `${row.key}: ${money(row.key, row.value)} → no cap.`, cta: "Remove cap" };
+    }
     if ((row.type === "bool" || row.type === "enum") && row.value === false && (next === true || next === "auto")) {
       return { title: `Turn on ${row.label}?`, message: `${row.key} spends on your model login. ${row.help}`, cta: "Turn on" };
     }
@@ -224,9 +238,12 @@ export function sourceTitle(s: Source, files: ConfigList["files"]): string {
   return s === "default" ? "the shipped default (neither file sets it)" : "not in agenticos.json";
 }
 
-/** D7: "today $0.12 of $0.50" on a daily cap; null on every other row or when the runtime sent no total. */
+/** D7: "today $0.12 of $0.50" on a daily cap ("· no cap" when it is null: agents-chat D10); null on every other row or
+ *  when the runtime sent no total. */
 export function spendLine(row: ConfigRow): string | null {
-  if (row.spentToday === null || typeof row.value !== "number") return null;
+  if (row.spentToday === null) return null;
+  if (row.value === null) return nullIsNoCap(row) ? `today $${row.spentToday.toFixed(2)} · no cap` : null;
+  if (typeof row.value !== "number") return null;
   if (row.value === 0) return `today $${row.spentToday.toFixed(2)} · no spend allowed`;
   return `today $${row.spentToday.toFixed(2)} of $${row.value.toFixed(2)}`;
 }
@@ -239,11 +256,19 @@ export function hostNote(row: ConfigRow, hosts: SessionHost[]): string | null {
   return `${HOST_NAME[row.host]} is off on this machine; Add ${HOST_NAME[row.host]} under Hosts (\`aos hosts add ${row.host}\`) turns it on`;
 }
 
-/** The Notice after a write: the change, then what it did. */
-export function resultSummary(r: SetResult): string {
-  const head = `${r.key}: ${valueArg(r.old)} → ${valueArg(r.value)}`;
+/** A value in a sentence: as `aos config set` takes it, except "No cap" for a null that is no cap (agents-chat D10). */
+function valueText(row: Partial<Pick<ConfigRow, "unit" | "risk" | "nullable">> | null | undefined, v: unknown): string {
+  return v === null && row && nullIsNoCap(row) ? "No cap" : valueArg(v);
+}
+
+/** The Notice after a write: the change, then what it did. `row` (the setting written) lets a no-cap null read "No cap". */
+export function resultSummary(r: SetResult, row?: Partial<Pick<ConfigRow, "unit" | "risk" | "nullable">> | null): string {
+  const head = `${r.key}: ${valueText(row, r.old)} → ${valueText(row, r.value)}`;
   return r.effects.length ? `${head}\n${r.effects.join("\n")}` : head;
 }
+
+/** The ⟲ button's tooltip: the default it goes back to, and the command. */
+export function resetTitle(row: ConfigRow): string { return `Back to the default (${valueText(row, row.default)}): aos config unset ${row.key}`; }
 
 // ── follow-ups (D9) ─────────────────────────────────────────────────────────────────────────────────────────────────
 
