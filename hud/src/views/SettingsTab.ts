@@ -9,7 +9,7 @@ import { failureText, listFailure } from "../data/aosRun";
 import {
   FollowUps, parseConfigList, groupBySection, changedCount, masterRows, valueArg, sameValue, confirmFor,
   appliesLabel, sourceLabel, sourceTitle, spendLine, hostNote, resultSummary, argsFor,
-  controlFor, pickerOptions, stepValue, choiceLabel, manyOptions, manySelected, toggleMany, readonlyText,
+  controlFor, pickerOptions, stepValue, choiceLabel, nullIsNoCap, manyOptions, manySelected, toggleMany, readonlyText,
 } from "../data/settingsModel";
 import type { ConfigList, ConfigRow, FollowUp, SetResult } from "../data/settingsModel";
 import { ConfirmModal } from "../ui/ConfirmModal";
@@ -393,11 +393,13 @@ export class SettingsTab {
     }
   }
 
-  /** D9: − / + step to the adjacent preset; disabled at the ends. The change goes through the same confirm rules. */
+  /** D9: − / + step to the adjacent preset; disabled at the ends (no cap is above the highest). The change goes through
+   *  the same confirm rules. */
   private addStep(s: Setting, row: ConfigRow, dir: -1 | 1, busy: boolean): void {
     const next = stepValue(row, dir);
+    const end = dir === -1 ? "lowest preset" : row.value === null && nullIsNoCap(row) ? "no cap" : "highest preset";
     s.addExtraButton((b) => b.setIcon(dir === -1 ? "minus" : "plus").setDisabled(busy || next === null)
-      .setTooltip(next === null ? (dir === -1 ? "lowest preset" : "highest preset") : `${dir === -1 ? "Lower" : "Raise"} to ${choiceLabel(row, next)}`)
+      .setTooltip(next === null ? end : `${dir === -1 ? "Lower" : "Raise"} to ${choiceLabel(row, next)}`)
       .onClick(() => { if (next !== null) void this.change(row, next); }));
   }
 
