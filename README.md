@@ -34,7 +34,7 @@ UniDeX is an Agentic Development Environment & Agent Harness: Claude Code, Codex
 
 ## Superpowers coding skills
 
-New setup offers the [Superpowers](https://github.com/obra/superpowers) third-party plugin, checked by default, for every selected Claude Code or modern Codex host. The Chief of Staff consults its skills during interactive software development; background duties and user approvals stay under their existing rules. Use `aos superpowers status` to check each host or `aos superpowers install` to enable and retry. Existing UniDeX installs keep Superpowers off until enabled in Settings or CLI. UniDeX never removes a user-owned Superpowers plugin. Older Codex CLIs need plugin support first.
+New setup offers the [Superpowers](https://github.com/obra/superpowers) third-party plugin, checked by default, for every selected Claude Code or modern Codex host. The Chief of Staff consults its skills during interactive software development; background duties and user approvals stay under their existing rules. Use `aos superpowers status` to check each host or `aos superpowers install` to enable and retry. On existing UniDeX installations, Superpowers stays off until you enable it in Settings or from the command line. UniDeX never removes a user-owned Superpowers plugin. Older Codex CLIs need plugin support first.
 
 <a name="download"></a>
 <p align="center">
